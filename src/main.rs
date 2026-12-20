@@ -54,7 +54,7 @@ async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Re
         let headers = response.headers_mut();
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.unwrap().parse().unwrap());
         headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, HEAD".parse().unwrap());
-        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type".parse().unwrap());
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type, ngrok-skip-browser-warning".parse().unwrap());
         headers.insert(header::ACCESS_CONTROL_MAX_AGE, "3600".parse().unwrap());
         headers.insert(header::VARY, "Origin".parse().unwrap());
     }
