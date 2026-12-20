@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use axum::routing::{get, post};
 use axum::Router;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -59,30 +59,6 @@ async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Re
         headers.insert(header::VARY, "Origin".parse().unwrap());
     }
     response
-}
-
-/// Global IP filter: only the configured client IP (from X-Forwarded-For when
-/// behind ngrok, else the direct connection IP) may reach any route.
-async fn ip_filter(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let allowed_ips = state.cfg.allowed_ips.clone();
-    let forwarded = request
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
-    let client_ip = if let Some(f) = forwarded {
-        f.split(',').next().unwrap_or("").trim().to_string()
-    } else {
-        request
-            .extensions()
-            .get::<ConnectInfo<std::net::SocketAddr>>()
-            .map(|c| c.0.ip().to_string())
-            .unwrap_or_default()
-    };
-    if !allowed_ips.iter().any(|ip| ip == &client_ip) {
-        tracing::warn!(client_ip = %client_ip, allowed = ?allowed_ips, "blocked by ip filter");
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    next.run(request).await
 }
 
 #[tokio::main]
@@ -215,7 +191,6 @@ async fn serve() -> anyhow::Result<()> {
         .route("/stream/{token}", get(api::stream_proxy).head(api::stream_proxy))
         .fallback(api::not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), cors))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), ip_filter))
         .with_state(state.clone());
 
     let listener = TcpListener::bind(cfg.bind).await?;
