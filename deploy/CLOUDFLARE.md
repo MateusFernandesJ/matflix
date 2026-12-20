@@ -29,9 +29,12 @@ npx wrangler deploy
 1. No Cloudflare Dashboard, abra Workers & Pages e conecte este repositorio.
 2. Escolha a branch `cloudflare-worker`.
 3. Configure:
-   - Root directory: `web` (recomendado) ou `/`.
-   - Build command: `cd web && pnpm install --frozen-lockfile && pnpm build`
+   - Root directory: `web` (obrigatorio).
+   - Build command: `pnpm install --frozen-lockfile && pnpm build`
    - Deploy command: `npx wrangler deploy`
+
+   Nao use Root directory `/`: a instalacao automatica de dependencias roda na raiz do repo, onde nao ha `package.json`, e falha antes do build command.
+   Se ainda vir "packages field missing or empty", confirme que a branch selecionada e `cloudflare-worker` e limpe o cache de build (Retry deployment -> Clear build cache).
 4. Em Variables and Secrets, defina:
    - `VITE_API_BASE`
    - `VITE_API_KEY`
