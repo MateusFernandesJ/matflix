@@ -36,9 +36,13 @@ export async function api<T>(settings: Settings, path: string): Promise<T> {
 
 export async function findTitles(query: string, token: string): Promise<TmdbItem[]> {
   if (!token) throw new Error("Informe seu token de leitura TMDB nas configurações.");
-  const response = await fetch(`https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=pt-BR&include_adult=false`, {
-    headers: { Authorization: `Bearer ${token}`, accept: "application/json" },
-  });
+  const isJwt = token.includes(".");
+  const url = isJwt
+    ? `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=pt-BR&include_adult=false`
+    : `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=pt-BR&include_adult=false&api_key=${encodeURIComponent(token)}`;
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (isJwt) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(url, { headers });
   if (!response.ok) throw new Error(`TMDB respondeu ${response.status}`);
   const data = (await response.json()) as { results: TmdbItem[] };
   return data.results.filter((item) => item.media_type === "movie" || item.media_type === "tv");
