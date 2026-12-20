@@ -4,6 +4,8 @@ import { Player } from "./player";
 
 type HistoryItem = { title: string; mediaType: "movie" | "tv"; id: number; at: number };
 const storageKey = "fenix-sps:settings";
+const settingsVersionKey = "fenix-sps:settings-version";
+const settingsVersion = import.meta.env.VITE_API_BASE || "default";
 const historyKey = "fenix-sps:history";
 const defaults: Settings = {
   apiBase: import.meta.env.VITE_API_BASE || "",
@@ -13,6 +15,13 @@ const defaults: Settings = {
 
 function stored<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "") as T; } catch { return fallback; } }
 function storedSettings(): Settings {
+  // Reset saved settings when the build defaults change, so a stale URL
+  // (e.g. an old tunnel) never overrides the connected default.
+  if (localStorage.getItem(settingsVersionKey) !== settingsVersion) {
+    localStorage.removeItem(storageKey);
+    localStorage.setItem(settingsVersionKey, settingsVersion);
+    return { ...defaults };
+  }
   const saved = stored<Partial<Settings>>(storageKey, {});
   const merged = { ...defaults };
   for (const key of Object.keys(defaults) as (keyof Settings)[]) {
@@ -38,7 +47,7 @@ export function App() {
   const [message, setMessage] = createSignal("Pronto para pesquisar.");
   const ready = createMemo(() => Boolean(settings().apiBase && settings().apiKey && settings().tmdbToken));
 
-  const saveSettings = (next: Settings) => { setSettings(next); localStorage.setItem(storageKey, JSON.stringify(next)); setMessage("Configurações salvas neste navegador."); };
+  const saveSettings = (next: Settings) => { setSettings(next); localStorage.setItem(storageKey, JSON.stringify(next)); localStorage.setItem(settingsVersionKey, settingsVersion); setMessage("Configurações salvas neste navegador."); };
   const addHistory = (item: TmdbItem) => {
     const row: HistoryItem = { title: titleFor(item), mediaType: item.media_type, id: item.id, at: Date.now() };
     const next = [row, ...history().filter((entry) => !(entry.id === row.id && entry.mediaType === row.mediaType))].slice(0, 12);
