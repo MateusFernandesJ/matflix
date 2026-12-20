@@ -1,0 +1,30 @@
+[Unit]
+Description=FenixPlayer backend (Telegram MTProto + Axum streaming proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fenixplayer
+Group=fenixplayer
+EnvironmentFile=/etc/fenixplayer/fenixplayer.env
+ExecStart=/opt/fenixplayer/fenixplayer serve
+Restart=on-failure
+RestartSec=5
+StateDirectory=fenixplayer
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

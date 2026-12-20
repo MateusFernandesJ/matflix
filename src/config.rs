@@ -1,0 +1,89 @@
+use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+/// Runtime configuration. Secrets come only from environment variables.
+/// The API key itself is never logged; only its SHA-256 is kept in memory.
+#[derive(Clone)]
+pub struct Config {
+    pub bind: SocketAddr,
+    pub api_key_hash: [u8; 32],
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub session_db_path: PathBuf,
+    pub api_id: Option<i32>,
+    pub api_hash: Option<String>,
+    pub bot_username: String,
+    pub stream_token_ttl_secs: i64,
+    pub catalog_max_bytes: u64,
+    pub max_concurrent_streams: usize,
+    pub allowed_origin: Option<String>,
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().into()
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let data_dir = PathBuf::from(env_or("FENIX_DATA_DIR", "/var/lib/fenixplayer"));
+        let bind: SocketAddr = env_or("FENIX_BIND", "127.0.0.1:8090")
+            .parse()
+            .context("FENIX_BIND must be ip:port")?;
+
+        let api_key = std::env::var("FENIX_API_KEY").unwrap_or_default();
+        if api_key.len() < 32 {
+            bail!("FENIX_API_KEY is missing or shorter than 32 characters");
+        }
+        let api_key_hash = sha256(api_key.as_bytes());
+
+        let api_id = std::env::var("TELEGRAM_API_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| v.trim().parse::<i32>())
+            .transpose()
+            .context("TELEGRAM_API_ID must be an integer")?;
+        let api_hash = std::env::var("TELEGRAM_API_HASH")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        if api_id.is_some() != api_hash.is_some() {
+            bail!("TELEGRAM_API_ID and TELEGRAM_API_HASH must be set together");
+        }
+
+        Ok(Self {
+            bind,
+            api_key_hash,
+            db_path: data_dir.join("fenixplayer.db"),
+            session_db_path: data_dir.join("telegram-session.db"),
+            data_dir,
+            api_id,
+            api_hash,
+            bot_username: env_or("TELEGRAM_BOT_USERNAME", "fenixplayerbot")
+                .trim_start_matches('@')
+                .to_string(),
+            stream_token_ttl_secs: env_or("FENIX_STREAM_TTL_SECS", "21600")
+                .parse()
+                .context("FENIX_STREAM_TTL_SECS must be an integer")?,
+            catalog_max_bytes: env_or("FENIX_CATALOG_MAX_BYTES", "8388608")
+                .parse()
+                .context("FENIX_CATALOG_MAX_BYTES must be an integer")?,
+            max_concurrent_streams: env_or("FENIX_MAX_CONCURRENT_STREAMS", "4")
+                .parse()
+                .context("FENIX_MAX_CONCURRENT_STREAMS must be an integer")?,
+            allowed_origin: std::env::var("FENIX_ALLOWED_ORIGIN")
+                .ok()
+                .filter(|v| v.starts_with("https://")),
+        })
+    }
+
+    pub fn telegram_configured(&self) -> bool {
+        self.api_id.is_some() && self.api_hash.is_some()
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}

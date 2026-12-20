@@ -1,0 +1,8 @@
+# Copy to /etc/fenixplayer/ngrok.yml. Never commit real credentials.
+version: "3"
+agent:
+  authtoken: REPLACE_WITH_NGROK_AUTHTOKEN
+tunnels:
+  fenixplayer:
+    proto: http
+    addr: 127.0.0.1:8090

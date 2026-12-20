@@ -1,0 +1,91 @@
+import { For, Match, Show, Switch, createMemo, createSignal, onMount } from "solid-js";
+import { api, bytes, findTitles, titleFor, type Episode, type Season, type Settings, type Stream, type TmdbItem, yearFor } from "./api";
+import { Player } from "./player";
+
+type HistoryItem = { title: string; mediaType: "movie" | "tv"; id: number; at: number };
+const storageKey = "fenix-sps:settings";
+const historyKey = "fenix-sps:history";
+const defaults: Settings = { apiBase: "", apiKey: "", tmdbToken: "" };
+
+function stored<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "") as T; } catch { return fallback; } }
+function queryString(value: string) { return value.trim(); }
+
+export function App() {
+  const [settings, setSettings] = createSignal<Settings>(stored(storageKey, defaults));
+  const [query, setQuery] = createSignal("");
+  const [results, setResults] = createSignal<TmdbItem[]>([]);
+  const [history, setHistory] = createSignal<HistoryItem[]>(stored(historyKey, []));
+  const [active, setActive] = createSignal<TmdbItem>();
+  const [streams, setStreams] = createSignal<Stream[]>([]);
+  const [seasons, setSeasons] = createSignal<Season[]>([]);
+  const [episodes, setEpisodes] = createSignal<Episode[]>([]);
+  const [season, setSeason] = createSignal<Season>();
+  const [player, setPlayer] = createSignal<Stream>();
+  const [state, setState] = createSignal<"idle" | "loading" | "error">("idle");
+  const [message, setMessage] = createSignal("Configure API Rust e TMDB para começar.");
+  const ready = createMemo(() => Boolean(settings().apiBase && settings().apiKey && settings().tmdbToken));
+
+  const saveSettings = (next: Settings) => { setSettings(next); localStorage.setItem(storageKey, JSON.stringify(next)); setMessage("Configurações salvas neste navegador."); };
+  const addHistory = (item: TmdbItem) => {
+    const row: HistoryItem = { title: titleFor(item), mediaType: item.media_type, id: item.id, at: Date.now() };
+    const next = [row, ...history().filter((entry) => !(entry.id === row.id && entry.mediaType === row.mediaType))].slice(0, 12);
+    setHistory(next); localStorage.setItem(historyKey, JSON.stringify(next));
+  };
+  const search = async (event?: Event) => {
+    event?.preventDefault();
+    if (!queryString(query())) return;
+    setState("loading"); setMessage("Pesquisando títulos.");
+    try { setResults(await findTitles(query(), settings().tmdbToken)); setMessage("Escolha um título disponível."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Pesquisa falhou."); setState("error"); return; }
+    setState("idle");
+  };
+  const select = async (item: TmdbItem) => {
+    setActive(item); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); addHistory(item); setState("loading");
+    try {
+      if (item.media_type === "movie") {
+        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams`);
+        setStreams(data.streams); setMessage(data.streams.length ? "Escolha arquivo." : "Nenhum arquivo retornado.");
+      } else {
+        const data = await api<{ seasons: Season[] }>(settings(), `/api/series/${item.id}/seasons`);
+        setSeasons(data.seasons); setMessage("Escolha temporada.");
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Título indisponível."); setState("error"); return; }
+    setState("idle");
+  };
+  const selectSeason = async (value: Season) => {
+    setSeason(value); setEpisodes([]); setStreams([]); setState("loading");
+    try { const data = await api<{ episodes: Episode[] }>(settings(), `/api/seasons/${value.id}/episodes`); setEpisodes(data.episodes); setMessage("Escolha episódio."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Episódios indisponíveis."); setState("error"); return; }
+    setState("idle");
+  };
+  const selectEpisode = async (episode: Episode) => {
+    const item = active(), selected = season(); if (!item || !selected) return;
+    setState("loading");
+    try { const data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}`); setStreams(data.streams); setMessage("Escolha arquivo na qualidade desejada."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Arquivos indisponíveis."); setState("error"); return; }
+    setState("idle");
+  };
+  const replayHistory = (entry: HistoryItem) => select({ id: entry.id, media_type: entry.mediaType, title: entry.mediaType === "movie" ? entry.title : undefined, name: entry.mediaType === "tv" ? entry.title : undefined, overview: "" });
+
+  onMount(() => { if (ready()) setMessage("Pronto para pesquisar."); });
+
+  return <main>
+    <header class="topbar container"><a class="wordmark" href="#top" aria-label="FenixPlayer SPS">Fenix<span>Player</span> <small>SPS</small></a><nav><a href="#history">Histórico</a><a href="#settings">Configuração</a></nav></header>
+    <section id="top" class="hero container"><div><p>Biblioteca pessoal</p><h1>Reprodução sem perda.</h1><p class="lead">Busca, seleção e vídeo original em uma interface local.</p></div><form class="search" onSubmit={search}><label for="title-search">Pesquise título</label><div><input id="title-search" type="search" value={query()} onInput={(event) => setQuery(event.currentTarget.value)} placeholder="Nome do filme ou série" autocomplete="off" /><button type="submit" class="button button--primary" disabled={!ready() || state() === "loading"}>Pesquisar</button></div></form></section>
+    <section class="status-band"><div class="container"><p role="status">{message()}</p><Show when={state() === "loading"}><span>Carregando</span></Show></div></section>
+    <Show when={player()}>{(stream) => <div class="container"><Player settings={settings()} stream={stream()} onClose={() => setPlayer()} /></div>}</Show>
+    <section class="workspace container">
+      <div class="results"><h2>Resultados</h2><Show when={results().length} fallback={<p class="empty">Pesquise no TMDB. O SPS consulta disponibilidade no backend ao abrir um título.</p>}><ol><For each={results()}>{(item) => <li><button type="button" class="title-row" onClick={() => select(item)}><h3>{titleFor(item)}</h3><small>{item.media_type === "movie" ? "Filme" : "Série"}{yearFor(item) ? `, ${yearFor(item)}` : ""}</small><p>{item.overview || "Sinopse não disponível."}</p></button></li>}</For></ol></Show></div>
+      <aside class="selection"><h2>{active() ? titleFor(active()!) : "Seleção"}</h2><Switch fallback={<p class="empty">Escolha um título para consultar arquivos.</p>}><Match when={active()?.media_type === "tv" && seasons().length}><div class="picker"><h3>Temporada</h3><For each={seasons()}>{(entry) => <button type="button" classList={{ "picker__item": true, "is-selected": season()?.id === entry.id }} onClick={() => selectSeason(entry)}>{entry.title || `Temporada ${entry.season_number}`}<small>{entry.episode_count} episódios</small></button>}</For></div></Match><Match when={episodes().length}><div class="picker"><h3>Episódio</h3><For each={episodes()}>{(entry) => <button type="button" class="picker__item" onClick={() => selectEpisode(entry)}>Episódio {entry.episode_number}<small>{entry.title || "Sem título"}</small></button>}</For></div></Match><Match when={streams().length}><div class="picker"><h3>Arquivos</h3><For each={streams()}>{(entry) => <button type="button" class="stream-row" onClick={() => setPlayer(entry)}><strong>{entry.quality || "Original"}</strong><span>{entry.file_name}</span><small>{bytes(entry.size_bytes)}. {entry.mime_type}</small></button>}</For></div></Match></Switch></aside>
+    </section>
+    <section id="history" class="history container"><h2>Histórico local</h2><Show when={history().length} fallback={<p class="empty">Títulos abertos aparecem aqui neste navegador.</p>}><ol><For each={history()}>{(entry) => <li><button type="button" onClick={() => replayHistory(entry)}>{entry.title}<small>{entry.mediaType === "movie" ? "Filme" : "Série"}</small></button></li>}</For></ol></Show></section>
+    <SettingsPanel value={settings()} onSave={saveSettings} />
+    <footer class="container"><p>FenixPlayer SPS. Dados de acesso ficam somente neste navegador.</p></footer>
+  </main>;
+}
+
+function SettingsPanel(props: { value: Settings; onSave: (value: Settings) => void }) {
+  const [form, setForm] = createSignal(props.value);
+  const set = (key: keyof Settings, value: string) => setForm({ ...form(), [key]: value });
+  return <section id="settings" class="settings"><div class="container"><h2>Configuração</h2><p>Use endpoint HTTPS do backend. Chaves nunca entram no código publicado.</p><form onSubmit={(event) => { event.preventDefault(); props.onSave(form()); }}><label>API Rust<input required type="url" value={form().apiBase} onInput={(event) => set("apiBase", event.currentTarget.value)} placeholder="https://api.seu-dominio" /></label><label>Chave Fenix<input required type="password" value={form().apiKey} onInput={(event) => set("apiKey", event.currentTarget.value)} autocomplete="off" /></label><label>Token TMDB<input required type="password" value={form().tmdbToken} onInput={(event) => set("tmdbToken", event.currentTarget.value)} autocomplete="off" /></label><button type="submit" class="button button--primary">Salvar neste navegador</button></form></div></section>;
+}
