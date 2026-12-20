@@ -5,13 +5,26 @@ import { Player } from "./player";
 type HistoryItem = { title: string; mediaType: "movie" | "tv"; id: number; at: number };
 const storageKey = "fenix-sps:settings";
 const historyKey = "fenix-sps:history";
-const defaults: Settings = { apiBase: "", apiKey: "", tmdbToken: "" };
+const defaults: Settings = {
+  apiBase: import.meta.env.VITE_API_BASE || "",
+  apiKey: import.meta.env.VITE_API_KEY || "",
+  tmdbToken: import.meta.env.VITE_TMDB_TOKEN || "",
+};
 
 function stored<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "") as T; } catch { return fallback; } }
+function storedSettings(): Settings {
+  const saved = stored<Partial<Settings>>(storageKey, {});
+  const merged = { ...defaults };
+  for (const key of Object.keys(defaults) as (keyof Settings)[]) {
+    const value = saved[key];
+    if (typeof value === "string" && value.trim()) merged[key] = value.trim();
+  }
+  return merged;
+}
 function queryString(value: string) { return value.trim(); }
 
 export function App() {
-  const [settings, setSettings] = createSignal<Settings>(stored(storageKey, defaults));
+  const [settings, setSettings] = createSignal<Settings>(storedSettings());
   const [query, setQuery] = createSignal("");
   const [results, setResults] = createSignal<TmdbItem[]>([]);
   const [history, setHistory] = createSignal<HistoryItem[]>(stored(historyKey, []));
@@ -22,7 +35,7 @@ export function App() {
   const [season, setSeason] = createSignal<Season>();
   const [player, setPlayer] = createSignal<Stream>();
   const [state, setState] = createSignal<"idle" | "loading" | "error">("idle");
-  const [message, setMessage] = createSignal("Configure API Rust e TMDB para começar.");
+  const [message, setMessage] = createSignal("Pronto para pesquisar.");
   const ready = createMemo(() => Boolean(settings().apiBase && settings().apiKey && settings().tmdbToken));
 
   const saveSettings = (next: Settings) => { setSettings(next); localStorage.setItem(storageKey, JSON.stringify(next)); setMessage("Configurações salvas neste navegador."); };
@@ -67,7 +80,7 @@ export function App() {
   };
   const replayHistory = (entry: HistoryItem) => select({ id: entry.id, media_type: entry.mediaType, title: entry.mediaType === "movie" ? entry.title : undefined, name: entry.mediaType === "tv" ? entry.title : undefined, overview: "" });
 
-  onMount(() => { if (ready()) setMessage("Pronto para pesquisar."); });
+  onMount(() => { setMessage(ready() ? "Pronto para pesquisar." : "Configuração ausente. Abra Configuração."); });
 
   return <main>
     <header class="topbar container"><a class="wordmark" href="#top" aria-label="FenixPlayer SPS">Fenix<span>Player</span> <small>SPS</small></a><nav><a href="#history">Histórico</a><a href="#settings">Configuração</a></nav></header>
@@ -87,5 +100,5 @@ export function App() {
 function SettingsPanel(props: { value: Settings; onSave: (value: Settings) => void }) {
   const [form, setForm] = createSignal(props.value);
   const set = (key: keyof Settings, value: string) => setForm({ ...form(), [key]: value });
-  return <section id="settings" class="settings"><div class="container"><h2>Configuração</h2><p>Use endpoint HTTPS do backend. Chaves nunca entram no código publicado.</p><form onSubmit={(event) => { event.preventDefault(); props.onSave(form()); }}><label>API Rust<input required type="url" value={form().apiBase} onInput={(event) => set("apiBase", event.currentTarget.value)} placeholder="https://api.seu-dominio" /></label><label>Chave Fenix<input required type="password" value={form().apiKey} onInput={(event) => set("apiKey", event.currentTarget.value)} autocomplete="off" /></label><label>Token TMDB<input required type="password" value={form().tmdbToken} onInput={(event) => set("tmdbToken", event.currentTarget.value)} autocomplete="off" /></label><button type="submit" class="button button--primary">Salvar neste navegador</button></form></div></section>;
+  return <section id="settings" class="settings"><div class="container"><h2>Configuração</h2><p>Preencha só se precisar trocar os valores padrão. As chaves de build ficam no pacote JavaScript do site.</p><form onSubmit={(event) => { event.preventDefault(); props.onSave(form()); }}><label>API Rust<input required type="url" value={form().apiBase} onInput={(event) => set("apiBase", event.currentTarget.value)} placeholder="https://api.seu-dominio" /></label><label>Chave Fenix<input required type="password" value={form().apiKey} onInput={(event) => set("apiKey", event.currentTarget.value)} autocomplete="off" /></label><label>Token TMDB<input required type="password" value={form().tmdbToken} onInput={(event) => set("tmdbToken", event.currentTarget.value)} autocomplete="off" /></label><button type="submit" class="button button--primary">Salvar neste navegador</button></form></div></section>;
 }
