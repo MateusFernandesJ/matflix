@@ -29,8 +29,8 @@ npx wrangler deploy
 1. No Cloudflare Dashboard, abra Workers & Pages e conecte este repositorio.
 2. Escolha a branch `cloudflare-worker`.
 3. Configure:
-   - Root directory: `web` (ou `/` se preferir).
-   - Build command: `pnpm install --frozen-lockfile && pnpm build`
+   - Root directory: `web` (recomendado) ou `/`.
+   - Build command: `cd web && pnpm install --frozen-lockfile && pnpm build`
    - Deploy command: `npx wrangler deploy`
 4. Em Variables and Secrets, defina:
    - `VITE_API_BASE`
