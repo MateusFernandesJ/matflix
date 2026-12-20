@@ -28,7 +28,7 @@ const cleanBase = (base: string) => base.trim().replace(/\/$/, "");
 
 export async function api<T>(settings: Settings, path: string): Promise<T> {
   const response = await fetch(`${cleanBase(settings.apiBase)}${path}`, {
-    headers: { Authorization: `Bearer ${settings.apiKey}` },
+    headers: { Authorization: `Bearer ${settings.apiKey}`, "ngrok-skip-browser-warning": "true" },
   });
   if (!response.ok) throw new Error(`API respondeu ${response.status}`);
   return response.json() as Promise<T>;
