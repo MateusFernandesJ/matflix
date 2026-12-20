@@ -64,7 +64,7 @@ async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Re
 /// Global IP filter: only the configured client IP (from X-Forwarded-For when
 /// behind ngrok, else the direct connection IP) may reach any route.
 async fn ip_filter(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let allowed = state.cfg.allowed_ip.trim().to_string();
+    let allowed_ips = state.cfg.allowed_ips.clone();
     let forwarded = request
         .headers()
         .get("x-forwarded-for")
@@ -78,8 +78,8 @@ async fn ip_filter(State(state): State<AppState>, request: Request, next: Next) 
             .map(|c| c.0.ip().to_string())
             .unwrap_or_default()
     };
-    if client_ip != allowed {
-        tracing::warn!(client_ip = %client_ip, allowed = %allowed, "blocked by ip filter");
+    if !allowed_ips.iter().any(|ip| ip == &client_ip) {
+        tracing::warn!(client_ip = %client_ip, allowed = ?allowed_ips, "blocked by ip filter");
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
