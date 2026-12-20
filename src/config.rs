@@ -19,6 +19,7 @@ pub struct Config {
     pub catalog_max_bytes: u64,
     pub max_concurrent_streams: usize,
     pub allowed_origin: Option<String>,
+    pub allowed_ip: String,
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -76,6 +77,7 @@ impl Config {
             allowed_origin: std::env::var("FENIX_ALLOWED_ORIGIN")
                 .ok()
                 .filter(|v| v.starts_with("https://")),
+            allowed_ip: env_or("ALLOWED_IP", "128.201.101.185"),
         })
     }
 
