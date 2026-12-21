@@ -19,6 +19,7 @@ export function Player(props: Props) {
   const [buffered, setBuffered] = createSignal(0);
   const [volume, setVolume] = createSignal(1);
   const [message, setMessage] = createSignal("");
+  const [showControls, setShowControls] = createSignal(true);
   let retries = 0;
 
   const updateBuffer = () => {
@@ -43,9 +44,14 @@ export function Player(props: Props) {
   });
   onCleanup(() => { save(); video.pause(); video.removeAttribute("src"); video.load(); });
 
-  return <section class="player" aria-label="Player de vídeo">
+  const handleShellClick = (event: MouseEvent) => {
+    if ((event.target as HTMLElement).closest(".video-shell__toggle")) return;
+    setShowControls((prev) => !prev);
+  };
+
+  return <section class={`player${showControls() ? "" : " player--controls-hidden"}`} aria-label="Player de vídeo">
     <div class="player__head"><div><p>Reproduzindo</p><h2>{props.stream.title}</h2></div><button type="button" class="button button--quiet" onClick={props.onClose}>Fechar</button></div>
-    <div class="video-shell">
+    <div class="video-shell" onClick={handleShellClick}>
       <video ref={video} controls preload="metadata" playsinline onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); save(); }} onTimeUpdate={() => setCurrent(video.currentTime)} onLoadedMetadata={() => { setDuration(video.duration); const saved = Number(sessionStorage.getItem(resumeKey(props.stream))); if (saved > 0 && saved < video.duration - 10) { video.currentTime = saved; setMessage(`Retomado em ${format(saved)}.`); } }} onProgress={updateBuffer} onError={() => retries < 3 ? retry() : setMessage("Falha de rede persistente. Use Tentar novamente.")} />
       <button type="button" class="video-shell__toggle" onClick={toggle}>{playing() ? "Pausar" : "Reproduzir"}</button>
     </div>
