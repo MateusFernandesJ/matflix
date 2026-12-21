@@ -12,3 +12,4 @@ web/*.tsbuildinfo
 .wrangler/
 screenshots/
 *.log
+tmdb/

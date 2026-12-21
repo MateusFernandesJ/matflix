@@ -892,3 +892,102 @@ export async function loadHomeCatalog(
     rows,
   };
 }
+
+export type TitleExtras = {
+  trailerKey: string | null;
+  certification: string;
+  cast: string[];
+  directors: string[];
+  writers: string[];
+  keywords: string[];
+};
+
+// Videos are proxied by the local tmdb server (http://localhost:8080/api/video?id=...).
+const VIDEO_BASE = (import.meta.env.VITE_VIDEO_BASE || "http://localhost:8080").replace(/\/$/, "");
+
+export const videoUrl = (key: string) => `${VIDEO_BASE}/api/video?id=${encodeURIComponent(key)}`;
+
+type TmdbVideoRaw = { key?: string; site?: string; type?: string; iso_639_1?: string | null };
+
+type TmdbExtrasRaw = TmdbDetailRaw & {
+  credits?: { cast?: { name?: string }[]; crew?: { name?: string; job?: string }[] };
+  keywords?: { keywords?: { name?: string }[]; results?: { name?: string }[] };
+  release_dates?: { results?: { iso_3166_1?: string; release_dates?: { certification?: string }[] }[] };
+  content_ratings?: { results?: { iso_3166_1?: string; rating?: string }[] };
+};
+
+const EMPTY_EXTRAS: TitleExtras = {
+  trailerKey: null,
+  certification: "L",
+  cast: [],
+  directors: [],
+  writers: [],
+  keywords: [],
+};
+
+/**
+ * Fetch trailer key, age rating, cast/crew and keywords for the Netflix-style
+ * hover preview and detail modal. Same selection logic as tmdb/teste-tmdb.html.
+ */
+export async function fetchTitleExtras(
+  item: { id: number; mediaType: MediaType },
+  token: string,
+): Promise<TitleExtras> {
+  if (!token.trim()) return EMPTY_EXTRAS;
+  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}`;
+  const cached = readCache<TitleExtras>(cacheKey);
+  if (cached) return cached;
+
+  const append = item.mediaType === "movie" ? "credits,keywords,release_dates" : "credits,keywords,content_ratings";
+  try {
+    const [details, videosPt, videosEn] = await Promise.all([
+      tmdbFetch<TmdbExtrasRaw>(`/${item.mediaType}/${item.id}`, { append_to_response: append }, token),
+      tmdbFetch<{ results?: TmdbVideoRaw[] }>(`/${item.mediaType}/${item.id}/videos`, { language: "pt-BR" }, token).catch(() => ({ results: [] })),
+      tmdbFetch<{ results?: TmdbVideoRaw[] }>(`/${item.mediaType}/${item.id}/videos`, { language: "en-US" }, token).catch(() => ({ results: [] })),
+    ]);
+
+    const allVideos = [...(videosPt.results || []), ...(videosEn.results || [])].filter(
+      (video) => video.site === "YouTube" && Boolean(video.key),
+    );
+    const ptVideos = allVideos.filter((video) => video.iso_639_1 === "pt");
+    const unknownLanguage = allVideos.filter((video) => video.iso_639_1 === null || video.iso_639_1 === undefined);
+    const enVideos = allVideos.filter((video) => video.iso_639_1 === "en");
+    const pickBest = (list: TmdbVideoRaw[]) =>
+      list.find((video) => video.type === "Clip") ||
+      list.find((video) => video.type === "Teaser") ||
+      list.find((video) => video.type === "Trailer") ||
+      list[0] ||
+      null;
+    const bestVideo = pickBest(ptVideos) || pickBest(unknownLanguage) || pickBest(enVideos);
+
+    let certification = "L";
+    if (item.mediaType === "movie") {
+      const brRelease = details.release_dates?.results?.find((entry) => entry.iso_3166_1 === "BR");
+      const found = brRelease?.release_dates?.find((entry) => entry.certification?.trim())?.certification?.trim();
+      if (found) certification = found;
+    } else {
+      const brRating = details.content_ratings?.results?.find((entry) => entry.iso_3166_1 === "BR");
+      if (brRating?.rating?.trim()) certification = brRating.rating.trim();
+    }
+
+    const crew = details.credits?.crew || [];
+    const extras: TitleExtras = {
+      trailerKey: bestVideo?.key || null,
+      certification,
+      cast: (details.credits?.cast || []).map((member) => member.name || "").filter(Boolean).slice(0, 12),
+      directors: crew.filter((member) => member.job === "Director").map((member) => member.name || "").filter(Boolean),
+      writers: crew
+        .filter((member) => member.job === "Writer" || member.job === "Screenplay")
+        .map((member) => member.name || "")
+        .filter(Boolean),
+      keywords: (details.keywords?.keywords || details.keywords?.results || [])
+        .map((keyword) => keyword.name || "")
+        .filter(Boolean)
+        .slice(0, 12),
+    };
+    writeCache(cacheKey, extras, TTL.detail);
+    return extras;
+  } catch {
+    return EMPTY_EXTRAS;
+  }
+}

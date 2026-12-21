@@ -3,36 +3,37 @@ import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type 
 import {
   clearCatalogCache,
   fetchFanartLogo,
+  fetchTitleExtras,
   getCacheStats,
   getSeasonEpisodes,
   loadHomeCatalog,
   preloadImage,
   resolveCatalogTitle,
   searchCatalog,
+  videoUrl,
   type ApiKeys,
   type HomeCatalog,
   type ListEntry,
   type SearchFilter,
+  type TitleExtras,
   type UnifiedEpisode,
   type UnifiedTitle,
   type WatchEntry,
 } from "./catalog";
+import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
-  CalendarIcon,
   CheckIcon,
-  ChevronLeftIcon,
-  ClockIcon,
   CloseIcon,
   DropDownIcon,
-  FilmIcon,
   InfoIcon,
   PlayIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
-  StarIcon,
-  TvIcon,
+  ThumbsUpIcon,
+  VolumeOffIcon,
+  VolumeUpIcon,
 } from "./icons";
 import { Player } from "./player";
 
@@ -125,6 +126,13 @@ export function App() {
   const [detail, setDetail] = createSignal<UnifiedTitle | null>(null);
   const [detailModal, setDetailModal] = createSignal<UnifiedTitle | null>(null);
   const [detailLoading, setDetailLoading] = createSignal(false);
+  const [detailExtras, setDetailExtras] = createSignal<TitleExtras | null>(null);
+  const [modalMuted, setModalMuted] = createSignal(true);
+  const [videoReady, setVideoReady] = createSignal(false);
+  const [modalIdle, setModalIdle] = createSignal(false);
+  const [likedTitle, setLikedTitle] = createSignal(false);
+  let modalVideoEl: HTMLVideoElement | undefined;
+  let modalIdleTimer: number | undefined;
   const [selectedSeason, setSelectedSeason] = createSignal<number>(1);
   const [seasonEpisodes, setSeasonEpisodes] = createSignal<UnifiedEpisode[]>([]);
   const [episodesLoading, setEpisodesLoading] = createSignal(false);
@@ -359,6 +367,62 @@ export function App() {
     }
   };
 
+  const stopModalVideo = () => {
+    if (modalIdleTimer !== undefined) {
+      window.clearTimeout(modalIdleTimer);
+      modalIdleTimer = undefined;
+    }
+    if (modalVideoEl) {
+      modalVideoEl.pause();
+      modalVideoEl.removeAttribute("src");
+      modalVideoEl.load();
+    }
+    setVideoReady(false);
+    setModalIdle(false);
+  };
+
+  const closeDetail = () => {
+    stopModalVideo();
+    setDetailModal(null);
+    setDetail(null);
+    setDetailExtras(null);
+  };
+
+  const resetModalIdle = () => {
+    setModalIdle(false);
+    if (modalIdleTimer !== undefined) window.clearTimeout(modalIdleTimer);
+    modalIdleTimer = window.setTimeout(() => setModalIdle(true), 3000);
+  };
+
+  const toggleModalMute = () => {
+    const next = !modalMuted();
+    setModalMuted(next);
+    if (modalVideoEl) {
+      modalVideoEl.muted = next;
+      if (!next) modalVideoEl.play().catch(() => undefined);
+    }
+    resetModalIdle();
+  };
+
+  const loadDetailExtras = async (item: UnifiedTitle) => {
+    const extras = await fetchTitleExtras({ id: item.id, mediaType: item.mediaType }, settings().tmdbToken);
+    const current = detailModal();
+    if (!current || current.id !== item.id || current.mediaType !== item.mediaType) return;
+    setDetailExtras(extras);
+    if (!extras.trailerKey || !modalVideoEl) return;
+    const video = modalVideoEl;
+    video.src = videoUrl(extras.trailerKey);
+    video.muted = false;
+    setModalMuted(false);
+    video.load();
+    resetModalIdle();
+    video.play().catch(() => {
+      video.muted = true;
+      setModalMuted(true);
+      video.play().catch(() => undefined);
+    });
+  };
+
   const openDetail = async (item: UnifiedTitle, autoWatch = false) => {
     setProfileOpen(false);
     setActivePlayer(null);
@@ -367,13 +431,17 @@ export function App() {
       await handleWatch(item);
       return;
     }
+    stopModalVideo();
     setDetailModal(item);
     setDetail(item);
+    setDetailExtras(null);
+    setLikedTitle(false);
     setStreams([]);
     setStreamMessage("");
     setSeasonEpisodes([]);
     setSelectedEpisode(null);
     setDetailLoading(true);
+    void loadDetailExtras(item);
 
     try {
       const resolved = await resolveCatalogTitle(
@@ -851,11 +919,15 @@ export function App() {
                 <div class="carousel-track no-scrollbar">
                   <For each={filterByNav(home().continueWatching)}>
                     {(item) => (
-                      <PosterCard
+                      <NetflixCard
                         item={item}
+                        tmdbToken={settings().tmdbToken}
                         logo={item.logoUrl || homeLogos()[`${item.mediaType}:${item.id}`] || null}
                         showProgress
-                        onClick={() => openDetail(item)}
+                        inMyList={isInMyList(item)}
+                        onOpen={() => openDetail(item)}
+                        onPlay={() => openDetail(item, true)}
+                        onToggleList={() => toggleMyList(item)}
                       />
                     )}
                   </For>
@@ -885,13 +957,17 @@ export function App() {
                   </div>
                 }
               >
-                <div class="poster-grid-row">
+                <div class="netflix-grid">
                   <For each={filterByNav(home().myList)}>
                     {(item) => (
-                      <PosterCard
+                      <NetflixCard
                         item={item}
+                        tmdbToken={settings().tmdbToken}
                         logo={item.logoUrl || homeLogos()[`${item.mediaType}:${item.id}`] || null}
-                        onClick={() => openDetail(item)}
+                        inMyList={isInMyList(item)}
+                        onOpen={() => openDetail(item)}
+                        onPlay={() => openDetail(item, true)}
+                        onToggleList={() => toggleMyList(item)}
                       />
                     )}
                   </For>
@@ -959,12 +1035,15 @@ export function App() {
                   >
                     <div class="carousel-track no-scrollbar">
                       <For each={filterByNav(row.items)}>
-                        {(item, idx) => (
-                          <PosterCard
+                        {(item) => (
+                          <NetflixCard
                             item={item}
+                            tmdbToken={settings().tmdbToken}
                             logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
-                            featuredBadge={idx() === 0}
-                            onClick={() => openDetail(item)}
+                            inMyList={isInMyList(item)}
+                            onOpen={() => openDetail(item)}
+                            onPlay={() => openDetail(item, true)}
+                            onToggleList={() => toggleMyList(item)}
                           />
                         )}
                       </For>
@@ -1141,30 +1220,18 @@ export function App() {
                 </div>
               }
             >
-              <div class="results-grid">
+              <div class="netflix-grid">
                 <For each={searchResults()}>
                   {(item) => (
-                    <button
-                      type="button"
-                      class="result-card nav-item"
-                      onClick={() => openDetail(item)}
-                    >
-                      <div class="result-card__frame">
-                        <Show
-                          when={item.posterUrl}
-                          fallback={<div class="poster-card__fallback">{item.title}</div>}
-                        >
-                          {(src) => <img src={src()} alt={`Pôster de ${item.title}`} loading="lazy" />}
-                        </Show>
-                      </div>
-                      <div class="result-card__meta">
-                        <h2>{item.title}</h2>
-                        <p>
-                          {item.mediaType === "tv" ? "Série" : "Filme"}
-                          {item.year ? ` · ${item.year}` : ""}
-                        </p>
-                      </div>
-                    </button>
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
                   )}
                 </For>
               </div>
@@ -1177,107 +1244,203 @@ export function App() {
           VIEW 3: DETAIL PAGE
           ======================= */}
       <Show when={detailModal() && detail()}>
-        {(item) => (
-          <div class="modal-backdrop" onClick={() => { setDetailModal(null); setDetail(null); }}>
-          <div class="detail-page" onClick={(e) => e.stopPropagation()}>
-            <div class="detail-backdrop" aria-hidden="true">
+        {(item) => {
+          const extras = () => detailExtras();
+          const cert = () => extras()?.certification || "L";
+          const similarTitles = () => {
+            const current = item();
+            const g = (current.genres || []).map((x) => x.toLowerCase());
+            const flat = (home().rows || []).flatMap((r) => r.items || []);
+            const seen = new Set<number>();
+            const out: UnifiedTitle[] = [];
+            for (const t of flat) {
+              if (t.id === current.id || seen.has(t.id)) continue;
+              const tg = (t.genres || []).map((x) => x.toLowerCase());
+              if (g.length && !tg.some((x) => g.includes(x))) continue;
+              seen.add(t.id);
+              out.push(t);
+              if (out.length >= 9) break;
+            }
+            return out;
+          };
+          return (
+          <div class="modal-backdrop" onClick={closeDetail}>
+          <div
+            class="detail-page nm-shell"
+            role="dialog"
+            aria-label={item().title}
+            onClick={(e) => e.stopPropagation()}
+            onMouseMove={resetModalIdle}
+          >
+            <button
+              type="button"
+              class="modal-close-btn nav-item focusable"
+              aria-label="Fechar"
+              onClick={closeDetail}
+            >
+              <CloseIcon size={22} />
+            </button>
+
+            <div class="nm-hero">
+              <video
+                ref={(el) => {
+                  modalVideoEl = el;
+                }}
+                class="nm-video"
+                muted
+                loop
+                playsinline
+                preload="metadata"
+                onLoadedData={() => {
+                  setVideoReady(true);
+                  resetModalIdle();
+                }}
+                onCanPlay={() => setVideoReady(true)}
+                onError={() => setVideoReady(false)}
+              />
               <Show when={item().backdropUrl || item().posterUrl}>
-                {(src) => <img src={src()} alt="" />}
+                {(src) => <img class="nm-banner" classList={{ "is-hidden": videoReady() }} src={src()} alt="" />}
               </Show>
-              <div class="detail-backdrop__scrim-h" />
-              <div class="detail-backdrop__scrim-v" />
-            </div>
-
-            <div class="detail-container">
-              <button
-                type="button"
-                class="modal-close-btn nav-item focusable"
-                aria-label="Fechar"
-                onClick={() => { setDetailModal(null); setDetail(null); }}
-              >
-                <CloseIcon size={22} />
-              </button>
-
-              <section class="detail-hero" aria-label="Detalhes do título">
-                <div class="detail-poster">
-                  <Show
-                    when={item().posterUrl || item().backdropUrl}
-                    fallback={<div class="poster-card__fallback">{item().title}</div>}
-                  >
-                    {(src) => <img src={src()} alt={`Pôster de ${item().title}`} />}
-                  </Show>
-                </div>
-
-                <div class="detail-info">
+              <div class="nm-gradient" />
+              <div class="nm-controls" classList={{ idle: modalIdle() }}>
+                <div class="nm-left-controls">
                   <Show
                     when={item().logoUrl}
-                    fallback={<h1 class="detail-title">{item().title}</h1>}
+                    fallback={<h2 class="nm-logo-text">{item().title}</h2>}
                   >
-                    {(logo) => <img class="detail-logo" src={logo()} alt={item().title} />}
+                    {(logo) => <img class="nm-logo" src={logo()} alt={item().title} />}
                   </Show>
-
-                  <div class="meta-row">
-                    <span class="meta-item meta-item--rating" title={item().imdbRatingSource === "omdb" ? "Nota oficial IMDb (OMDb)" : "Nota TMDB"}>
-                      <span class="meta-star">
-                        <StarIcon size={18} />
-                      </span>
-                      <span>{item().imdbRating || (detailLoading() ? "..." : "N/D")}</span>
-                    </span>
-                    <span class="meta-sep" aria-hidden="true">|</span>
-                    <span class="meta-item">
-                      <CalendarIcon size={17} />
-                      <span>{item().yearLabel || item().year || "N/D"}</span>
-                    </span>
-                    <span class="meta-sep" aria-hidden="true">|</span>
-                    <span class="meta-item">
-                      {item().mediaType === "tv" ? <TvIcon size={17} /> : <FilmIcon size={17} />}
-                      <span>{item().mediaType === "tv" ? "Série" : "Filme"}</span>
-                    </span>
-                    <span class="meta-sep" aria-hidden="true">|</span>
-                    <span class="meta-item">
-                      <ClockIcon size={17} />
-                      <span>{item().runtimeLabel}</span>
-                    </span>
-                  </div>
-
-                  <Show when={item().tagline}>
-                    <p class="detail-tagline">{item().tagline}</p>
-                  </Show>
-                  <p class="detail-synopsis">
-                    {item().overview || (detailLoading() ? "Carregando sinopse..." : "Sinopse não disponível.")}
-                  </p>
-
-                  <Show when={item().genres.length > 0}>
-                    <div class="genre-row">
-                      <For each={item().genres}>{(g) => <span class="genre-tag">{g}</span>}</For>
-                    </div>
-                  </Show>
-
-                  <div class="detail-actions">
+                  <div class="nm-buttons">
                     <button
                       type="button"
-                      class="btn btn--primary btn--wide nav-item focusable"
+                      class="nf-btn nav-item focusable"
                       disabled={streamsLoading()}
                       onClick={() => handleWatch(item())}
                     >
-                      <PlayIcon size={20} />
-                      <span>{streamsLoading() ? "BUSCANDO..." : "ASSISTIR"}</span>
+                      <PlayIcon size={15} />
+                      <span>{streamsLoading() ? "Buscando..." : "Assistir"}</span>
                     </button>
-
                     <button
                       type="button"
-                      class="btn btn--secondary nav-item focusable"
+                      class="nf-btn secondary nav-item focusable"
+                      title="Minha lista"
+                      aria-label="Minha lista"
                       onClick={() => toggleMyList(item())}
                     >
-                      <Show when={isInMyList(item())} fallback={<PlusIcon size={18} />}>
-                        <CheckIcon size={18} />
+                      <Show when={isInMyList(item())} fallback={<PlusIcon size={15} />}>
+                        <CheckIcon size={15} />
                       </Show>
-                      <span>{isInMyList(item()) ? "NA MINHA LISTA" : "MINHA LISTA"}</span>
                     </button>
-
+                    <button
+                      type="button"
+                      class="nf-btn secondary nav-item focusable"
+                      title="Gostei"
+                      aria-label="Gostei"
+                      classList={{ "is-liked": likedTitle() }}
+                      onClick={() => setLikedTitle(!likedTitle())}
+                    >
+                      <ThumbsUpIcon size={15} />
+                    </button>
                   </div>
                 </div>
-              </section>
+                <Show when={extras()?.trailerKey}>
+                  <button
+                    type="button"
+                    class="nm-mute nav-item focusable"
+                    aria-label={modalMuted() ? "Ativar som" : "Silenciar"}
+                    onClick={toggleModalMute}
+                  >
+                    <Show when={modalMuted()} fallback={<VolumeUpIcon size={18} />}>
+                      <VolumeOffIcon size={18} />
+                    </Show>
+                  </button>
+                </Show>
+              </div>
+            </div>
+
+            <div class="nm-body">
+              <div class="nm-meta-row">
+                <span>{item().year || item().yearLabel || "Ano N/D"}</span>
+                <span class="nm-dot">•</span>
+                <span>{item().runtimeLabel}</span>
+                <span class="nm-dot">•</span>
+                <span class="hd-badge">HD</span>
+                <span class="age-badge" style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}>
+                  {cert()}
+                </span>
+                <span>{item().mediaType === "tv" ? "Série" : "Filme"}</span>
+              </div>
+
+              <div class="nm-rating-row">
+                <div class="rating-box" style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}>
+                  <span>{cert()}</span>
+                </div>
+                <div class="most-liked">
+                  <span class="thumb">
+                    <ThumbsUpIcon size={14} />
+                  </span>
+                  <span>
+                    {item().imdbRating
+                      ? `Nota ${item().imdbRating}`
+                      : item().voteAverage && item().voteAverage! >= 7
+                        ? "Mais curtidos"
+                        : "Em alta"}
+                  </span>
+                </div>
+              </div>
+
+              <div class="nm-details-grid">
+                <div>
+                  <Show when={item().tagline}>
+                    <p class="detail-tagline">{item().tagline}</p>
+                  </Show>
+                  <p class="nm-synopsis">
+                    {item().overview || (detailLoading() ? "Carregando sinopse..." : "Sinopse não disponível.")}
+                  </p>
+                  <h3 class="nm-section-title">Sobre {item().title}</h3>
+                  <div class="nm-about">
+                    <div>
+                      <strong>Diretor:</strong> {extras()?.directors.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Elenco:</strong> {extras()?.cast.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Roteiro:</strong> {extras()?.writers.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Gêneros:</strong> {item().genres.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Este título é:</strong> {extras()?.keywords.slice(0, 4).join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Classificação:</strong>{" "}
+                      <span
+                        class="age-badge"
+                        style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}
+                      >
+                        {cert()}
+                      </span>{" "}
+                      {cert() === "L"
+                        ? "Livre para todos os públicos"
+                        : `Não recomendado para menores de ${cert()} anos`}
+                    </div>
+                  </div>
+                </div>
+                <div class="nm-details-col">
+                  <div>
+                    <strong>Elenco:</strong> {extras()?.cast.slice(0, 3).join(", ") || "—"}
+                  </div>
+                  <div>
+                    <strong>Gêneros:</strong> {item().genres.join(", ") || "—"}
+                  </div>
+                  <div>
+                    <strong>Este título é:</strong>{" "}
+                    {extras()?.keywords.slice(0, 3).join(", ") || item().genres.slice(0, 2).join(", ") || "—"}
+                  </div>
+                </div>
+              </div>
 
               <Show when={streamMessage()}>
                 <div class="inline-banner">
@@ -1393,38 +1556,32 @@ export function App() {
                 </main>
               </Show>
 
-              <section class="detail-similar" aria-label="Títulos semelhantes">
-                <h2 class="catalog-row__title">Títulos semelhantes</h2>
-                <div class="carousel-track no-scrollbar">
-                  <For each={(() => {
-                    const g = (item().genres || []).map((x) => x.toLowerCase());
-                    const flat = (home().rows || []).flatMap((r) => r.items || []);
-                    const seen = new Set();
-                    const out: UnifiedTitle[] = [];
-                    for (const t of flat) {
-                      if (t.id === item().id || seen.has(t.id)) continue;
-                      const tg = (t.genres || []).map((x) => x.toLowerCase());
-                      if (g.length && !tg.some((x) => g.includes(x))) continue;
-                      seen.add(t.id);
-                      out.push(t);
-                      if (out.length >= 12) break;
-                    }
-                    return out;
-                  })()}>
+              <h3 class="nm-section-title">Mais como este</h3>
+              <Show
+                when={similarTitles().length > 0}
+                fallback={<p class="nm-empty">Nenhum título similar encontrado.</p>}
+              >
+                <div class="netflix-grid">
+                  <For each={similarTitles()}>
                     {(t) => (
-                      <PosterCard
+                      <NetflixCard
                         item={t}
+                        tmdbToken={settings().tmdbToken}
                         logo={homeLogos()[`${t.mediaType}:${t.id}`] || t.logoUrl || null}
-                        onClick={() => openDetail(t)}
+                        inMyList={isInMyList(t)}
+                        onOpen={() => openDetail(t)}
+                        onPlay={() => openDetail(t, true)}
+                        onToggleList={() => toggleMyList(t)}
                       />
                     )}
                   </For>
                 </div>
-              </section>
+              </Show>
             </div>
           </div>
           </div>
-        )}
+          );
+        }}
       </Show>
 
       {/* Player Modal */}
@@ -1472,63 +1629,6 @@ export function App() {
         />
       </Show>
     </div>
-  );
-}
-
-function PosterCard(props: {
-  item: UnifiedTitle;
-  logo: string | null;
-  showProgress?: boolean;
-  featuredBadge?: boolean;
-  onClick: () => void;
-}) {
-  const progressPct = () => {
-    const p = props.item.progress;
-    if (!p || !Number.isFinite(p)) return 0;
-    return Math.min(100, Math.max(8, Math.round(p * 100)));
-  };
-
-  return (
-    <button
-      type="button"
-      class="poster-card nav-item"
-      aria-label={props.item.title}
-      onClick={props.onClick}
-    >
-      <Show
-        when={props.item.backdropUrl || props.item.posterUrl}
-        fallback={<div class="poster-card__fallback">{props.item.title}</div>}
-      >
-        {(src) => <img class="poster-card__img" src={src()} alt={props.item.title} loading="lazy" />}
-      </Show>
-      <div class="poster-card__scrim" />
-      <Show when={props.featuredBadge}>
-        <img class="poster-card__brand" src="/icon.svg" alt="" />
-      </Show>
-      <Show
-        when={props.logo}
-        fallback={
-          <span class={`poster-card__label ${props.showProgress && progressPct() > 0 ? "poster-card__label--above-bar" : ""}`}>
-            {props.item.title}
-            {props.item.episodeLabel ? ` · ${props.item.episodeLabel}` : ""}
-          </span>
-        }
-      >
-        {(logo) => (
-          <img
-            class="poster-card__logo"
-            src={logo()}
-            alt={props.item.title}
-            style={{ bottom: props.showProgress && progressPct() > 0 ? "16px" : "12px" }}
-          />
-        )}
-      </Show>
-      <Show when={props.showProgress && progressPct() > 0}>
-        <div class="poster-card__progress">
-          <div style={{ transform: `scaleX(${progressPct() / 100})` }} />
-        </div>
-      </Show>
-    </button>
   );
 }
 

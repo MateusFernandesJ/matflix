@@ -1,0 +1,251 @@
+import { For, Show, createSignal } from "solid-js";
+import { fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
+import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
+
+const AGE_COLORS: Record<string, string> = {
+  "10": "#3287BB",
+  "12": "#f5c518",
+  "14": "#E6782F",
+  "16": "#D84A2F",
+  "18": "#1A1818",
+  L: "#529C4E",
+};
+
+export const ageColor = (cert: string) => AGE_COLORS[cert] || "#0080ff";
+export const ageTextColor = (cert: string) => (cert === "12" ? "#111" : "#fff");
+
+type NetflixCardProps = {
+  item: UnifiedTitle;
+  tmdbToken: string;
+  logo?: string | null;
+  showProgress?: boolean;
+  inMyList?: boolean;
+  onOpen: () => void;
+  onPlay?: () => void;
+  onToggleList?: () => void;
+};
+
+export function NetflixCard(props: NetflixCardProps) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [playing, setPlaying] = createSignal(false);
+  const [extras, setExtras] = createSignal<TitleExtras | null>(null);
+  const [liked, setLiked] = createSignal(false);
+  let video: HTMLVideoElement | undefined;
+  let hoverTimer: number | undefined;
+  let hoverVersion = 0;
+
+  const backdrop = () => props.item.backdropUrl || props.item.posterUrl;
+  const cert = () => extras()?.certification || "L";
+  const progressPct = () => {
+    const p = props.item.progress;
+    if (!p || !Number.isFinite(p)) return 0;
+    return Math.min(100, Math.max(8, Math.round(p * 100)));
+  };
+
+  const clearHoverTimer = () => {
+    if (hoverTimer !== undefined) {
+      window.clearTimeout(hoverTimer);
+      hoverTimer = undefined;
+    }
+  };
+
+  const playTrailer = () => {
+    const key = extras()?.trailerKey;
+    if (!key || !video) return;
+    if (video.dataset.key !== key) {
+      video.dataset.key = key;
+      video.src = videoUrl(key);
+      video.preload = "auto";
+      video.load();
+    }
+    video.muted = true;
+    video.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+  };
+
+  const handleEnter = () => {
+    const current = ++hoverVersion;
+    clearHoverTimer();
+    // Expande após 0,6 segundo, como no teste-tmdb.html.
+    hoverTimer = window.setTimeout(() => {
+      if (current !== hoverVersion) return;
+      setExpanded(true);
+    }, 600);
+
+    if (extras()) {
+      playTrailer();
+      return;
+    }
+    fetchTitleExtras({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
+      .then((data) => {
+        if (current !== hoverVersion) return;
+        setExtras(data);
+        playTrailer();
+      })
+      .catch(() => undefined);
+  };
+
+  const handleLeave = () => {
+    hoverVersion += 1;
+    clearHoverTimer();
+    setExpanded(false);
+    setPlaying(false);
+    if (video) video.pause();
+  };
+
+  return (
+    <div
+      class="card-slot"
+      classList={{ "is-expanded": expanded() }}
+      onMouseEnter={handleEnter}
+      onMouseLeave={handleLeave}
+    >
+      <div
+        class="nf-card nav-item"
+        role="button"
+        tabIndex={0}
+        aria-label={props.item.title}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onOpen();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            props.onOpen();
+          }
+        }}
+      >
+        <div class="media-box">
+          <Show
+            when={backdrop()}
+            fallback={<div class="poster-card__fallback nf-fallback">{props.item.title}</div>}
+          >
+            {(src) => <img class="backdrop" src={src()} alt={props.item.title} loading="lazy" />}
+          </Show>
+
+          <div class="video-container" classList={{ playing: playing() }}>
+            <video
+              ref={(el) => {
+                video = el;
+              }}
+              class="preview-video"
+              muted
+              loop
+              playsinline
+              preload="none"
+              onError={() => setPlaying(false)}
+            />
+          </div>
+
+          <div class="media-gradient" />
+
+          <Show when={!expanded()}>
+            <Show
+              when={props.logo}
+              fallback={<span class="poster-card__label nf-card-label">{props.item.title}</span>}
+            >
+              {(logo) => <img class="poster-card__logo nf-card-logo" src={logo()} alt={props.item.title} />}
+            </Show>
+          </Show>
+
+          <Show when={props.showProgress && progressPct() > 0}>
+            <div class="poster-card__progress">
+              <div style={{ transform: `scaleX(${progressPct() / 100})` }} />
+            </div>
+          </Show>
+        </div>
+
+        <div class="info-panel">
+          <div class="action-row">
+            <div class="action-left">
+              <button
+                type="button"
+                class="circle-btn play"
+                title="Assistir"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  (props.onPlay || props.onOpen)();
+                }}
+              >
+                <PlayIcon size={12} />
+              </button>
+              <button
+                type="button"
+                class="circle-btn"
+                title="Minha lista"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onToggleList?.();
+                }}
+              >
+                <Show when={props.inMyList} fallback={<PlusIcon size={12} />}>
+                  <CheckIcon size={12} />
+                </Show>
+              </button>
+              <button
+                type="button"
+                class="circle-btn"
+                title="Gostei"
+                classList={{ "is-liked": liked() }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setLiked(!liked());
+                }}
+              >
+                <ThumbsUpIcon size={12} />
+              </button>
+            </div>
+            <button
+              type="button"
+              class="circle-btn more-btn"
+              title="Mais informações"
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onOpen();
+              }}
+            >
+              <DropDownIcon size={12} />
+            </button>
+          </div>
+
+          <div class="nf-meta-row">
+            <span>{props.item.mediaType === "tv" ? "Série" : "Filme"}</span>
+            <span class="age-badge" style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}>
+              {cert()}
+            </span>
+            <span>{props.item.runtimeLabel || (props.item.mediaType === "tv" ? "Série" : "Filme")}</span>
+            <span class="hd-badge">HD</span>
+          </div>
+
+          <Show when={props.item.genres.length > 0}>
+            <div class="nf-genres-row">
+              <For each={props.item.genres.slice(0, 3)}>
+                {(genre, index) => (
+                  <>
+                    <Show when={index() > 0}>
+                      <span class="dot">•</span>
+                    </Show>
+                    <span>{genre}</span>
+                  </>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <div class="liked-row">
+            <span class="liked-icon">
+              <ThumbsUpIcon size={9} />
+            </span>
+            <span>
+              {props.item.voteAverage && props.item.voteAverage >= 7
+                ? "Mais curtidos"
+                : props.item.imdbRating
+                  ? `Nota ${props.item.imdbRating} no TMDB`
+                  : "Título em alta"}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
