@@ -110,4 +110,17 @@
   --brand-red-hover: #f40612;
   --brand-red-active: #c11119;
   --brand-red-focus: rgba(229, 9, 20, 0.35);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.44);
+  --status-ok: #46d369;
+  --status-ok-bg: rgba(70, 211, 105, 0.14);
+  --status-bad: #eb3942;
+  --status-bad-bg: rgba(235, 57, 66, 0.14);
+  --status-warn: #f5b942;
+  --status-warn-bg: rgba(245, 185, 66, 0.14);
+  --reel-beam: rgba(229, 9, 20, 0.16);
+  --reel-glow: rgba(255, 255, 255, 0.08);
+  --reel-rim: rgba(255, 255, 255, 0.86);
+  --reel-rim-soft: rgba(255, 255, 255, 0.24);
+  --reel-scan: rgba(255, 255, 255, 0.03);
 }

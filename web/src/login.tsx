@@ -1,60 +1,17 @@
-import { For, Show, createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { EyeIcon, EyeOffIcon } from "./icons";
 
 export type AuthUser = {
   user: string;
   name: string;
   initial: string;
+  role?: "admin" | "user";
+  isAdmin?: boolean;
 };
 
 type LoginScreenProps = {
   onSuccess: (user: AuthUser) => void;
 };
-
-const POSTER_VARIANTS = [
-  "crimson",
-  "noir",
-  "amber",
-  "teal",
-  "slate",
-  "burgundy",
-  "forest",
-  "ochre",
-] as const;
-
-type PosterRow = {
-  id: number;
-  offsetClass: string;
-  tiles: (typeof POSTER_VARIANTS)[number][];
-};
-
-const POSTER_ROWS: PosterRow[] = [
-  {
-    id: 0,
-    offsetClass: "login-wall__row--drift-a",
-    tiles: ["slate", "crimson", "noir", "amber", "teal", "burgundy", "forest", "ochre"],
-  },
-  {
-    id: 1,
-    offsetClass: "login-wall__row--drift-b",
-    tiles: ["amber", "forest", "burgundy", "slate", "crimson", "ochre", "noir", "teal"],
-  },
-  {
-    id: 2,
-    offsetClass: "login-wall__row--drift-a",
-    tiles: ["teal", "noir", "ochre", "crimson", "forest", "slate", "burgundy", "amber"],
-  },
-  {
-    id: 3,
-    offsetClass: "login-wall__row--drift-b",
-    tiles: ["burgundy", "slate", "teal", "noir", "amber", "crimson", "ochre", "forest"],
-  },
-  {
-    id: 4,
-    offsetClass: "login-wall__row--drift-a",
-    tiles: ["ochre", "crimson", "forest", "slate", "burgundy", "teal", "amber", "noir"],
-  },
-];
 
 export function LoginScreen(props: LoginScreenProps) {
   const [username, setUsername] = createSignal("");
@@ -117,6 +74,8 @@ export function LoginScreen(props: LoginScreenProps) {
         user: payload.user,
         name: payload.name || payload.user,
         initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
+        role: payload.role === "admin" ? "admin" : "user",
+        isAdmin: payload.isAdmin === true || payload.role === "admin",
       });
     } catch {
       setError("Não foi possível conectar ao servidor. Tente novamente.");
@@ -127,27 +86,14 @@ export function LoginScreen(props: LoginScreenProps) {
 
   return (
     <div class="login-page">
-      {/* Slanted catalog wall background — 100% local CSS, zero external requests */}
+      {/* Real TMDB poster collage compiled into a local static asset */}
       <div class="login-wall" aria-hidden="true">
-        <div class="login-wall__grid">
-          <For each={POSTER_ROWS}>
-            {(row) => (
-              <div class={`login-wall__row ${row.offsetClass}`}>
-                <For each={row.tiles}>
-                  {(variant, idx) => (
-                    <div class={`login-tile login-tile--${variant} ${idx() % 3 === 0 ? "login-tile--tall-art" : ""}`}>
-                      <span class="login-tile__sheen" />
-                      <span class="login-tile__frame">
-                        <span class="login-tile__line" />
-                        <span class="login-tile__line login-tile__line--short" />
-                      </span>
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
-          </For>
-        </div>
+        <img
+          src="/login-backdrop.webp"
+          alt=""
+          class="login-wall__image"
+          decoding="async"
+        />
         <div class="login-wall__scrim" />
       </div>
 
@@ -185,7 +131,7 @@ export function LoginScreen(props: LoginScreenProps) {
                   setUsername(e.currentTarget.value);
                   if (error()) setError("");
                 }}
-                placeholder="Seu usuário"
+                placeholder="mateus"
                 autocomplete="username"
                 autocapitalize="none"
                 spellcheck={false}
@@ -248,8 +194,6 @@ export function LoginScreen(props: LoginScreenProps) {
               {submitting() ? "Entrando..." : "Entrar"}
             </button>
           </form>
-
-          <p class="login-card__foot">Sessão protegida por cookie HttpOnly.</p>
         </section>
       </main>
     </div>

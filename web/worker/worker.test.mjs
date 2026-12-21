@@ -20,6 +20,13 @@ function makeKv() {
     async delete(key) {
       store.delete(key);
     },
+    async list({ prefix = "" } = {}) {
+      const keys = [];
+      for (const name of store.keys()) {
+        if (name.startsWith(prefix)) keys.push({ name });
+      }
+      return { keys, list_complete: true };
+    },
   };
 }
 
@@ -148,7 +155,7 @@ describe("autenticação e sessão", () => {
     assert.match(setCookie, /SameSite=Lax/);
     assert.match(setCookie, /Max-Age=2592000/);
     const body = await res.json();
-    assert.deepEqual(body, { user: "mateus", name: "Mateus", initial: "M" });
+    assert.deepEqual(body, { user: "mateus", name: "Mateus", initial: "M", role: "admin", isAdmin: true });
     assert.equal([...env.AUTH_KV.store.keys()].filter((key) => key.startsWith("session:")).length, 1);
   });
 
@@ -166,7 +173,7 @@ describe("autenticação e sessão", () => {
     const { cookie } = await login(env);
     const ok = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
     assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), { user: "mateus", name: "Mateus", initial: "M" });
+    assert.deepEqual(await ok.json(), { user: "mateus", name: "Mateus", initial: "M", role: "admin", isAdmin: true });
 
     const fake = await handleRequest(request("/api/auth/me", { headers: { cookie: "samflix_session=invalido-invalido-invalido" } }), env);
     assert.equal(fake.status, 401);
@@ -362,5 +369,110 @@ describe("proxies autenticados", () => {
     assert.equal(res.status, 502);
     const body = await res.text();
     assert.ok(!body.includes("tmdb-secret-token"));
+  });
+});
+
+describe("admin dashboard API", () => {
+  test("rotas admin retornam 401 sem autenticação", async () => {
+    const env = makeEnv();
+    for (const path of [
+      "/api/admin/users",
+      "/api/admin/sessions",
+      "/api/admin/metrics/vps",
+      "/api/admin/metrics/costs",
+    ]) {
+      assert.equal((await handleRequest(request(path), env)).status, 401);
+    }
+  });
+
+  test("admin cria usuário, usuário comum loga mas recebe 403 em /api/admin/*", async () => {
+    const env = makeEnv({ PBKDF2_ITERATIONS: 12000 });
+    const createRes = await authed(env, "/api/admin/users", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "maria", password: "senha-maria-123", name: "Maria", role: "user" }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.user.username, "maria");
+    assert.equal(created.user.role, "user");
+    assert.equal("password_hash" in created.user, false);
+
+    // Listagem nunca expõe password_hash
+    const listRes = await authed(env, "/api/admin/users");
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.text();
+    assert.ok(!listBody.includes("password_hash"));
+    assert.ok(!listBody.includes("pbkdf2$"));
+
+    // Maria consegue logar
+    const mariaLogin = await handleRequest(
+      request("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.50" },
+        body: JSON.stringify({ username: "maria", password: "senha-maria-123" }),
+      }),
+      env,
+    );
+    assert.equal(mariaLogin.status, 200);
+    const mariaMe = await mariaLogin.json();
+    assert.equal(mariaMe.role, "user");
+    assert.equal(mariaMe.isAdmin, false);
+    const mariaCookie = (mariaLogin.headers.get("set-cookie") || "").split(";")[0];
+
+    // Maria recebe 403 em endpoints admin
+    for (const path of ["/api/admin/users", "/api/admin/sessions", "/api/admin/metrics/vps", "/api/admin/metrics/costs"]) {
+      const denied = await handleRequest(request(path, { headers: { cookie: mariaCookie } }), env);
+      assert.equal(denied.status, 403);
+    }
+
+    // Admin revoga sessão de Maria → /api/auth/me retorna 401
+    const sessionsRes = await authed(env, "/api/admin/sessions");
+    const sessionsData = await sessionsRes.json();
+    const mariaSession = sessionsData.sessions.find((s) => s.user === "maria");
+    assert.ok(mariaSession);
+    const revokeRes = await authed(env, `/api/admin/sessions/${encodeURIComponent(mariaSession.token)}`, {
+      method: "DELETE",
+    });
+    assert.equal(revokeRes.status, 200);
+    const afterRevoke = await handleRequest(request("/api/auth/me", { headers: { cookie: mariaCookie } }), env);
+    assert.equal(afterRevoke.status, 401);
+
+    // Admin desativa Maria → login retorna 401
+    const disableRes = await authed(env, "/api/admin/users/maria", { method: "DELETE" });
+    assert.equal(disableRes.status, 200);
+    const blockedLogin = await handleRequest(
+      request("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.51" },
+        body: JSON.stringify({ username: "maria", password: "senha-maria-123" }),
+      }),
+      env,
+    );
+    assert.equal(blockedLogin.status, 401);
+  });
+
+  test("proxy de métricas VPS e custos configuráveis", async () => {
+    const env = makeEnv({ COST_VPS_MONTHLY: "12.5", COST_CURRENCY: "USD" });
+    mockFetch((url, _init, headers) => {
+      assert.equal(url, "https://trailer.example/api/video?metrics=1");
+      assert.equal(headers.get("x-metrics-key"), "fenix-secret-key");
+      return new Response(JSON.stringify({ host: "kora", uptime_seconds: 100, cpu_load_1m: 0.25 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const vpsRes = await authed(env, "/api/admin/metrics/vps");
+    assert.equal(vpsRes.status, 200);
+    const vps = await vpsRes.json();
+    assert.equal(vps.host, "kora");
+
+    const costsRes = await authed(env, "/api/admin/metrics/costs");
+    assert.equal(costsRes.status, 200);
+    const costs = await costsRes.json();
+    assert.equal(costs.currency, "USD");
+    assert.equal(costs.total_monthly, 12.5);
+    assert.equal(costs.items.length, 5);
   });
 });

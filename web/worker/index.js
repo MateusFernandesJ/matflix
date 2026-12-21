@@ -6,8 +6,11 @@ const SESSION_COOKIE = "samflix_session";
 const PBKDF2_ITERATIONS = 100000;
 const MAX_LOGIN_FAILURES = 8;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const MAX_ADMIN_REQUESTS = 60;
+const ADMIN_WINDOW_MS = 60 * 1000;
 const SESSION_TTL_SHORT = 12 * 60 * 60;
 const SESSION_TTL_LONG = 30 * 24 * 60 * 60;
+const USERNAME_RE = /^[a-zA-Z0-9._-]{3,40}$/;
 
 const enc = new TextEncoder();
 
@@ -22,9 +25,136 @@ export const SECURITY_HEADERS = {
 };
 
 const loginFailures = new Map();
+const adminHits = new Map();
 
 export function resetRateLimits() {
   loginFailures.clear();
+  adminHits.clear();
+}
+
+function checkAdminRateLimit(request) {
+  const ip = clientIp(request);
+  const now = Date.now();
+  const entry = adminHits.get(ip);
+  if (entry && entry.resetAt > now) {
+    if (entry.count >= MAX_ADMIN_REQUESTS) {
+      return jsonResponse({ error: "Limite de requisições admin atingido. Aguarde um minuto." }, 429, { "retry-after": "60" });
+    }
+    entry.count += 1;
+    return null;
+  }
+  adminHits.set(ip, { count: 1, resetAt: now + ADMIN_WINDOW_MS });
+  return null;
+}
+
+function userKey(username) {
+  return `user:${String(username || "").trim().toLowerCase()}`;
+}
+
+function isAdminSession(session, env) {
+  if (!session) return false;
+  if (session.role === "admin") return true;
+  if (!session.role) {
+    const initialAdmin = String(env.AUTH_USER || "mateus").toLowerCase();
+    return String(session.user || "").toLowerCase() === initialAdmin;
+  }
+  return false;
+}
+
+function roleOfSession(session, env) {
+  return isAdminSession(session, env) ? "admin" : "user";
+}
+
+function envAdminFallback(env) {
+  const username = String(env.AUTH_USER || "mateus").trim();
+  return {
+    username,
+    name: String(env.AUTH_DISPLAY_NAME || username).trim(),
+    role: "admin",
+    disabled: false,
+    password_hash: env.AUTH_PASSWORD_HASH || "",
+    created_at: null,
+    source: "env",
+  };
+}
+
+async function getUserRecord(env, username) {
+  const key = userKey(username);
+  const raw = await env.AUTH_KV.get(key);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.username === "string") return { ...parsed, source: "kv" };
+    } catch {
+      // Ignore malformed KV record
+    }
+  }
+  const fallback = envAdminFallback(env);
+  if (timingSafeEqual(String(username || "").trim().toLowerCase(), fallback.username.toLowerCase())) {
+    return fallback;
+  }
+  return null;
+}
+
+function sanitizeUser(record, activeSessions = 0) {
+  return {
+    username: record.username,
+    name: record.name || record.username,
+    role: record.role === "admin" ? "admin" : "user",
+    disabled: Boolean(record.disabled),
+    created_at: record.created_at || null,
+    source: record.source || "kv",
+    active_sessions: activeSessions,
+  };
+}
+
+async function listKvKeys(kv, prefix) {
+  if (typeof kv.list !== "function") return [];
+  const names = [];
+  let cursor;
+  for (let page = 0; page < 10; page += 1) {
+    const res = await kv.list({ prefix, cursor });
+    for (const key of res?.keys || []) names.push(key.name);
+    if (!res || res.list_complete !== false || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  return names;
+}
+
+async function listActiveSessions(env) {
+  const keys = await listKvKeys(env.AUTH_KV, "session:");
+  const now = Date.now();
+  const sessions = [];
+  for (const key of keys) {
+    const raw = await env.AUTH_KV.get(key);
+    if (!raw) continue;
+    try {
+      const data = JSON.parse(raw);
+      if (!data || typeof data.user !== "string" || typeof data.exp !== "number" || data.exp < now) continue;
+      const token = key.slice("session:".length);
+      sessions.push({
+        id: token.slice(0, 8),
+        token,
+        user: data.user,
+        name: data.name || data.user,
+        role: roleOfSession(data, env),
+        ip: data.ip || null,
+        exp: data.exp,
+        created_at: data.created_at || null,
+      });
+    } catch {
+      // Skip invalid session entries
+    }
+  }
+  sessions.sort((a, b) => b.exp - a.exp);
+  return sessions;
+}
+
+async function requireAdmin(request, env) {
+  const session = await readSession(request, env);
+  if (!session) return { error: jsonResponse({ error: "Não autenticado." }, 401) };
+  if (!isAdminSession(session, env)) return { error: jsonResponse({ error: "Acesso restrito ao administrador." }, 403) };
+  return { session };
 }
 
 function toBase64Url(bytes) {
@@ -135,12 +265,15 @@ function methodNotAllowed(allow) {
   return jsonResponse({ error: "Método não permitido." }, 405, { allow });
 }
 
-async function createSession(env, user, name, remember) {
+async function createSession(env, user, name, role, ip, remember) {
   const token = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const ttl = remember ? SESSION_TTL_LONG : SESSION_TTL_SHORT;
-  await env.AUTH_KV.put(`session:${token}`, JSON.stringify({ user, name, exp: Date.now() + ttl * 1000 }), {
-    expirationTtl: ttl,
-  });
+  const now = Date.now();
+  await env.AUTH_KV.put(
+    `session:${token}`,
+    JSON.stringify({ user, name, role, ip: ip || null, created_at: now, exp: now + ttl * 1000 }),
+    { expirationTtl: ttl },
+  );
   return token;
 }
 
@@ -196,11 +329,13 @@ async function handleLogin(request, env) {
   const remember = body?.remember === true;
   if (!username || !password) return jsonResponse({ error: "Informe usuário e senha." }, 400);
 
-  const expectedUser = env.AUTH_USER || "mateus";
-  const userOk = timingSafeEqual(username.toLowerCase(), expectedUser.toLowerCase());
-  const passwordOk = env.AUTH_PASSWORD_HASH ? await verifyPassword(password, env.AUTH_PASSWORD_HASH) : false;
+  const record = await getUserRecord(env, username);
+  const passwordOk =
+    record && !record.disabled && record.password_hash
+      ? await verifyPassword(password, record.password_hash)
+      : false;
 
-  if (!userOk || !passwordOk) {
+  if (!record || record.disabled || !passwordOk) {
     const current = loginFailures.get(ip) || { count: 0, resetAt: now + LOGIN_WINDOW_MS };
     current.count += 1;
     loginFailures.set(ip, current);
@@ -208,12 +343,16 @@ async function handleLogin(request, env) {
   }
 
   loginFailures.delete(ip);
-  const name = env.AUTH_DISPLAY_NAME || username;
-  const token = await createSession(env, username, name, remember);
+  const resolvedUser = record.username;
+  const name = record.name || resolvedUser;
+  const role = record.role === "admin" ? "admin" : "user";
+  const token = await createSession(env, resolvedUser, name, role, ip, remember);
   const maxAge = remember ? SESSION_TTL_LONG : SESSION_TTL_SHORT;
-  return jsonResponse({ user: username, name, initial: initialOf(name) }, 200, {
-    "set-cookie": cookieHeader(token, maxAge, request.url),
-  });
+  return jsonResponse(
+    { user: resolvedUser, name, initial: initialOf(name), role, isAdmin: role === "admin" },
+    200,
+    { "set-cookie": cookieHeader(token, maxAge, request.url) },
+  );
 }
 
 async function handleLogout(request, env) {
@@ -392,6 +531,202 @@ async function proxyFenix(request, env, url) {
   return streamResponse(response, request.method);
 }
 
+function parseCost(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+async function handleAdminUsersList(env) {
+  const sessions = await listActiveSessions(env);
+  const sessionCounts = new Map();
+  for (const s of sessions) {
+    const key = String(s.user || "").toLowerCase();
+    sessionCounts.set(key, (sessionCounts.get(key) || 0) + 1);
+  }
+
+  const keys = await listKvKeys(env.AUTH_KV, "user:");
+  const users = [];
+  const seen = new Set();
+
+  for (const key of keys) {
+    const raw = await env.AUTH_KV.get(key);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.username !== "string") continue;
+      const lower = parsed.username.toLowerCase();
+      seen.add(lower);
+      users.push(sanitizeUser({ ...parsed, source: "kv" }, sessionCounts.get(lower) || 0));
+    } catch {
+      // Skip malformed entries
+    }
+  }
+
+  const fallback = envAdminFallback(env);
+  if (!seen.has(fallback.username.toLowerCase())) {
+    users.unshift(sanitizeUser(fallback, sessionCounts.get(fallback.username.toLowerCase()) || 0));
+  }
+
+  users.sort((a, b) => (a.role === b.role ? a.username.localeCompare(b.username) : a.role === "admin" ? -1 : 1));
+  return jsonResponse({ users });
+}
+
+async function handleAdminUsersCreate(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Requisição inválida." }, 400);
+  }
+
+  const username = typeof body?.username === "string" ? body.username.trim().toLowerCase() : "";
+  const password = typeof body?.password === "string" ? body.password : "";
+  const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : username;
+  const role = body?.role === "admin" ? "admin" : "user";
+
+  if (!USERNAME_RE.test(username)) {
+    return jsonResponse({ error: "Usuário deve ter 3-40 caracteres (letras, números, . _ -)." }, 400);
+  }
+  if (password.length < 6 || password.length > 200) {
+    return jsonResponse({ error: "Senha deve ter entre 6 e 200 caracteres." }, 400);
+  }
+
+  const existing = await getUserRecord(env, username);
+  if (existing) return jsonResponse({ error: "Usuário já existe." }, 409);
+
+  const iterations = Number(env.PBKDF2_ITERATIONS) || PBKDF2_ITERATIONS;
+  const safeIterations = Number.isInteger(iterations) && iterations >= 10000 && iterations <= 100000 ? iterations : PBKDF2_ITERATIONS;
+  const passwordHash = await hashPassword(password, undefined, safeIterations);
+  const record = {
+    username,
+    name,
+    role,
+    disabled: false,
+    password_hash: passwordHash,
+    created_at: new Date().toISOString(),
+  };
+
+  await env.AUTH_KV.put(userKey(username), JSON.stringify(record));
+  return jsonResponse({ user: sanitizeUser({ ...record, source: "kv" }, 0) }, 201);
+}
+
+async function handleAdminUserDisable(env, session, targetUsername) {
+  const cleanTarget = decodeURIComponent(targetUsername || "").trim().toLowerCase();
+  if (!cleanTarget) return jsonResponse({ error: "Usuário inválido." }, 400);
+  if (cleanTarget === String(session.user || "").toLowerCase()) {
+    return jsonResponse({ error: "Você não pode desativar a própria conta." }, 400);
+  }
+
+  const record = await getUserRecord(env, cleanTarget);
+  if (!record) return jsonResponse({ error: "Usuário não encontrado." }, 404);
+
+  const updated = { ...record, disabled: true, updated_at: new Date().toISOString() };
+  delete updated.source;
+  await env.AUTH_KV.put(userKey(cleanTarget), JSON.stringify(updated));
+
+  // Revoke active sessions for the disabled user
+  const sessions = await listActiveSessions(env);
+  for (const s of sessions) {
+    if (String(s.user || "").toLowerCase() === cleanTarget) {
+      await env.AUTH_KV.delete(`session:${s.token}`);
+    }
+  }
+
+  return jsonResponse({ ok: true, user: sanitizeUser({ ...updated, source: "kv" }, 0) });
+}
+
+async function handleAdminSessionsRevoke(env, rawToken) {
+  const token = decodeURIComponent(rawToken || "").trim();
+  if (!token || token.length < 20 || token.length > 200) {
+    return jsonResponse({ error: "Token de sessão inválido." }, 400);
+  }
+  await env.AUTH_KV.delete(`session:${token}`);
+  return jsonResponse({ ok: true });
+}
+
+async function handleAdminVpsMetrics(env) {
+  const base = String(env.TRAILER_BASE || "https://api.ascenda.digital").replace(/\/$/, "");
+  const headers = { accept: "application/json" };
+  const metricsKey = String(env.METRICS_KEY || env.FENIX_API_KEY || "").trim();
+  if (metricsKey) {
+    headers["X-Metrics-Key"] = metricsKey;
+    headers.Authorization = `Bearer ${metricsKey}`;
+  }
+  const { response, error } = await safeFetch(`${base}/api/video?metrics=1`, { method: "GET", headers }, 10000);
+  if (error) return jsonResponse({ error: "Serviço de métricas da VPS indisponível no momento." }, 502);
+  if (!response.ok) {
+    return jsonResponse({ error: `Serviço de métricas respondeu ${response.status}.` }, response.status === 503 ? 503 : 502);
+  }
+  const text = await response.text();
+  return new Response(text, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...SECURITY_HEADERS,
+    },
+  });
+}
+
+function handleAdminCosts(env) {
+  const vps = parseCost(env.COST_VPS_MONTHLY);
+  const cf = parseCost(env.COST_CF_MONTHLY);
+  const tmdb = parseCost(env.COST_TMDB_MONTHLY);
+  const fanart = parseCost(env.COST_FANART_MONTHLY);
+  const omdb = parseCost(env.COST_OMDB_MONTHLY);
+  const items = [
+    { name: "VPS kora", monthly: vps, source: vps > 0 ? "manual" : "manual", note: env.COST_VPS_NOTE || "preencher via COST_VPS_MONTHLY" },
+    { name: "Cloudflare Workers", monthly: cf, source: cf > 0 ? "manual" : "free tier", note: "100k req/dia no plano free" },
+    { name: "TMDB API", monthly: tmdb, source: tmdb > 0 ? "manual" : "free", note: "Catálogo e metadados" },
+    { name: "Fanart.tv", monthly: fanart, source: fanart > 0 ? "manual" : "free", note: "Logos transparentes" },
+    { name: "OMDb", monthly: omdb, source: omdb > 0 ? "manual" : "free", note: "Notas IMDb" },
+  ];
+  const total_monthly = items.reduce((sum, item) => sum + item.monthly, 0);
+  return jsonResponse({
+    currency: String(env.COST_CURRENCY || "USD").toUpperCase(),
+    items,
+    total_monthly,
+    updated_note: "Valores manuais; atualize as variáveis de ambiente COST_*_MONTHLY no Worker.",
+  });
+}
+
+async function handleAdminApi(request, env, url) {
+  const path = url.pathname;
+  const auth = await requireAdmin(request, env);
+  if (auth.error) return auth.error;
+
+  const rateLimited = checkAdminRateLimit(request);
+  if (rateLimited) return rateLimited;
+
+  if (path === "/api/admin/users") {
+    if (request.method === "GET") return handleAdminUsersList(env);
+    if (request.method === "POST") return handleAdminUsersCreate(request, env);
+    return methodNotAllowed("GET, POST");
+  }
+  if (path.startsWith("/api/admin/users/")) {
+    if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+    return handleAdminUserDisable(env, auth.session, path.slice("/api/admin/users/".length));
+  }
+  if (path === "/api/admin/sessions") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    const sessions = await listActiveSessions(env);
+    return jsonResponse({ sessions });
+  }
+  if (path.startsWith("/api/admin/sessions/")) {
+    if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+    return handleAdminSessionsRevoke(env, path.slice("/api/admin/sessions/".length));
+  }
+  if (path === "/api/admin/metrics/vps") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return handleAdminVpsMetrics(env);
+  }
+  if (path === "/api/admin/metrics/costs") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return handleAdminCosts(env);
+  }
+  return jsonResponse({ error: "Rota admin não encontrada." }, 404);
+}
+
 async function handleApi(request, env, url) {
   const path = url.pathname;
   if (path === "/api/auth/login") {
@@ -406,9 +741,20 @@ async function handleApi(request, env, url) {
     if (!methodAllowed(request, ["GET"])) return methodNotAllowed("GET");
     const session = await readSession(request, env);
     if (!session) return jsonResponse({ error: "Não autenticado." }, 401);
-    return jsonResponse({ user: session.user, name: session.name, initial: initialOf(session.name || session.user) });
+    const role = roleOfSession(session, env);
+    return jsonResponse({
+      user: session.user,
+      name: session.name,
+      initial: initialOf(session.name || session.user),
+      role,
+      isAdmin: role === "admin",
+    });
   }
   if (path === "/api/health") return jsonResponse({ ok: true });
+
+  if (path === "/api/admin" || path.startsWith("/api/admin/")) {
+    return handleAdminApi(request, env, url);
+  }
 
   const session = await readSession(request, env);
   if (!session) return jsonResponse({ error: "Não autenticado." }, 401);

@@ -36,10 +36,12 @@ import {
   VolumeOffIcon,
   VolumeUpIcon,
 } from "./icons";
+import { AdminDashboard } from "./admin";
 import { LoginScreen, type AuthUser } from "./login";
+import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
 
-type View = "home" | "search" | "detail";
+type View = "home" | "search" | "detail" | "admin" | "notfound";
 type NavFilter = "all" | "tv" | "movie" | "mylist";
 type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
 
@@ -134,6 +136,17 @@ export function App() {
   const [modalIdle, setModalIdle] = createSignal(false);
   const [likedTitle, setLikedTitle] = createSignal(false);
   let modalVideoEl: HTMLVideoElement | undefined;
+  let modalBackdropEl: HTMLDivElement | undefined;
+  let modalScrollTimer: number | undefined;
+
+  const handleModalScroll = () => {
+    if (!modalBackdropEl) return;
+    modalBackdropEl.classList.add("is-scrolling");
+    window.clearTimeout(modalScrollTimer);
+    modalScrollTimer = window.setTimeout(() => {
+      modalBackdropEl?.classList.remove("is-scrolling");
+    }, 850);
+  };
   let modalIdleTimer: number | undefined;
   const [selectedSeason, setSelectedSeason] = createSignal<number>(1);
   const [seasonEpisodes, setSeasonEpisodes] = createSignal<UnifiedEpisode[]>([]);
@@ -284,15 +297,15 @@ export function App() {
       id: targetItem?.id,
       mediaType: targetItem?.mediaType,
     };
-    const hash = extra?.playing
-      ? "#/watch"
+    const path = extra?.playing
+      ? "/watch"
       : nextView === "search"
-        ? "#/search"
+        ? "/search"
         : nextView === "detail" && targetItem
-          ? `#/detail/${targetItem.mediaType}/${targetItem.id}`
-          : "#/";
+          ? `/title/${targetItem.mediaType}/${targetItem.id}`
+          : "/";
     try {
-      window.history.pushState(state, "", hash);
+      window.history.pushState(state, "", path);
     } catch {
       // Ignore restricted history API
     }
@@ -384,6 +397,7 @@ export function App() {
   };
 
   const closeDetail = () => {
+    window.clearTimeout(modalScrollTimer);
     stopModalVideo();
     setDetailModal(null);
     setDetail(null);
@@ -443,6 +457,9 @@ export function App() {
     setSeasonEpisodes([]);
     setSelectedEpisode(null);
     setDetailLoading(true);
+    requestAnimationFrame(() => {
+      modalBackdropEl?.scrollTo({ top: 0, behavior: "smooth" });
+    });
     void loadDetailExtras(item);
 
     try {
@@ -536,9 +553,68 @@ export function App() {
     }
   };
 
+  const isKnownRoute = () => {
+    const path = window.location.pathname;
+    if (path === "/404") return "notfound";
+    if (path === "/admin") return "admin";
+    if (
+      path === "/" ||
+      path === "/index.html" ||
+      path === "/search" ||
+      path === "/watch" ||
+      path.startsWith("/title/")
+    ) {
+      return "known";
+    }
+    return "notfound";
+  };
+
+  const navigateHomeFromNotFound = () => {
+    setView("home");
+    try {
+      window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
+    } catch {
+      // Ignore
+    }
+    if (!home().featured) refreshHome();
+  };
+
+  const openAdmin = () => {
+    if (!authUser()?.isAdmin) return;
+    setProfileOpen(false);
+    setView("admin");
+    try {
+      window.history.pushState({ view: "admin" } satisfies HistoryState, "", "/admin");
+    } catch {
+      // Ignore
+    }
+  };
+
   const handleAuthSuccess = (user: AuthUser) => {
-    setAuthUser(user);
+    const normalized: AuthUser = {
+      ...user,
+      role: user.role === "admin" ? "admin" : "user",
+      isAdmin: user.isAdmin === true || user.role === "admin",
+    };
+    setAuthUser(normalized);
     setAuthStatus("authenticated");
+    const route = isKnownRoute();
+    if (route === "notfound") {
+      setView("notfound");
+      return;
+    }
+    if (route === "admin") {
+      if (normalized.isAdmin) {
+        setView("admin");
+      } else {
+        setView("home");
+        try {
+          window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
+        } catch {
+          // Ignore
+        }
+      }
+    }
     refreshHome();
   };
 
@@ -569,8 +645,11 @@ export function App() {
 
   // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
   onMount(() => {
+    const route = isKnownRoute();
     try {
-      window.history.replaceState({ view: "home" } satisfies HistoryState, "", "#/");
+      if (route === "known") {
+        window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
+      }
     } catch {
       // Ignore
     }
@@ -592,6 +671,8 @@ export function App() {
           user: payload.user,
           name: payload.name || payload.user,
           initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
+          role: payload.role === "admin" ? "admin" : "user",
+          isAdmin: payload.isAdmin === true || payload.role === "admin",
         });
       })
       .catch(() => {
@@ -603,6 +684,10 @@ export function App() {
       const st = (e.state as HistoryState | null) || { view: "home" };
       if (!st.playing && activePlayer()) {
         setActivePlayer(null);
+        return;
+      }
+      if (st.view === "admin" && !authUser()?.isAdmin) {
+        setView("home");
         return;
       }
       setView(st.view || "home");
@@ -759,6 +844,37 @@ export function App() {
     >
     <div class="app-shell">
       {/* =======================
+          VIEW -1: 404 NOT FOUND
+          ======================= */}
+      <Show when={view() === "notfound"}>
+        <NotFoundPage
+          onGoHome={navigateHomeFromNotFound}
+          onGoBack={() => {
+            if (window.history.length > 1) window.history.back();
+            else navigateHomeFromNotFound();
+          }}
+        />
+      </Show>
+
+      {/* =======================
+          VIEW 0: ADMIN DASHBOARD
+          ======================= */}
+      <Show when={view() === "admin" && authUser()?.isAdmin}>
+        <AdminDashboard
+          currentUser={authUser()!}
+          onBack={() => {
+            setView("home");
+            try {
+              window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
+            } catch {
+              // Ignore
+            }
+          }}
+          onUnauthorized={() => clearSessionState()}
+        />
+      </Show>
+
+      {/* =======================
           VIEW 1: HOME CATALOG
           ======================= */}
       <Show when={view() === "home"}>
@@ -838,6 +954,16 @@ export function App() {
                       <span>Legendas em PT-BR</span>
                       <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
                     </label>
+                    <Show when={authUser()?.isAdmin}>
+                      <button
+                        type="button"
+                        class="profile-menu__action focusable"
+                        onClick={openAdmin}
+                      >
+                        <SettingsIcon size={16} />
+                        <span>Painel Admin</span>
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="profile-menu__action focusable"
@@ -1339,7 +1465,14 @@ export function App() {
             return out;
           };
           return (
-          <div class="modal-backdrop" onClick={closeDetail}>
+          <div
+            ref={(el) => {
+              modalBackdropEl = el;
+            }}
+            class="modal-backdrop"
+            onClick={closeDetail}
+            onScroll={handleModalScroll}
+          >
           <div
             class="detail-page nm-shell"
             role="dialog"
