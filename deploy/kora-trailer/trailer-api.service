@@ -10,12 +10,14 @@ WorkingDirectory=/opt/trailer-api
 Environment=TMDB_BIND=127.0.0.1:8080
 Environment=YOUTUBE_COOKIES_FILE=/var/lib/trailer-api/cookies.txt
 Environment=HOME=/var/lib/trailer-api
+Environment=TMPDIR=/var/lib/trailer-api/tmp
 Environment=YT_PROXY=http://127.0.0.1:18080
 Environment=HTTPS_PROXY=http://127.0.0.1:18080
 Environment=HTTP_PROXY=http://127.0.0.1:18080
 Environment=NO_PROXY=127.0.0.1,localhost
 StateDirectory=trailer-api
 StateDirectoryMode=0750
+ExecStartPre=/usr/bin/install -d -m 700 -o trailer-api -g trailer-api /var/lib/trailer-api/tmp
 ExecStart=/opt/trailer-api/tmdb
 Restart=always
 RestartSec=3

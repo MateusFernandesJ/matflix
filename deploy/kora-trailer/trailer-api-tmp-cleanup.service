@@ -1,0 +1,8 @@
+[Unit]
+Description=Clean stale yt-dlp temp folders from trailer-api
+After=trailer-api.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find /var/lib/trailer-api/tmp -mindepth 1 -maxdepth 1 -type d -name _MEI* -mmin +15 -exec rm -rf {} +
+ExecStart=/usr/bin/find /var/lib/trailer-api/tmp -mindepth 1 -maxdepth 1 -type d -empty -mmin +15 -delete
