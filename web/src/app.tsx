@@ -973,6 +973,15 @@ export function App() {
     }
   });
 
+  // Safety: never block the UI for more than 3 seconds.
+  createEffect(() => {
+    if (authStatus() !== "authenticated" || catalogReady()) return;
+    const timer = window.setTimeout(() => {
+      if (!catalogReady()) setCatalogReady(true);
+    }, 3000);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
   // Animate the splash logo into the topbar and fade the black background.
   createEffect(() => {
     if (!catalogReady() || splashExiting() || splashHidden()) return;
@@ -991,7 +1000,7 @@ export function App() {
         logo.style.setProperty("--boot-scale", `${scale}`);
       }
     });
-    window.setTimeout(() => setSplashHidden(true), 320);
+    window.setTimeout(() => setSplashHidden(true), 650);
   });
 
   return (
@@ -2054,15 +2063,10 @@ export function App() {
           class="boot-splash__logo"
           ref={(el) => (splashLogoRef = el)}
         />
-        <svg class="boot-splash__spinner" viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 4a8 8 0 1 1-5.66 2.34"
-            stroke="currentColor"
-            stroke-width="2.5"
-            stroke-linecap="round"
-            fill="none"
-          />
-          <path d="M12 4l-2.6-1.8v3.6z" fill="currentColor" />
+        <svg class="boot-splash__spinner" viewBox="0 0 100 100" aria-hidden="true">
+          <path d="M 91.0,50.0 L 88.1,65.8 L 79.4,79.4 L 66.0,88.7 L 50.0,92.2 L 33.8,89.2 L 19.8,80.2 L 10.2,66.5 L 6.7,50.0 L 9.7,33.3 L 18.9,18.9 L 33.1,9.2 L 50.0,5.5 L 50.0,14.5 L 36.3,16.9 L 24.5,24.5 L 16.4,36.1 L 13.3,50.0 L 15.9,64.1 L 23.7,76.3 L 35.6,84.7 L 50.0,87.8 L 64.6,85.2 L 77.2,77.2 L 85.8,64.8 L 89.0,50.0 Z" fill="currentColor" />
+          <circle cx="50" cy="6" r="4.5" fill="currentColor" />
+          <circle cx="90" cy="50" r="1.5" fill="currentColor" />
         </svg>
       </div>
     </Show>
