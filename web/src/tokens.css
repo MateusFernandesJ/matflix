@@ -70,4 +70,44 @@
   --z-header: 20;
   --z-popover: 30;
   --z-modal: 100;
+
+  /* Login slanted catalog wall (100% local tonal cinema palettes) */
+  --poster-crimson-a: #3b0d11;
+  --poster-crimson-b: #16090b;
+  --poster-crimson-accent: rgba(229, 9, 20, 0.34);
+  --poster-noir-a: #24262b;
+  --poster-noir-b: #0f1012;
+  --poster-noir-accent: rgba(255, 255, 255, 0.12);
+  --poster-amber-a: #3d2410;
+  --poster-amber-b: #15100c;
+  --poster-amber-accent: rgba(217, 138, 62, 0.24);
+  --poster-teal-a: #122a2d;
+  --poster-teal-b: #0b1214;
+  --poster-teal-accent: rgba(74, 158, 166, 0.22);
+  --poster-slate-a: #1f2530;
+  --poster-slate-b: #0d1015;
+  --poster-slate-accent: rgba(130, 152, 184, 0.2);
+  --poster-burgundy-a: #331320;
+  --poster-burgundy-b: #120b0f;
+  --poster-burgundy-accent: rgba(196, 62, 92, 0.24);
+  --poster-forest-a: #17271c;
+  --poster-forest-b: #0c120e;
+  --poster-forest-accent: rgba(94, 156, 108, 0.2);
+  --poster-ochre-a: #362d17;
+  --poster-ochre-b: #14120c;
+  --poster-ochre-accent: rgba(196, 164, 78, 0.22);
+  --login-card-bg: rgba(14, 14, 14, 0.84);
+  --login-input-bg: rgba(30, 30, 30, 0.9);
+  --login-input-focus-bg: rgba(38, 38, 38, 0.98);
+  --login-error-bg: rgba(229, 9, 20, 0.14);
+  --login-error-border: rgba(235, 57, 66, 0.45);
+  --login-scrim-edge: rgba(8, 8, 8, 0.92);
+  --login-scrim-mid: rgba(10, 10, 10, 0.56);
+  --login-scrim-center: rgba(12, 12, 12, 0.34);
+  --login-tile-border: rgba(255, 255, 255, 0.06);
+  --login-tile-bar: rgba(255, 255, 255, 0.11);
+  --login-tile-bar-soft: rgba(255, 255, 255, 0.06);
+  --brand-red-hover: #f40612;
+  --brand-red-active: #c11119;
+  --brand-red-focus: rgba(229, 9, 20, 0.35);
 }

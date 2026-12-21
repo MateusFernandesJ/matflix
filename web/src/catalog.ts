@@ -1,4 +1,4 @@
-import type { MediaType, Settings } from "./api";
+import { notifyUnauthorized, type MediaType, type Settings } from "./api";
 
 export type SearchFilter = "all" | "tv" | "movie";
 
@@ -81,11 +81,12 @@ export type ListEntry = {
   at: number;
 };
 
-const TMDB_BASE = "https://api.themoviedb.org/3";
+// All external APIs are called through same-origin worker proxies (keys stay on the server).
+const TMDB_BASE = "/api/tmdb";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
-const FANART_BASE = "https://webservice.fanart.tv/v3";
-const OMDB_BASE = "https://www.omdbapi.com/";
-const TVMAZE_BASE = "https://api.tvmaze.com";
+const FANART_BASE = "/api/fanart";
+const OMDB_BASE = "/api/omdb";
+const TVMAZE_BASE = "/api/tvmaze";
 
 const CACHE_PREFIX = "samflix:cache:v1:";
 const TTL = {
@@ -261,18 +262,21 @@ function normalizeRating(raw: string | number | null | undefined): string | null
   return `${num.toFixed(1)}/10`;
 }
 
-function tmdbFetch<T>(path: string, params: Record<string, string>, token: string): Promise<T> {
-  if (!token.trim()) {
-    return Promise.reject(new Error("Informe seu token de leitura TMDB nas Configurações."));
+function checkSession(res: Response) {
+  if (res.status === 401) {
+    notifyUnauthorized();
+    throw new Error("Sessão expirada. Entre novamente.");
   }
-  const clean = token.trim();
-  const isJwt = clean.includes(".");
+}
+
+function tmdbFetch<T>(path: string, params: Record<string, string>, _token: string): Promise<T> {
   const qs = new URLSearchParams({ language: "pt-BR", ...params });
-  if (!isJwt) qs.set("api_key", clean);
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (isJwt) headers.Authorization = `Bearer ${clean}`;
-  return fetch(`${TMDB_BASE}${path}?${qs.toString()}`, { headers }).then(async (res) => {
-    if (!res.ok) throw new Error(`TMDB respondeu ${res.status}`);
+  return fetch(`${TMDB_BASE}${path}?${qs.toString()}`, {
+    credentials: "same-origin",
+    headers: { accept: "application/json" },
+  }).then(async (res) => {
+    checkSession(res);
+    if (!res.ok) throw new Error(`Catálogo respondeu ${res.status}`);
     return (await res.json()) as T;
   });
 }
@@ -426,9 +430,14 @@ export async function fetchFanartLogo(
   if (cached !== undefined) return cached;
 
   const endpoint = mediaType === "movie" ? "movies" : "tv";
-  const url = `${FANART_BASE}/${endpoint}/${lookupId}?api_key=${encodeURIComponent(key)}`;
+  const url = `${FANART_BASE}/${endpoint}/${lookupId}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { credentials: "same-origin" });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      return null;
+    }
+    if (res.status === 503) return null;
     if (!res.ok) {
       writeCache(cacheKey, null, TTL.fanartMiss);
       return null;
@@ -474,9 +483,14 @@ export async function fetchOmdbRating(imdbId: string | null, omdbKey: string): P
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
 
-  const url = `${OMDB_BASE}?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(key)}`;
+  const url = `${OMDB_BASE}?i=${encodeURIComponent(imdbId)}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { credentials: "same-origin" });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      return null;
+    }
+    if (res.status === 503) return null;
     if (!res.ok) {
       writeCache(cacheKey, null, TTL.omdbMiss);
       return null;
@@ -518,7 +532,11 @@ export async function fetchTvMazeEpisodes(imdbId: string | null): Promise<Unifie
   if (cached !== undefined) return cached;
 
   try {
-    const lookupRes = await fetch(`${TVMAZE_BASE}/lookup/shows?imdb=${encodeURIComponent(imdbId)}`);
+    const lookupRes = await fetch(`${TVMAZE_BASE}/lookup/shows?imdb=${encodeURIComponent(imdbId)}`, { credentials: "same-origin" });
+    if (lookupRes.status === 401) {
+      notifyUnauthorized();
+      return null;
+    }
     if (!lookupRes.ok) {
       writeCache(cacheKey, null, TTL.tvmazeMiss);
       return null;
@@ -529,7 +547,11 @@ export async function fetchTvMazeEpisodes(imdbId: string | null): Promise<Unifie
       return null;
     }
 
-    const epRes = await fetch(`${TVMAZE_BASE}/shows/${show.id}/episodes`);
+    const epRes = await fetch(`${TVMAZE_BASE}/shows/${show.id}/episodes`, { credentials: "same-origin" });
+    if (epRes.status === 401) {
+      notifyUnauthorized();
+      return null;
+    }
     if (!epRes.ok) {
       writeCache(cacheKey, null, TTL.tvmazeMiss);
       return null;
@@ -903,11 +925,8 @@ export type TitleExtras = {
   keywords: string[];
 };
 
-// Videos are proxied by the tmdb trailer backend (kora) through the Cloudflare tunnel.
-// VITE_VIDEO_BASE overrides it; otherwise reuse the API base (https://api.ascenda.digital).
-const VIDEO_BASE = (import.meta.env.VITE_VIDEO_BASE || import.meta.env.VITE_API_BASE || "http://localhost:8080").replace(/\/$/, "");
-
-export const videoUrl = (key: string) => `${VIDEO_BASE}/api/video?id=${encodeURIComponent(key)}`;
+// Trailers are proxied by the SAMFLIX worker (same-origin, requires session cookie).
+export const videoUrl = (key: string) => `/api/video?id=${encodeURIComponent(key)}`;
 
 /**
  * Backdrop in PT-BR with the movie title printed on the image

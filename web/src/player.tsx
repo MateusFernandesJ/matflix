@@ -430,7 +430,8 @@ export function Player(props: Props) {
             setControlsVisible(true);
             scheduleHide();
           } else {
-            togglePlay();
+            clearTimeout(hideTimer);
+            setControlsVisible(false);
           }
           try { e.preventDefault(); } catch { /* ignore */ }
         }

@@ -27,6 +27,7 @@ import {
   CloseIcon,
   DropDownIcon,
   InfoIcon,
+  LogoutIcon,
   PlayIcon,
   PlusIcon,
   SearchIcon,
@@ -35,25 +36,26 @@ import {
   VolumeOffIcon,
   VolumeUpIcon,
 } from "./icons";
+import { LoginScreen, type AuthUser } from "./login";
 import { Player } from "./player";
 
 type View = "home" | "search" | "detail";
 type NavFilter = "all" | "tv" | "movie" | "mylist";
 type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
 
-const SETTINGS_KEY = "samflix:settings";
-const SETTINGS_VERSION_KEY = "samflix:settings-version";
-const SETTINGS_VERSION = import.meta.env.VITE_API_BASE || "https://api.ascenda.digital";
+const LEGACY_SETTINGS_KEY = "samflix:settings";
+const LEGACY_SETTINGS_VERSION_KEY = "samflix:settings-version";
 const WATCH_KEY = "samflix:continue";
 const LIST_KEY = "samflix:mylist";
 
-const DEFAULT_SETTINGS: Settings = {
-  apiBase: import.meta.env.VITE_API_BASE || "https://api.ascenda.digital",
-  apiKey: import.meta.env.VITE_API_KEY || "",
-  tmdbToken: import.meta.env.VITE_TMDB_TOKEN || "",
-  fanartKey: import.meta.env.VITE_FANART_KEY || "",
-  omdbKey: import.meta.env.VITE_OMDB_KEY || "",
-  tvmazeKey: import.meta.env.VITE_TVMAZE_KEY || "",
+// All API keys live on the backend worker (Worker secrets). The frontend never handles keys.
+const SERVER_SETTINGS: Settings = {
+  apiBase: "/api/fenix",
+  apiKey: "server",
+  tmdbToken: "server",
+  fanartKey: "server",
+  omdbKey: "server",
+  tvmazeKey: "server",
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -66,16 +68,14 @@ function readStorage<T>(key: string, fallback: T): T {
 }
 
 function loadSettings(): Settings {
-  if (localStorage.getItem(SETTINGS_VERSION_KEY) !== SETTINGS_VERSION) {
-    localStorage.setItem(SETTINGS_VERSION_KEY, SETTINGS_VERSION);
+  // Remove any legacy keys saved by older builds in this browser.
+  try {
+    localStorage.removeItem(LEGACY_SETTINGS_KEY);
+    localStorage.removeItem(LEGACY_SETTINGS_VERSION_KEY);
+  } catch {
+    // Ignore unavailable storage
   }
-  const saved = readStorage<Partial<Settings>>(SETTINGS_KEY, {});
-  const merged: Settings = { ...DEFAULT_SETTINGS };
-  for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
-    const value = saved[key];
-    if (typeof value === "string" && value.trim()) merged[key] = value.trim();
-  }
-  return merged;
+  return { ...SERVER_SETTINGS };
 }
 
 const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
@@ -88,7 +88,9 @@ const pickPreferredStream = (streams: Stream[]) => {
 };
 
 export function App() {
-  const [settings, setSettings] = createSignal<Settings>(loadSettings());
+  const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
+  const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
+  const [settings] = createSignal<Settings>(loadSettings());
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
@@ -222,7 +224,7 @@ export function App() {
 
   const refreshHome = async () => {
     if (!hasTmdb()) {
-      setHomeError("Configure seu token de leitura TMDB para carregar o catálogo.");
+      setHomeError("Não foi possível iniciar o catálogo.");
       return;
     }
     setHomeLoading(true);
@@ -249,7 +251,7 @@ export function App() {
 
   const runSearch = async (text = query(), filter = searchFilter()) => {
     if (!hasTmdb()) {
-      setSearchError("Configure seu token TMDB nas Configurações para pesquisar.");
+      setSearchError("Não foi possível pesquisar no catálogo.");
       setSearchResults([]);
       return;
     }
@@ -474,11 +476,6 @@ export function App() {
     const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
     recordWatch(item, epLabel, 0.35);
 
-    if (!settings().apiBase || !settings().apiKey) {
-      setStreamMessage("API Rust/Chave Fenix não configuradas. Abra Configurações para reproduzir arquivos.");
-      return;
-    }
-
     setStreamsLoading(true);
     setStreamMessage("");
     setStreams([]);
@@ -515,22 +512,12 @@ export function App() {
     }
   };
 
-  const saveSettings = (next: Settings) => {
-    setSettings(next);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-    localStorage.setItem(SETTINGS_VERSION_KEY, SETTINGS_VERSION);
-    setSettingsOpen(false);
-    refreshHome();
-    if (view() === "search") runSearch(query(), searchFilter());
-  };
-
   const playEpisodeFromPlayer = async (ep: UnifiedEpisode) => {
     const item = detail();
     if (!item) return;
     setSelectedEpisode(ep);
     const epLabel = `T${selectedSeason()}:E${ep.episodeNumber}`;
     recordWatch(item, epLabel, 0.1);
-    if (!settings().apiBase || !settings().apiKey) return;
     try {
       const data = await api<{ streams: Stream[] }>(
         settings(),
@@ -549,6 +536,37 @@ export function App() {
     }
   };
 
+  const handleAuthSuccess = (user: AuthUser) => {
+    setAuthUser(user);
+    setAuthStatus("authenticated");
+    refreshHome();
+  };
+
+  const clearSessionState = () => {
+    setProfileOpen(false);
+    setSettingsOpen(false);
+    setActivePlayer(null);
+    setDetailModal(null);
+    setDetail(null);
+    setDetailExtras(null);
+    setQuery("");
+    setSearchResults([]);
+    setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
+    setView("home");
+    setNavStack(["home"]);
+    setAuthUser(null);
+    setAuthStatus("unauthenticated");
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } catch {
+      // Clear local state regardless of network failure
+    }
+    clearSessionState();
+  };
+
   // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
   onMount(() => {
     try {
@@ -556,7 +574,30 @@ export function App() {
     } catch {
       // Ignore
     }
-    refreshHome();
+
+    fetch("/api/auth/me", { credentials: "same-origin" })
+      .then(async (response) => {
+        if (!response.ok) {
+          setAuthUser(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        const payload = (await response.json().catch(() => null)) as AuthUser | null;
+        if (!payload?.user) {
+          setAuthUser(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        handleAuthSuccess({
+          user: payload.user,
+          name: payload.name || payload.user,
+          initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
+        });
+      })
+      .catch(() => {
+        setAuthUser(null);
+        setAuthStatus("unauthenticated");
+      });
 
     const onPopState = (e: PopStateEvent) => {
       const st = (e.state as HistoryState | null) || { view: "home" };
@@ -637,19 +678,27 @@ export function App() {
       }
     };
 
-    const onClickOutside = () => {
-      if (profileOpen()) setProfileOpen(false);
+    const onClickOutside = (event: MouseEvent) => {
+      if (!profileOpen()) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(".profile-wrap")) return;
+      setProfileOpen(false);
     };
 
     const onScroll = () => setScrolled(window.scrollY > 20);
     window.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
 
+    // Any proxied call returning 401 (expired/invalid session) sends the user back to the login screen.
+    const onUnauthorized = () => clearSessionState();
+    window.addEventListener("samflix:unauthorized", onUnauthorized);
+
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", onClickOutside);
     onCleanup(() => {
       window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("samflix:unauthorized", onUnauthorized);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("click", onClickOutside);
@@ -693,6 +742,21 @@ export function App() {
   });
 
   return (
+    <Show
+      when={authStatus() === "authenticated"}
+      fallback={
+        <Show
+          when={authStatus() === "unauthenticated"}
+          fallback={
+            <div class="auth-splash" aria-label="Verificando sessão">
+              <img src="/logo.svg" alt="SAMFLIX" class="auth-splash__logo" />
+            </div>
+          }
+        >
+          <LoginScreen onSuccess={handleAuthSuccess} />
+        </Show>
+      }
+    >
     <div class="app-shell">
       {/* =======================
           VIEW 1: HOME CATALOG
@@ -751,14 +815,19 @@ export function App() {
                   aria-expanded={profileOpen()}
                   onClick={() => setProfileOpen(!profileOpen())}
                 >
-                  <span class="profile-avatar">S</span>
+                  <span class="profile-avatar">{authUser()?.initial || "S"}</span>
                   <DropDownIcon size={18} />
                 </button>
 
                 <Show when={profileOpen()}>
                   <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
                     <div class="profile-menu__head">
-                      <span class="profile-menu__title">Preferências</span>
+                      <div class="profile-menu__account">
+                        <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+                        <Show when={authUser()?.user}>
+                          <span class="profile-menu__handle">@{authUser()?.user}</span>
+                        </Show>
+                      </div>
                       <span class="mono-badge">4K HDR</span>
                     </div>
                     <label class="profile-menu__row">
@@ -778,7 +847,15 @@ export function App() {
                       }}
                     >
                       <SettingsIcon size={16} />
-                      <span>Configurações e APIs</span>
+                      <span>Conta e cache</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="profile-menu__action profile-menu__action--danger focusable"
+                      onClick={handleLogout}
+                    >
+                      <LogoutIcon size={16} />
+                      <span>Sair da conta</span>
                     </button>
                   </div>
                 </Show>
@@ -823,9 +900,9 @@ export function App() {
                   </p>
                   <Show when={!hasTmdb() || homeError()}>
                     <div class="hero-actions">
-                      <button type="button" class="btn btn--red focusable" onClick={() => setSettingsOpen(true)}>
+                      <button type="button" class="btn btn--red focusable" onClick={() => refreshHome()}>
                         <SettingsIcon size={18} />
-                        <span>Configurar APIs</span>
+                        <span>Tentar novamente</span>
                       </button>
                     </div>
                   </Show>
@@ -1620,124 +1697,73 @@ export function App() {
       {/* Settings Modal */}
       <Show when={settingsOpen()}>
         <SettingsModal
-          value={settings()}
-          onSave={saveSettings}
+          user={authUser()}
+          onLogout={handleLogout}
           onClose={() => setSettingsOpen(false)}
         />
       </Show>
     </div>
+    </Show>
   );
 }
 
-function SettingsModal(props: { value: Settings; onSave: (value: Settings) => void; onClose: () => void }) {
-  const [form, setForm] = createSignal<Settings>({ ...props.value });
+function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onClose: () => void }) {
   const [cacheCount, setCacheCount] = createSignal(getCacheStats().entries);
   const [notice, setNotice] = createSignal("");
 
-  const set = (key: keyof Settings, value: string) => setForm({ ...form(), [key]: value });
-
   return (
     <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal-card" role="dialog" aria-label="Configurações" onClick={(e) => e.stopPropagation()}>
+      <div class="modal-card" role="dialog" aria-label="Conta e configurações" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
-          <h2>Configurações e APIs</h2>
+          <h2>Conta e cache</h2>
           <button type="button" class="icon-btn nav-item focusable" aria-label="Fechar" onClick={props.onClose}>
             <CloseIcon size={20} />
           </button>
         </div>
 
+        <Show when={props.user}>
+          {(u) => (
+            <div class="settings-account">
+              <span class="settings-account__avatar" aria-hidden="true">
+                {u().initial}
+              </span>
+              <div class="settings-account__info">
+                <strong>{u().name}</strong>
+                <span>@{u().user}</span>
+              </div>
+            </div>
+          )}
+        </Show>
+
         <p class="modal-note">
-          As chaves ficam salvas apenas neste navegador (ou vêm do build via <code>VITE_*</code>). Cache local ativo ({cacheCount()} itens).
+          Sessão gerenciada por cookie HttpOnly no worker. Cache local ativo ({cacheCount()} itens).
         </p>
 
-        <form
-          class="settings-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            props.onSave(form());
-          }}
-        >
-          <label>
-            Token TMDB (Bearer JWT ou API Key v3)
-            <input
-              type="password"
-              value={form().tmdbToken}
-              placeholder="eyJ... ou chave v3"
-              autocomplete="off"
-              onInput={(e) => set("tmdbToken", e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            Chave Fanart.tv
-            <input
-              type="password"
-              value={form().fanartKey}
-              placeholder="Fanart API key"
-              autocomplete="off"
-              onInput={(e) => set("fanartKey", e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            Chave OMDb
-            <input
-              type="password"
-              value={form().omdbKey}
-              placeholder="OMDb API key"
-              autocomplete="off"
-              onInput={(e) => set("omdbKey", e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            Chave TVMaze (opcional — lookup de episódios é público)
-            <input
-              type="password"
-              value={form().tvmazeKey}
-              placeholder="Opcional"
-              autocomplete="off"
-              onInput={(e) => set("tvmazeKey", e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            API Rust (FenixPlayer)
-            <input
-              type="url"
-              value={form().apiBase}
-              placeholder="https://api.seu-dominio"
-              onInput={(e) => set("apiBase", e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            Chave Fenix
-            <input
-              type="password"
-              value={form().apiKey}
-              placeholder="Bearer key da API Rust"
-              autocomplete="off"
-              onInput={(e) => set("apiKey", e.currentTarget.value)}
-            />
-          </label>
+        <Show when={notice()}>
+          <p class="modal-note modal-note--bright">{notice()}</p>
+        </Show>
 
-          <Show when={notice()}>
-            <p class="modal-note modal-note--bright">{notice()}</p>
-          </Show>
-
-          <div class="settings-actions">
-            <button
-              type="button"
-              class="btn btn--secondary btn--sm nav-item focusable"
-              onClick={() => {
-                const removed = clearCatalogCache();
-                setCacheCount(0);
-                setNotice(`Cache limpo (${removed} entradas removidas).`);
-              }}
-            >
-              Limpar cache
-            </button>
-            <button type="submit" class="btn btn--red nav-item focusable">
-              Salvar e atualizar
-            </button>
-          </div>
-        </form>
+        <div class="settings-actions">
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm nav-item focusable"
+            onClick={() => {
+              const removed = clearCatalogCache();
+              setCacheCount(0);
+              setNotice(`Cache limpo (${removed} entradas removidas).`);
+            }}
+          >
+            Limpar cache
+          </button>
+          <button
+            type="button"
+            class="btn btn--red nav-item focusable"
+            onClick={props.onLogout}
+          >
+            <LogoutIcon size={16} />
+            <span>Sair da conta</span>
+          </button>
+        </div>
       </div>
     </div>
   );

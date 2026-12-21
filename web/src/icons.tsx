@@ -260,3 +260,33 @@ export function CloseIcon(p: IconProps) {
     </svg>
   );
 }
+
+export function EyeIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 20)} class={p.class} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2.2 12s3.4-6.5 9.8-6.5S21.8 12 21.8 12s-3.4 6.5-9.8 6.5S2.2 12 2.2 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </svg>
+  );
+}
+
+export function EyeOffIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 20)} class={p.class} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 3 21 21" />
+      <path d="M10.6 5.6A10.7 10.7 0 0 1 12 5.5c6.4 0 9.8 6.5 9.8 6.5a18.2 18.2 0 0 1-3.2 4.1" />
+      <path d="M6.4 6.8A18.3 18.3 0 0 0 2.2 12s3.4 6.5 9.8 6.5a10 10 0 0 0 3.7-.7" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </svg>
+  );
+}
+
+export function LogoutIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 18)} class={p.class} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <path d="m16 17 5-5-5-5" />
+      <path d="M21 12H9" />
+    </svg>
+  );
+}

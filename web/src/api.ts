@@ -37,15 +37,29 @@ export type Stream = {
 export type Season = { id: number; season_number: number; title: string; episode_count: number };
 export type Episode = { id: number; episode_number: number; title: string };
 
-const cleanBase = (base: string) => base.trim().replace(/\/$/, "");
-
-export async function api<T>(settings: Settings, path: string): Promise<T> {
-  if (!settings.apiBase || !settings.apiKey) {
-    throw new Error("Configure a API Rust e a Chave Fenix em Configurações.");
+/** Notify the app when the session cookie is missing or expired. */
+export function notifyUnauthorized() {
+  try {
+    window.dispatchEvent(new Event("samflix:unauthorized"));
+  } catch {
+    // Ignore non-browser environments
   }
-  const response = await fetch(`${cleanBase(settings.apiBase)}${path}`, {
-    headers: { Authorization: `Bearer ${settings.apiKey}`, "ngrok-skip-browser-warning": "true" },
+}
+
+/**
+ * Calls the Fenix API through the SAMFLIX worker proxy.
+ * The worker injects the server-side Bearer key; the browser sends only the HttpOnly session cookie.
+ */
+export async function api<T>(_settings: Settings, path: string): Promise<T> {
+  const response = await fetch(`/api/fenix${path}`, {
+    credentials: "same-origin",
+    headers: { accept: "application/json" },
   });
+  if (response.status === 401) {
+    notifyUnauthorized();
+    throw new Error("Sessão expirada. Entre novamente.");
+  }
+  if (response.status === 503) throw new Error("Serviço de vídeo indisponível no momento.");
   if (!response.ok) throw new Error(`API respondeu ${response.status}`);
   return response.json() as Promise<T>;
 }
@@ -53,5 +67,11 @@ export async function api<T>(settings: Settings, path: string): Promise<T> {
 export const titleFor = (item: Pick<TmdbItem, "title" | "name">) => item.title || item.name || "Sem título";
 export const yearFor = (item: Pick<TmdbItem, "release_date" | "first_air_date">) =>
   (item.release_date || item.first_air_date || "").slice(0, 4);
-export const streamUrl = (settings: Settings, stream: Stream) => `${cleanBase(settings.apiBase)}${stream.playback_url}`;
+
+/** Same-origin stream URL served by the worker proxy (cookie-authenticated). */
+export const streamUrl = (_settings: Settings, stream: Stream) => {
+  const path = stream.playback_url.startsWith("/") ? stream.playback_url : `/${stream.playback_url}`;
+  return `/api/fenix${path}`;
+};
+
 export const bytes = (value: number) => `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;

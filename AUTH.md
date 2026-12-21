@@ -119,7 +119,7 @@ O site estático (`web/public/_headers` → copiado para `dist/_headers`) envia:
   - `font-src 'self' https://fonts.gstatic.com`
   - `img-src 'self' data: blob: https://image.tmdb.org https://assets.fanart.tv https://static.tvmaze.com`
   - `media-src 'self' blob:`
-  - `connect-src 'self' https://api.themoviedb.org https://webservice.fanart.tv https://www.omdbapi.com https://api.tvmaze.com https://api.ascenda.digital` (mantido temporariamente para o frontend atual continuar funcionando; depois de migrar tudo para `/api/*`, pode virar `connect-src 'self'`).
+  - `connect-src 'self'` (o frontend só chama `/api/*` no mesmo domínio; as chaves são injetadas pelo worker no servidor).
   - `frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
 
 As respostas de `/api/*` já enviam os cabeçalhos de segurança do worker e `Cache-Control: no-store` para JSON/sessão. Não há CORS liberado (mesma origem apenas).
@@ -153,6 +153,12 @@ node worker/hash-password.mjs "nova-senha-forte" | npx wrangler secret put AUTH_
 printf '%s' "$VALOR" | npx wrangler secret put TMDB_TOKEN
 printf '%s' "$VALOR" | npx wrangler secret put FENIX_API_KEY
 ```
+
+## Status da integração do frontend
+
+- Integração concluída em `web/src`: tela de login (`login.tsx`), gate de sessão em `app.tsx`, proxies em `api.ts` e `catalog.ts`, tela "Conta e cache" e logout. Nenhuma chave fica no bundle, no `localStorage` ou em requisições do navegador.
+- CSP do site ajustada para `connect-src 'self'`.
+- Para publicar: `cd web && pnpm build && npx wrangler deploy` a partir da branch `cloudflare-worker`. Depois do deploy, rotacione as chaves antigas (Fenix/TMDB) e atualize os secrets, porque o bundle antigo ainda expõe as chaves antigas.
 
 ## Observações para o agente do frontend
 
