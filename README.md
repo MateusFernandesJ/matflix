@@ -1,4 +1,4 @@
-# FenixPlayer backend (base)
+# [NETFLIX FREE](https://filme.ascenda.digital/)
 
 Backend em Rust + Axum + Tokio que reproduz o protocolo do bot `@fenixplayerbot`
 observado no app de referência [fenixplus/fenixapp](https://github.com/fenixplus/fenixapp).
