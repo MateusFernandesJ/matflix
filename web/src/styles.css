@@ -1321,6 +1321,46 @@
   background: var(--outline-glass-hover);
 }
 
+.skip-intro-btn {
+  position: absolute;
+  right: var(--gutter-lg);
+  bottom: 112px;
+  z-index: var(--z-popover);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--outline-glass-hover);
+  border-radius: var(--radius-sm);
+  background: var(--surface-high-glass);
+  color: var(--dark-on-surface);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px var(--shadow-strong);
+  transition: transform var(--dur-state) var(--ease-state), background-color var(--dur-state) var(--ease-state), border-color var(--dur-state) var(--ease-state);
+}
+
+.skip-intro-btn:hover {
+  background: var(--dark-on-surface);
+  color: var(--cinema-black);
+  border-color: var(--dark-on-surface);
+  transform: translateY(-1px);
+}
+
+.skip-intro-btn:active {
+  transform: scale(0.97);
+}
+
+@media (max-width: 40rem) {
+  .skip-intro-btn {
+    right: var(--gutter-md);
+    bottom: 92px;
+  }
+}
+
 .player-spinner {
   width: 24px;
   height: 24px;

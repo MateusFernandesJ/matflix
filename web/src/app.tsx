@@ -146,6 +146,7 @@ export function App() {
   const [detailModal, setDetailModal] = createSignal<UnifiedTitle | null>(null);
   const [detailLoading, setDetailLoading] = createSignal(false);
   const [detailExtras, setDetailExtras] = createSignal<TitleExtras | null>(null);
+  const [animeMalId, setAnimeMalId] = createSignal<number | null>(null);
   const [modalMuted, setModalMuted] = createSignal(true);
   const [videoReady, setVideoReady] = createSignal(false);
   const [modalIdle, setModalIdle] = createSignal(false);
@@ -562,6 +563,7 @@ export function App() {
     setDetailModal(item);
     setDetail(item);
     setDetailExtras(null);
+    setAnimeMalId(null);
     setLikedTitle(false);
     setStreams([]);
     setStreamMessage("");
@@ -574,12 +576,53 @@ export function App() {
     void loadDetailExtras(item);
 
     try {
-      const resolved = await resolveCatalogTitle(
-        { id: item.id, mediaType: item.mediaType },
-        apiKeys(),
-        { includeEpisodes: true },
-      );
+      const animeQuery = item.originalTitle || item.title;
+      const [resolved, animeMeta] = await Promise.all([
+        resolveCatalogTitle(
+          { id: item.id, mediaType: item.mediaType },
+          apiKeys(),
+          { includeEpisodes: true },
+        ),
+        item.isAnime
+          ? api<{ mal_id?: number | null; episode_count?: number | null }>(
+              settings(),
+              `/api/anime/resolve?q=${encodeURIComponent(animeQuery)}&tmdb_id=${item.id}`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (animeMeta?.mal_id) {
+        setAnimeMalId(animeMeta.mal_id);
+      } else if (resolved?.isAnime) {
+        api<{ mal_id?: number | null; episode_count?: number | null }>(
+          settings(),
+          `/api/anime/resolve?q=${encodeURIComponent(resolved.originalTitle || resolved.title)}&tmdb_id=${resolved.id}`,
+        )
+          .then((m) => {
+            if (m?.mal_id) setAnimeMalId(m.mal_id);
+          })
+          .catch(() => undefined);
+      }
+
       if (resolved) {
+        if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
+          const total = Math.min(animeMeta.episode_count, 500);
+          resolved.seasons = [
+            {
+              seasonNumber: 1,
+              name: "Temporada 1",
+              episodeCount: total,
+              episodes: Array.from({ length: total }, (_, idx) => ({
+                seasonNumber: 1,
+                episodeNumber: idx + 1,
+                name: `Episódio ${idx + 1}`,
+                overview: "",
+                thumbnailUrl: resolved.backdropUrl,
+                source: "fallback" as const,
+              })),
+            },
+          ];
+        }
         setDetail(resolved);
         if (resolved.mediaType === "tv" && resolved.seasons.length) {
           await loadSeason(resolved, resolved.seasons[0].seasonNumber);
@@ -599,6 +642,8 @@ export function App() {
     const qs = new URLSearchParams();
     if (item.isAnime) qs.set("anime", "1");
     if (item.imdbId) qs.set("imdb_id", item.imdbId);
+    const titleVal = (item.originalTitle || item.title || "").trim();
+    if (titleVal) qs.set("title", titleVal);
     const str = qs.toString();
     return str ? `?${str}` : "";
   };
@@ -608,6 +653,19 @@ export function App() {
     if (!item) return;
     // Stop the trailer/preview before starting playback.
     stopModalVideo();
+    if (item.isAnime && !animeMalId()) {
+      const animeQuery = (item.originalTitle || item.title || "").trim();
+      if (animeQuery) {
+        api<{ mal_id?: number | null }>(
+          settings(),
+          `/api/anime/resolve?q=${encodeURIComponent(animeQuery)}&tmdb_id=${item.id}`,
+        )
+          .then((m) => {
+            if (m?.mal_id) setAnimeMalId(m.mal_id);
+          })
+          .catch(() => undefined);
+      }
+    }
     const ep = selectedEpisode();
     const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
     recordWatch(item, epLabel, 0.35);
@@ -2113,8 +2171,9 @@ export function App() {
                   subtitle={subtitle}
                   posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
                   episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
-                  currentEpisodeNumber={ep?.episodeNumber}
+                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
                   seasonNumber={selectedSeason()}
+                  malId={item().isAnime ? animeMalId() : null}
                   onSelectStream={(nextStream) => setActivePlayer(nextStream)}
                   onSelectEpisode={playEpisodeFromPlayer}
                   onProgress={(ratio) => {

@@ -1,6 +1,6 @@
 import Hls from "hls.js";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
-import { bytes, streamUrl, type Settings, type Stream } from "./api";
+import { api, bytes, streamUrl, type Settings, type Stream } from "./api";
 import type { UnifiedEpisode } from "./catalog";
 import {
   ArrowBackIcon,
@@ -32,6 +32,7 @@ type Props = {
   episodes?: UnifiedEpisode[];
   currentEpisodeNumber?: number;
   seasonNumber?: number;
+  malId?: number | null;
   onSelectStream?: (stream: Stream) => void;
   onSelectEpisode?: (episode: UnifiedEpisode) => void;
   onProgress?: (ratio: number) => void;
@@ -90,6 +91,44 @@ export function Player(props: Props) {
   const [subTracksList, setSubTracksList] = createSignal<string[]>([]);
   const [audioIndex, setAudioIndex] = createSignal(0);
   const [subIndex, setSubIndex] = createSignal(-1);
+  const [skipOp, setSkipOp] = createSignal<{ startTime: number; endTime: number } | null>(null);
+
+  const showSkipOp = createMemo(() => {
+    const op = skipOp();
+    const t = current();
+    return Boolean(op && t >= op.startTime && t < op.endTime - 0.5);
+  });
+
+  const handleSkipOpening = () => {
+    const op = skipOp();
+    if (!op) return;
+    seekTo(op.endTime);
+  };
+
+  createEffect(
+    on(
+      () => [props.malId, props.currentEpisodeNumber] as const,
+      ([malId, epNum]) => {
+        setSkipOp(null);
+        if (!malId || !epNum || malId <= 0 || epNum <= 0) return;
+        let cancelled = false;
+        api<{ found: boolean; op?: { startTime: number; endTime: number } | null }>(
+          props.settings,
+          `/api/anime/skip-times/${malId}/${epNum}`,
+        )
+          .then((res) => {
+            if (cancelled) return;
+            if (res.found && res.op && res.op.endTime > res.op.startTime) {
+              setSkipOp(res.op);
+            }
+          })
+          .catch(() => undefined);
+        onCleanup(() => {
+          cancelled = true;
+        });
+      },
+    ),
+  );
 
   const nextEpisode = createMemo(() => {
     const eps = props.episodes || [];
@@ -453,7 +492,7 @@ export function Player(props: Props) {
         (e.changedTouches?.length ?? 0) <= 1;
       if (wasTap) {
         const target = e.target as HTMLElement | null;
-        if (!target?.closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) {
+        if (!target?.closest(".player-popover, .player-bar, .player-top, .center-play, .player-error, .skip-intro-btn")) {
           if (openPopover() !== null) {
             setOpenPopover(null);
           } else if (!controlsVisible()) {
@@ -518,6 +557,11 @@ export function Player(props: Props) {
       if (e.key === "l" || e.key === "L") {
         e.preventDefault();
         seekBy(10);
+        return;
+      }
+      if ((e.key === "s" || e.key === "S") && showSkipOp()) {
+        e.preventDefault();
+        handleSkipOpening();
         return;
       }
 
@@ -732,6 +776,20 @@ export function Player(props: Props) {
           </button>
         </Show>
       </div>
+
+      <Show when={showSkipOp()}>
+        <button
+          type="button"
+          class="skip-intro-btn nav-item focusable"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleSkipOpening();
+          }}
+        >
+          <span>Pular abertura</span>
+          <SkipNextIcon size={18} />
+        </button>
+      </Show>
 
       {/* Bottom Controls Dock */}
       <footer class="player-bar" classList={{ "is-hidden": !showChrome() }}>
