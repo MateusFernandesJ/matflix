@@ -456,7 +456,8 @@
 .catalog-row {
   display: flex;
   flex-direction: column;
-  gap: var(--gutter-sm);
+  gap: 4px;
+  margin-bottom: 8px;
 }
 
 .catalog-row__head {
@@ -493,10 +494,11 @@
 .carousel-track {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: calc((100% - 8px) / 2);
-  gap: var(--gutter-sm);
+  grid-auto-columns: calc((100% - 24px) / 4);
+  gap: 8px;
   overflow-x: auto;
-  padding: var(--gutter-sm) var(--gutter-xs);
+  padding: 4px 0;
+  scroll-snap-type: x proximity;
 }
 
 .poster-grid-row {
@@ -1699,19 +1701,31 @@
   z-index: var(--z-modal);
   background: var(--scrim-modal);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: var(--gutter-md);
+  padding: 5vh var(--gutter-md) var(--gutter-md);
   overflow-y: auto;
 }
 .modal-backdrop > .detail-page {
   width: 100%;
-  max-width: 960px;
-  max-height: 74vh;
+  max-width: 760px;
+  max-height: 82vh;
   overflow-y: auto;
   border-radius: var(--radius-md);
   background: var(--dark-surface);
   position: relative;
+}
+@media (max-width: 768px) {
+  .modal-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+  .modal-backdrop > .detail-page {
+    max-width: 100%;
+    max-height: 100vh;
+    min-height: 100vh;
+    border-radius: 0;
+  }
 }
 .modal-close-btn {
   position: absolute;

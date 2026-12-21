@@ -80,6 +80,12 @@ function loadSettings(): Settings {
 const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
   a.id === b.id && a.mediaType === b.mediaType;
 
+const pickPreferredStream = (streams: Stream[]) => {
+  if (!streams.length) return streams[0];
+  const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
+  return dubbed || streams[0];
+};
+
 export function App() {
   const [settings, setSettings] = createSignal<Settings>(loadSettings());
   const [view, setView] = createSignal<View>("home");
@@ -410,9 +416,8 @@ export function App() {
       if (item.mediaType === "movie") {
         const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams`);
         setStreams(data.streams);
-        if (data.streams.length === 1 && autoplay()) openPlayer(data.streams[0]);
-        else if (!data.streams.length) setStreamMessage("Nenhum arquivo disponível para este filme no servidor.");
-        else queueMicrotask(() => document.querySelector<HTMLElement>(".streams-list .stream-row")?.focus());
+        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
+        else setStreamMessage("Nenhum arquivo disponível para este filme no servidor.");
       } else {
         const seasonNum = selectedSeason();
         const epNum = ep?.episodeNumber || 1;
@@ -430,9 +435,8 @@ export function App() {
           }
         }
         setStreams(data.streams);
-        if (data.streams.length === 1 && autoplay()) openPlayer(data.streams[0]);
-        else if (!data.streams.length) setStreamMessage(`Nenhum arquivo retornado para T${seasonNum}:E${epNum}.`);
-        else queueMicrotask(() => document.querySelector<HTMLElement>(".streams-list .stream-row")?.focus());
+        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
+        else setStreamMessage(`Nenhum arquivo retornado para T${seasonNum}:E${epNum}.`);
       }
     } catch (error) {
       setStreamMessage(error instanceof Error ? error.message : "Não foi possível consultar streams.");
