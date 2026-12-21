@@ -1,5 +1,5 @@
-import { For, Show, createSignal } from "solid-js";
-import { fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { fetchTitledBackdrop, fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
 import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
 
 const AGE_COLORS: Record<string, string> = {
@@ -17,7 +17,6 @@ export const ageTextColor = (cert: string) => (cert === "12" ? "#111" : "#fff");
 type NetflixCardProps = {
   item: UnifiedTitle;
   tmdbToken: string;
-  logo?: string | null;
   showProgress?: boolean;
   inMyList?: boolean;
   onOpen: () => void;
@@ -30,11 +29,31 @@ export function NetflixCard(props: NetflixCardProps) {
   const [playing, setPlaying] = createSignal(false);
   const [extras, setExtras] = createSignal<TitleExtras | null>(null);
   const [liked, setLiked] = createSignal(false);
+  const [titledBackdrop, setTitledBackdrop] = createSignal<string | null>(null);
+  let slotEl!: HTMLDivElement;
   let video: HTMLVideoElement | undefined;
   let hoverTimer: number | undefined;
   let hoverVersion = 0;
 
-  const backdrop = () => props.item.backdropUrl || props.item.posterUrl;
+  onMount(() => {
+    if (!props.tmdbToken.trim()) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
+          .then((url) => {
+            if (url) setTitledBackdrop(url);
+          })
+          .catch(() => undefined);
+      },
+      { rootMargin: "250px" },
+    );
+    observer.observe(slotEl);
+    onCleanup(() => observer.disconnect());
+  });
+
+  const backdrop = () => titledBackdrop() || props.item.backdropUrl || props.item.posterUrl;
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {
     const p = props.item.progress;
@@ -84,16 +103,21 @@ export function NetflixCard(props: NetflixCardProps) {
       .catch(() => undefined);
   };
 
-  const handleLeave = () => {
-    hoverVersion += 1;
-    clearHoverTimer();
-    setExpanded(false);
+  const stopPreview = () => {
     setPlaying(false);
     if (video) video.pause();
   };
 
+  const handleLeave = () => {
+    hoverVersion += 1;
+    clearHoverTimer();
+    setExpanded(false);
+    stopPreview();
+  };
+
   return (
     <div
+      ref={slotEl}
       class="card-slot"
       classList={{ "is-expanded": expanded() }}
       onMouseEnter={handleEnter}
@@ -139,15 +163,6 @@ export function NetflixCard(props: NetflixCardProps) {
 
           <div class="media-gradient" />
 
-          <Show when={!expanded()}>
-            <Show
-              when={props.logo}
-              fallback={<span class="poster-card__label nf-card-label">{props.item.title}</span>}
-            >
-              {(logo) => <img class="poster-card__logo nf-card-logo" src={logo()} alt={props.item.title} />}
-            </Show>
-          </Show>
-
           <Show when={props.showProgress && progressPct() > 0}>
             <div class="poster-card__progress">
               <div style={{ transform: `scaleX(${progressPct() / 100})` }} />
@@ -164,6 +179,10 @@ export function NetflixCard(props: NetflixCardProps) {
                 title="Assistir"
                 onClick={(event) => {
                   event.stopPropagation();
+                  hoverVersion += 1;
+                  clearHoverTimer();
+                  setExpanded(false);
+                  stopPreview();
                   (props.onPlay || props.onOpen)();
                 }}
               >

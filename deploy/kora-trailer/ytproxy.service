@@ -1,0 +1,12 @@
+[Unit]
+Description=Local HTTP CONNECT proxy for kora YouTube trailers
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /caminho/do/repo/deploy/ytproxy/ytproxy.py 18899
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

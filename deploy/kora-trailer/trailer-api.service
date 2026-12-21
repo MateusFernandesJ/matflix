@@ -1,0 +1,34 @@
+[Unit]
+Description=TMDB trailer video proxy (Go + yt-dlp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=trailer-api
+Group=trailer-api
+WorkingDirectory=/opt/trailer-api
+Environment=TMDB_BIND=127.0.0.1:8080
+Environment=YOUTUBE_COOKIES_FILE=/var/lib/trailer-api/cookies.txt
+Environment=HOME=/var/lib/trailer-api
+Environment=YT_PROXY=http://127.0.0.1:18080
+Environment=HTTPS_PROXY=http://127.0.0.1:18080
+Environment=HTTP_PROXY=http://127.0.0.1:18080
+Environment=NO_PROXY=127.0.0.1,localhost
+StateDirectory=trailer-api
+StateDirectoryMode=0750
+ExecStart=/opt/trailer-api/tmdb
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

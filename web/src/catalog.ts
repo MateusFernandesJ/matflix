@@ -895,6 +895,7 @@ export async function loadHomeCatalog(
 
 export type TitleExtras = {
   trailerKey: string | null;
+  titledBackdrop: string | null;
   certification: string;
   cast: string[];
   directors: string[];
@@ -902,10 +903,38 @@ export type TitleExtras = {
   keywords: string[];
 };
 
-// Videos are proxied by the local tmdb server (http://localhost:8080/api/video?id=...).
-const VIDEO_BASE = (import.meta.env.VITE_VIDEO_BASE || "http://localhost:8080").replace(/\/$/, "");
+// Videos are proxied by the tmdb trailer backend (kora) through the Cloudflare tunnel.
+// VITE_VIDEO_BASE overrides it; otherwise reuse the API base (https://api.ascenda.digital).
+const VIDEO_BASE = (import.meta.env.VITE_VIDEO_BASE || import.meta.env.VITE_API_BASE || "http://localhost:8080").replace(/\/$/, "");
 
 export const videoUrl = (key: string) => `${VIDEO_BASE}/api/video?id=${encodeURIComponent(key)}`;
+
+/**
+ * Backdrop in PT-BR with the movie title printed on the image
+ * (images?include_image_language=pt,null -> iso_639_1 === "pt").
+ */
+export async function fetchTitledBackdrop(
+  item: { id: number; mediaType: MediaType },
+  token: string,
+): Promise<string | null> {
+  if (!token.trim()) return null;
+  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const data = await tmdbFetch<{ backdrops?: { file_path?: string; iso_639_1?: string | null }[] }>(
+      `/${item.mediaType}/${item.id}/images`,
+      { include_image_language: "pt,null" },
+      token,
+    );
+    const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w780") : null;
+    writeCache(cacheKey, url, TTL.detail);
+    return url;
+  } catch {
+    return null;
+  }
+}
 
 type TmdbVideoRaw = { key?: string; site?: string; type?: string; iso_639_1?: string | null };
 
@@ -918,6 +947,7 @@ type TmdbExtrasRaw = TmdbDetailRaw & {
 
 const EMPTY_EXTRAS: TitleExtras = {
   trailerKey: null,
+  titledBackdrop: null,
   certification: "L",
   cast: [],
   directors: [],
@@ -971,8 +1001,10 @@ export async function fetchTitleExtras(
     }
 
     const crew = details.credits?.crew || [];
+    const titledBackdrop = await fetchTitledBackdrop(item, token);
     const extras: TitleExtras = {
       trailerKey: bestVideo?.key || null,
+      titledBackdrop,
       certification,
       cast: (details.credits?.cast || []).map((member) => member.name || "").filter(Boolean).slice(0, 12),
       directors: crew.filter((member) => member.job === "Director").map((member) => member.name || "").filter(Boolean),

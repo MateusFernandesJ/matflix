@@ -468,6 +468,8 @@ export function App() {
   const handleWatch = async (target?: UnifiedTitle) => {
     const item = target || detail();
     if (!item) return;
+    // Stop the trailer/preview before starting playback.
+    stopModalVideo();
     const ep = selectedEpisode();
     const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
     recordWatch(item, epLabel, 0.35);
@@ -922,7 +924,6 @@ export function App() {
                       <NetflixCard
                         item={item}
                         tmdbToken={settings().tmdbToken}
-                        logo={item.logoUrl || homeLogos()[`${item.mediaType}:${item.id}`] || null}
                         showProgress
                         inMyList={isInMyList(item)}
                         onOpen={() => openDetail(item)}
@@ -963,7 +964,6 @@ export function App() {
                       <NetflixCard
                         item={item}
                         tmdbToken={settings().tmdbToken}
-                        logo={item.logoUrl || homeLogos()[`${item.mediaType}:${item.id}`] || null}
                         inMyList={isInMyList(item)}
                         onOpen={() => openDetail(item)}
                         onPlay={() => openDetail(item, true)}
@@ -1039,7 +1039,6 @@ export function App() {
                           <NetflixCard
                             item={item}
                             tmdbToken={settings().tmdbToken}
-                            logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
                             inMyList={isInMyList(item)}
                             onOpen={() => openDetail(item)}
                             onPlay={() => openDetail(item, true)}
@@ -1226,7 +1225,6 @@ export function App() {
                     <NetflixCard
                       item={item}
                       tmdbToken={settings().tmdbToken}
-                      logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
                       inMyList={isInMyList(item)}
                       onOpen={() => openDetail(item)}
                       onPlay={() => openDetail(item, true)}
@@ -1298,7 +1296,7 @@ export function App() {
                 onCanPlay={() => setVideoReady(true)}
                 onError={() => setVideoReady(false)}
               />
-              <Show when={item().backdropUrl || item().posterUrl}>
+              <Show when={extras()?.titledBackdrop || item().backdropUrl || item().posterUrl}>
                 {(src) => <img class="nm-banner" classList={{ "is-hidden": videoReady() }} src={src()} alt="" />}
               </Show>
               <div class="nm-gradient" />
@@ -1567,7 +1565,6 @@ export function App() {
                       <NetflixCard
                         item={t}
                         tmdbToken={settings().tmdbToken}
-                        logo={homeLogos()[`${t.mediaType}:${t.id}`] || t.logoUrl || null}
                         inMyList={isInMyList(t)}
                         onOpen={() => openDetail(t)}
                         onPlay={() => openDetail(t, true)}
