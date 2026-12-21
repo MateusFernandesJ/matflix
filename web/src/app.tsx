@@ -966,13 +966,6 @@ export function App() {
     if (authStatus() === "unauthenticated") setSplashHidden(true);
   });
 
-  // Mark catalog as ready once the first home load finishes.
-  createEffect(() => {
-    if (authStatus() === "authenticated" && !homeLoading() && !catalogReady() && !splashHidden()) {
-      setCatalogReady(true);
-    }
-  });
-
   // Safety: never block the UI for more than 3 seconds.
   createEffect(() => {
     if (authStatus() !== "authenticated" || catalogReady()) return;
