@@ -1,113 +1,2291 @@
-import { For, Match, Show, Switch, createMemo, createSignal, onMount } from "solid-js";
-import { api, bytes, findTitles, titleFor, type Episode, type Season, type Settings, type Stream, type TmdbItem, yearFor } from "./api";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
+import {
+  clearCatalogCache,
+  fetchFanartLogo,
+  fetchTitleExtras,
+  fetchDiscover,
+  hydrateLocalEntry,
+  getCacheStats,
+  getSeasonEpisodes,
+  loadCatalogPage,
+  loadHomeCatalog,
+  preloadImage,
+  resolveCatalogTitle,
+  searchCatalog,
+  videoUrl,
+  type ApiKeys,
+  type HomeCatalog,
+  type ListEntry,
+  type SearchFilter,
+  type TitleExtras,
+  type UnifiedEpisode,
+  type UnifiedTitle,
+  type WatchEntry,
+} from "./catalog";
+import { NetflixCard, ageColor, ageTextColor } from "./cards";
+import {
+  ArrowBackIcon,
+  CheckIcon,
+  CloseIcon,
+  DropDownIcon,
+  InfoIcon,
+  LogoutIcon,
+  PlayIcon,
+  PlusIcon,
+  SearchIcon,
+  SettingsIcon,
+  ThumbsUpIcon,
+  VolumeOffIcon,
+  VolumeUpIcon,
+} from "./icons";
+import { AdminDashboard } from "./admin";
+import { LoginScreen, type AuthUser } from "./login";
+import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
 
-type HistoryItem = { title: string; mediaType: "movie" | "tv"; id: number; at: number };
-const storageKey = "fenix-sps:settings";
-const settingsVersionKey = "fenix-sps:settings-version";
-const settingsVersion = import.meta.env.VITE_API_BASE || "default";
-const historyKey = "fenix-sps:history";
-const defaults: Settings = {
-  apiBase: import.meta.env.VITE_API_BASE || "",
-  apiKey: import.meta.env.VITE_API_KEY || "",
-  tmdbToken: import.meta.env.VITE_TMDB_TOKEN || "",
+type View = "home" | "search" | "detail" | "admin" | "notfound";
+type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
+type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
+
+const LEGACY_SETTINGS_KEY = "samflix:settings";
+const LEGACY_SETTINGS_VERSION_KEY = "samflix:settings-version";
+const WATCH_KEY = "samflix:continue";
+const LIST_KEY = "samflix:mylist";
+
+// All API keys live on the backend worker (Worker secrets). The frontend never handles keys.
+const SERVER_SETTINGS: Settings = {
+  apiBase: "/api/fenix",
+  apiKey: "server",
+  tmdbToken: "server",
+  fanartKey: "server",
+  omdbKey: "server",
+  tvmazeKey: "server",
 };
 
-function stored<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "") as T; } catch { return fallback; } }
-function storedSettings(): Settings {
-  // Reset saved settings when the build defaults change, so a stale URL
-  // (e.g. an old tunnel) never overrides the connected default.
-  if (localStorage.getItem(settingsVersionKey) !== settingsVersion) {
-    localStorage.removeItem(storageKey);
-    localStorage.setItem(settingsVersionKey, settingsVersion);
-    return { ...defaults };
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
   }
-  const saved = stored<Partial<Settings>>(storageKey, {});
-  const merged = { ...defaults };
-  for (const key of Object.keys(defaults) as (keyof Settings)[]) {
-    const value = saved[key];
-    if (typeof value === "string" && value.trim()) merged[key] = value.trim();
-  }
-  return merged;
 }
-function queryString(value: string) { return value.trim(); }
+
+function loadSettings(): Settings {
+  // Remove any legacy keys saved by older builds in this browser.
+  try {
+    localStorage.removeItem(LEGACY_SETTINGS_KEY);
+    localStorage.removeItem(LEGACY_SETTINGS_VERSION_KEY);
+  } catch {
+    // Ignore unavailable storage
+  }
+  return { ...SERVER_SETTINGS };
+}
+
+const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
+  a.id === b.id && a.mediaType === b.mediaType;
+
+const pickPreferredStream = (streams: Stream[]) => {
+  if (!streams.length) return streams[0];
+  const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
+  return dubbed || streams[0];
+};
 
 export function App() {
-  const [settings, setSettings] = createSignal<Settings>(storedSettings());
+  const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
+  const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
+  const [catalogReady, setCatalogReady] = createSignal(false);
+  const [splashExiting, setSplashExiting] = createSignal(false);
+  const [splashHidden, setSplashHidden] = createSignal(false);
+  let splashLogoRef: HTMLImageElement | undefined;
+  const [settings] = createSignal<Settings>(loadSettings());
+  const [view, setView] = createSignal<View>("home");
+  const [navStack, setNavStack] = createSignal<View[]>(["home"]);
+  const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
+  const [profileOpen, setProfileOpen] = createSignal(false);
+  const [scrolled, setScrolled] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [autoplay, setAutoplay] = createSignal(true);
+  const [subtitlesPt, setSubtitlesPt] = createSignal(true);
+
+  const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>(readStorage(WATCH_KEY, []));
+  const [myList, setMyList] = createSignal<ListEntry[]>(readStorage(LIST_KEY, []));
+
+  // Home state
+  const [home, setHome] = createSignal<HomeCatalog>({
+    featured: null,
+    continueWatching: [],
+    myList: [],
+    sciFiAdventure: [],
+    rows: [],
+  });
+  const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
+  const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
+  const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
+  const [homeLoading, setHomeLoading] = createSignal(false);
+  const [homeError, setHomeError] = createSignal("");
+
+  // Infinite catalog state per active tab
+  const [infiniteItems, setInfiniteItems] = createSignal<UnifiedTitle[]>([]);
+  const [infinitePage, setInfinitePage] = createSignal(0);
+  const [infiniteLoading, setInfiniteLoading] = createSignal(false);
+  const [infiniteHasMore, setInfiniteHasMore] = createSignal(true);
+  let infiniteSentinelEl: HTMLDivElement | undefined;
+  let infiniteRequestId = 0;
+
+  // Search state
   const [query, setQuery] = createSignal("");
-  const [results, setResults] = createSignal<TmdbItem[]>([]);
-  const [history, setHistory] = createSignal<HistoryItem[]>(stored(historyKey, []));
-  const [active, setActive] = createSignal<TmdbItem>();
+  const [searchFilter, setSearchFilter] = createSignal<SearchFilter>("all");
+  const [searchResults, setSearchResults] = createSignal<UnifiedTitle[]>([]);
+  const [searchLoading, setSearchLoading] = createSignal(false);
+  const [searchError, setSearchError] = createSignal("");
+
+  // Detail state
+  const [detail, setDetail] = createSignal<UnifiedTitle | null>(null);
+  const [detailModal, setDetailModal] = createSignal<UnifiedTitle | null>(null);
+  const [detailLoading, setDetailLoading] = createSignal(false);
+  const [detailExtras, setDetailExtras] = createSignal<TitleExtras | null>(null);
+  const [animeMalId, setAnimeMalId] = createSignal<number | null>(null);
+  const [modalMuted, setModalMuted] = createSignal(true);
+  const [videoReady, setVideoReady] = createSignal(false);
+  const [modalIdle, setModalIdle] = createSignal(false);
+  const [likedTitle, setLikedTitle] = createSignal(false);
+  let modalVideoEl: HTMLVideoElement | undefined;
+  let modalBackdropEl: HTMLDivElement | undefined;
+  let modalScrollTimer: number | undefined;
+
+  const handleModalScroll = () => {
+    if (!modalBackdropEl) return;
+    modalBackdropEl.classList.add("is-scrolling");
+    window.clearTimeout(modalScrollTimer);
+    modalScrollTimer = window.setTimeout(() => {
+      modalBackdropEl?.classList.remove("is-scrolling");
+    }, 850);
+  };
+  let modalIdleTimer: number | undefined;
+  const [selectedSeason, setSelectedSeason] = createSignal<number>(1);
+  const [seasonEpisodes, setSeasonEpisodes] = createSignal<UnifiedEpisode[]>([]);
+  const [episodesLoading, setEpisodesLoading] = createSignal(false);
+  const [selectedEpisode, setSelectedEpisode] = createSignal<UnifiedEpisode | null>(null);
+
+  // Playback / Fenix Rust API state
   const [streams, setStreams] = createSignal<Stream[]>([]);
-  const [seasons, setSeasons] = createSignal<Season[]>([]);
-  const [episodes, setEpisodes] = createSignal<Episode[]>([]);
-  const [season, setSeason] = createSignal<Season>();
-  const [player, setPlayer] = createSignal<Stream>();
-  const [state, setState] = createSignal<"idle" | "loading" | "error">("idle");
-  const [message, setMessage] = createSignal("Pronto para pesquisar.");
-  const ready = createMemo(() => Boolean(settings().apiBase && settings().apiKey && settings().tmdbToken));
+  const [streamsLoading, setStreamsLoading] = createSignal(false);
+  const [streamMessage, setStreamMessage] = createSignal("");
+  const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
 
-  const saveSettings = (next: Settings) => { setSettings(next); localStorage.setItem(storageKey, JSON.stringify(next)); localStorage.setItem(settingsVersionKey, settingsVersion); setMessage("Configurações salvas neste navegador."); };
-  const addHistory = (item: TmdbItem) => {
-    const row: HistoryItem = { title: titleFor(item), mediaType: item.media_type, id: item.id, at: Date.now() };
-    const next = [row, ...history().filter((entry) => !(entry.id === row.id && entry.mediaType === row.mediaType))].slice(0, 12);
-    setHistory(next); localStorage.setItem(historyKey, JSON.stringify(next));
+  const apiKeys = createMemo<ApiKeys>(() => ({
+    tmdbToken: settings().tmdbToken,
+    fanartKey: settings().fanartKey,
+    omdbKey: settings().omdbKey,
+    tvmazeKey: settings().tvmazeKey,
+  }));
+
+  const hasTmdb = createMemo(() => Boolean(settings().tmdbToken.trim()));
+
+  const isInMyList = (item: { id: number; mediaType: string } | null) =>
+    item ? myList().some((entry) => sameTitle(entry, item)) : false;
+
+  const toggleMyList = (item: UnifiedTitle) => {
+    const exists = isInMyList(item);
+    const next: ListEntry[] = exists
+      ? myList().filter((e) => !sameTitle(e, item))
+      : [
+          {
+            id: item.id,
+            mediaType: item.mediaType,
+            title: item.title,
+            posterUrl: item.posterUrl,
+            backdropUrl: item.backdropUrl,
+            logoUrl: item.logoUrl,
+            year: item.year,
+            isAnime: item.isAnime,
+            at: Date.now(),
+          },
+          ...myList(),
+        ].slice(0, 48);
+    setMyList(next);
+    localStorage.setItem(LIST_KEY, JSON.stringify(next));
+    // Sync Home view row immediately
+    setHome((prev) => ({
+      ...prev,
+      myList: next.map((e) => ({
+        id: e.id,
+        mediaType: e.mediaType,
+        title: e.title,
+        overview: "",
+        year: e.year,
+        yearLabel: e.year,
+        runtimeMinutes: null,
+        runtimeLabel: e.mediaType === "tv" ? "Série" : "Filme",
+        genres: [],
+        posterUrl: e.posterUrl,
+        backdropUrl: e.backdropUrl,
+        logoUrl: e.logoUrl,
+        imdbId: null,
+        tvdbId: null,
+        imdbRating: null,
+        imdbRatingSource: null,
+        voteAverage: null,
+        isAnime: e.isAnime,
+        seasons: [],
+        enriched: false,
+      })),
+    }));
   };
-  const search = async (event?: Event) => {
-    event?.preventDefault();
-    if (!queryString(query())) return;
-    setState("loading"); setMessage("Pesquisando títulos.");
-    try { setResults(await findTitles(query(), settings().tmdbToken)); setMessage("Escolha um título disponível."); }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Pesquisa falhou."); setState("error"); return; }
-    setState("idle");
+
+  const recordWatch = (item: UnifiedTitle, episodeLabel?: string, progress = 0.4) => {
+    const row: WatchEntry = {
+      id: item.id,
+      mediaType: item.mediaType,
+      title: item.title,
+      posterUrl: item.posterUrl,
+      backdropUrl: item.backdropUrl,
+      logoUrl: item.logoUrl,
+      year: item.year,
+      progress,
+      episodeLabel,
+      isAnime: item.isAnime,
+      at: Date.now(),
+    };
+    const next = [row, ...watchHistory().filter((e) => !sameTitle(e, row))].slice(0, 12);
+    setWatchHistory(next);
+    localStorage.setItem(WATCH_KEY, JSON.stringify(next));
   };
-  const select = async (item: TmdbItem) => {
-    setActive(item); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); addHistory(item); setState("loading");
+
+  const refreshHome = async () => {
+    if (!hasTmdb()) {
+      setHomeError("Não foi possível iniciar o catálogo.");
+      return;
+    }
+    setHomeLoading(true);
+    setHomeError("");
+    const keys = apiKeys();
+    const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      if (item.media_type === "movie") {
-        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams`);
-        setStreams(data.streams); setMessage(data.streams.length ? "Escolha arquivo." : "Nenhum arquivo retornado.");
-      } else {
-        const data = await api<{ seasons: Season[] }>(settings(), `/api/series/${item.id}/seasons`);
-        setSeasons(data.seasons); setMessage("Escolha temporada.");
+      // Phase 1: load only what is visible first (hero + first rows).
+      const [trendingAll, trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+        searchCatalog("", "all", keys),
+        searchCatalog("", "movie", keys),
+        searchCatalog("", "tv", keys),
+        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+      ]);
+
+      const continueWatching: UnifiedTitle[] = watchHistory().length
+        ? watchHistory().slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
+        : trendingAll.slice(0, 10);
+      const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
+
+      const rows = [
+        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+      ].filter((r) => r.items.length > 0);
+
+      const heroCandidate =
+        trendingAll.find((t) => t.backdropUrl) ||
+        trendingMovies.find((t) => t.backdropUrl) ||
+        sciFiMovies.find((t) => t.backdropUrl) ||
+        continueWatching.find((t) => t.backdropUrl) ||
+        trendingAll[0] ||
+        trendingMovies[0] ||
+        sciFiMovies[0] ||
+        continueWatching[0] ||
+        null;
+
+      // Release loading screen as soon as the first view is ready.
+      setHome({
+        featured: heroCandidate,
+        continueWatching,
+        myList: myListEntries,
+        sciFiAdventure: sciFiMovies.slice(0, 6),
+        rows,
+      });
+      setHomeLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
+
+      // Enrich the hero in the background so the splash releases sooner.
+      if (heroCandidate) {
+        void resolveCatalogTitle(
+          { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
+          keys,
+          { includeEpisodes: true },
+        )
+          .then((enriched) => {
+            if (!enriched) return;
+            setHome((prev) =>
+              prev.featured && prev.featured.id === heroCandidate.id && prev.featured.mediaType === heroCandidate.mediaType
+                ? { ...prev, featured: enriched }
+                : prev,
+            );
+          })
+          .catch(() => {
+            // Keep un-enriched candidate
+          });
       }
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Título indisponível."); setState("error"); return; }
-    setState("idle");
-  };
-  const selectSeason = async (value: Season) => {
-    setSeason(value); setEpisodes([]); setStreams([]); setState("loading");
-    try { const data = await api<{ episodes: Episode[] }>(settings(), `/api/seasons/${value.id}/episodes`); setEpisodes(data.episodes); setMessage("Escolha episódio."); }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Episódios indisponíveis."); setState("error"); return; }
-    setState("idle");
-  };
-  const selectEpisode = async (episode: Episode) => {
-    const item = active(), selected = season(); if (!item || !selected) return;
-    setState("loading");
-    try { const data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}`); setStreams(data.streams); setMessage("Escolha arquivo na qualidade desejada."); }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Arquivos indisponíveis."); setState("error"); return; }
-    setState("idle");
-  };
-  const replayHistory = (entry: HistoryItem) => select({ id: entry.id, media_type: entry.mediaType, title: entry.mediaType === "movie" ? entry.title : undefined, name: entry.mediaType === "tv" ? entry.title : undefined, overview: "" });
 
-  onMount(() => { setMessage(ready() ? "Pronto para pesquisar." : "Configuração ausente. Abra Configuração."); });
+      const featuredCards = sciFiMovies.slice(0, 6);
+      Promise.allSettled(
+        featuredCards.map(async (card) => {
+          const logo = await fetchFanartLogo("movie", card.id, null, keys.fanartKey);
+          if (logo) {
+            setHomeLogos((prev) => ({ ...prev, [`movie:${card.id}`]: logo }));
+          }
+        }),
+      );
 
-  return <main>
-    <header class="topbar container"><a class="wordmark" href="#top" aria-label="FenixPlayer SPS">Fenix<span>Player</span> <small>SPS</small></a><nav><a href="#history">Histórico</a><a href="#settings">Configuração</a></nav></header>
-    <section id="top" class="hero container"><div><p>Biblioteca pessoal</p><h1>Reprodução sem perda.</h1><p class="lead">Busca, seleção e vídeo original em uma interface local.</p></div><form class="search" onSubmit={search}><label for="title-search">Pesquise título</label><div><input id="title-search" type="search" value={query()} onInput={(event) => setQuery(event.currentTarget.value)} placeholder="Nome do filme ou série" autocomplete="off" /><button type="submit" class="button button--primary" disabled={!ready() || state() === "loading"}>Pesquisar</button></div></form></section>
-    <section class="status-band"><div class="container"><p role="status">{message()}</p><Show when={state() === "loading"}><span>Carregando</span></Show></div></section>
-    <Show when={player()}>{(stream) => <div class="container"><Player settings={settings()} stream={stream()} onClose={() => setPlayer()} /></div>}</Show>
-    <section class="workspace container">
-      <div class="results"><h2>Resultados</h2><Show when={results().length} fallback={<p class="empty">Pesquise no TMDB. O SPS consulta disponibilidade no backend ao abrir um título.</p>}><ol><For each={results()}>{(item) => <li><button type="button" class="title-row" onClick={() => select(item)}><h3>{titleFor(item)}</h3><small>{item.media_type === "movie" ? "Filme" : "Série"}{yearFor(item) ? `, ${yearFor(item)}` : ""}</small><p>{item.overview || "Sinopse não disponível."}</p></button></li>}</For></ol></Show></div>
-      <aside class="selection"><h2>{active() ? titleFor(active()!) : "Seleção"}</h2><Switch fallback={<p class="empty">Escolha um título para consultar arquivos.</p>}><Match when={active()?.media_type === "tv" && seasons().length}><div class="picker"><h3>Temporada</h3><For each={seasons()}>{(entry) => <button type="button" classList={{ "picker__item": true, "is-selected": season()?.id === entry.id }} onClick={() => selectSeason(entry)}>{entry.title || `Temporada ${entry.season_number}`}<small>{entry.episode_count} episódios</small></button>}</For></div></Match><Match when={episodes().length}><div class="picker"><h3>Episódio</h3><For each={episodes()}>{(entry) => <button type="button" class="picker__item" onClick={() => selectEpisode(entry)}>Episódio {entry.episode_number}<small>{entry.title || "Sem título"}</small></button>}</For></div></Match><Match when={streams().length}><div class="picker"><h3>Arquivos</h3><For each={streams()}>{(entry) => <button type="button" class="stream-row" onClick={() => setPlayer(entry)}><strong>{entry.quality || "Original"}</strong><span>{entry.file_name}</span><small>{bytes(entry.size_bytes)}. {entry.mime_type}</small></button>}</For></div></Match></Switch></aside>
-    </section>
-    <section id="history" class="history container"><h2>Histórico local</h2><Show when={history().length} fallback={<p class="empty">Títulos abertos aparecem aqui neste navegador.</p>}><ol><For each={history()}>{(entry) => <li><button type="button" onClick={() => replayHistory(entry)}>{entry.title}<small>{entry.mediaType === "movie" ? "Filme" : "Série"}</small></button></li>}</For></ol></Show></section>
-    <SettingsPanel value={settings()} onSave={saveSettings} />
-    <footer class="container"><p>FenixPlayer SPS. Dados de acesso ficam somente neste navegador.</p></footer>
-  </main>;
+      // Phase 2: load the rest in the background.
+      void (async () => {
+        try {
+          const [animeSeries, animeMovies, actionMovies, comedyMovies, dramaMovies, horrorMovies, animationMovies] =
+            await Promise.all([
+              fetchDiscover("/discover/tv", { with_genres: "16", with_original_language: "ja", ...genreParams }, "tv", keys.tmdbToken, true),
+              fetchDiscover("/discover/movie", { with_genres: "16", with_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken, true),
+              fetchDiscover("/discover/movie", { with_genres: "28", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "35", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "18", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "27", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "16", without_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken),
+            ]);
+          const extraRows = [
+            { key: "anime-series", title: "Animes em alta", items: animeSeries.slice(0, 18) },
+            { key: "anime-movies", title: "Filmes de anime", items: animeMovies.slice(0, 18) },
+            { key: "action", title: "Ação", items: actionMovies.slice(0, 18) },
+            { key: "comedy", title: "Comédia", items: comedyMovies.slice(0, 18) },
+            { key: "drama", title: "Drama", items: dramaMovies.slice(0, 18) },
+            { key: "horror", title: "Terror", items: horrorMovies.slice(0, 18) },
+            { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
+          ].filter((r) => r.items.length > 0);
+          setHome((prev) => {
+            const existing = new Set(prev.rows.map((r) => r.key));
+            const merged = [...prev.rows];
+            for (const r of extraRows) if (!existing.has(r.key)) merged.push(r);
+            return { ...prev, rows: merged };
+          });
+        } catch {
+          // Ignore background load errors
+        }
+      })();
+    } catch (error) {
+      setHomeError(error instanceof Error ? error.message : "Falha ao carregar catálogo.");
+      setHomeLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
+    }
+  };
+
+  const runSearch = async (text = query(), filter = searchFilter()) => {
+    if (!hasTmdb()) {
+      setSearchError("Não foi possível pesquisar no catálogo.");
+      setSearchResults([]);
+      return;
+    }
+    setSearchLoading(true);
+    setSearchError("");
+    try {
+      const items = await searchCatalog(text, filter, apiKeys());
+      setSearchResults(items);
+    } catch (error) {
+      setSearchError(error instanceof Error ? error.message : "Pesquisa falhou.");
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  let searchTimer: number | undefined;
+  const handleSearchInput = (value: string) => {
+    setQuery(value);
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => {
+      runSearch(value, searchFilter());
+    }, 280);
+  };
+
+  const pushRoute = (nextView: View, extra?: { playing?: boolean; item?: UnifiedTitle | null }) => {
+    const targetItem = extra?.item ?? detail();
+    const state: HistoryState = {
+      view: nextView,
+      playing: Boolean(extra?.playing),
+      id: targetItem?.id,
+      mediaType: targetItem?.mediaType,
+    };
+    const path = extra?.playing
+      ? "/watch"
+      : nextView === "search"
+        ? "/search"
+        : nextView === "detail" && targetItem
+          ? `/title/${targetItem.mediaType}/${targetItem.id}`
+          : "/";
+    try {
+      window.history.pushState(state, "", path);
+    } catch {
+      // Ignore restricted history API
+    }
+    if (!extra?.playing) {
+      setNavStack((prev) => (prev[prev.length - 1] === nextView ? prev : [...prev, nextView].slice(-10)));
+    }
+  };
+
+  const goHome = () => {
+    setActivePlayer(null);
+    setProfileOpen(false);
+    setView("home");
+    pushRoute("home", { item: null });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const goBack = () => {
+    if (activePlayer()) {
+      setActivePlayer(null);
+      try {
+        if ((window.history.state as HistoryState | null)?.playing) {
+          window.history.back();
+          return;
+        }
+      } catch {
+        // Fallback below
+      }
+      return;
+    }
+    const stack = navStack();
+    if (stack.length > 1) {
+      const nextStack = stack.slice(0, -1);
+      const prevView = nextStack[nextStack.length - 1];
+      setNavStack(nextStack);
+      setView(prevView);
+      try {
+        window.history.back();
+      } catch {
+        // Fallback handled
+      }
+      return;
+    }
+    setView("home");
+  };
+
+  const openPlayer = (stream: Stream) => {
+    setActivePlayer(stream);
+    pushRoute("detail", { playing: true, item: detail() });
+  };
+
+  const openSearch = () => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    setView("search");
+    pushRoute("search", { item: null });
+    runSearch(query(), searchFilter());
+  };
+
+  const loadSeason = async (item: UnifiedTitle, seasonNum: number) => {
+    setSelectedSeason(seasonNum);
+    setEpisodesLoading(true);
+    setSelectedEpisode(null);
+    setStreams([]);
+    setStreamMessage("");
+    try {
+      const eps = await getSeasonEpisodes(item, seasonNum, apiKeys());
+      setSeasonEpisodes(eps);
+      if (eps.length) {
+        setSelectedEpisode(eps[0]);
+        for (const ep of eps.slice(0, 5)) preloadImage(ep.thumbnailUrl);
+      }
+    } finally {
+      setEpisodesLoading(false);
+    }
+  };
+
+  const stopModalVideo = () => {
+    if (modalIdleTimer !== undefined) {
+      window.clearTimeout(modalIdleTimer);
+      modalIdleTimer = undefined;
+    }
+    if (modalVideoEl) {
+      modalVideoEl.pause();
+      modalVideoEl.removeAttribute("src");
+      modalVideoEl.load();
+    }
+    setVideoReady(false);
+    setModalIdle(false);
+  };
+
+  const closeDetail = () => {
+    window.clearTimeout(modalScrollTimer);
+    stopModalVideo();
+    setDetailModal(null);
+    setDetail(null);
+    setDetailExtras(null);
+  };
+
+  const resetModalIdle = () => {
+    setModalIdle(false);
+    if (modalIdleTimer !== undefined) window.clearTimeout(modalIdleTimer);
+    modalIdleTimer = window.setTimeout(() => setModalIdle(true), 3000);
+  };
+
+  const toggleModalMute = () => {
+    const next = !modalMuted();
+    setModalMuted(next);
+    if (modalVideoEl) {
+      modalVideoEl.muted = next;
+      if (!next) modalVideoEl.play().catch(() => undefined);
+    }
+    resetModalIdle();
+  };
+
+  const loadDetailExtras = async (item: UnifiedTitle) => {
+    const extras = await fetchTitleExtras({ id: item.id, mediaType: item.mediaType }, settings().tmdbToken);
+    const current = detailModal();
+    if (!current || current.id !== item.id || current.mediaType !== item.mediaType) return;
+    setDetailExtras(extras);
+    if (!extras.trailerKey || !modalVideoEl) return;
+    const video = modalVideoEl;
+    video.src = videoUrl(extras.trailerKey);
+    video.muted = false;
+    setModalMuted(false);
+    video.load();
+    resetModalIdle();
+    video.play().catch(() => {
+      video.muted = true;
+      setModalMuted(true);
+      video.play().catch(() => undefined);
+    });
+  };
+
+  const openDetail = async (item: UnifiedTitle, autoWatch = false) => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    if (autoWatch) {
+      setDetail(item);
+      await handleWatch(item);
+      return;
+    }
+    stopModalVideo();
+    setDetailModal(item);
+    setDetail(item);
+    setDetailExtras(null);
+    setAnimeMalId(null);
+    setLikedTitle(false);
+    setStreams([]);
+    setStreamMessage("");
+    setSeasonEpisodes([]);
+    setSelectedEpisode(null);
+    setDetailLoading(true);
+    requestAnimationFrame(() => {
+      modalBackdropEl?.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    void loadDetailExtras(item);
+
+    try {
+      const animeQuery = item.originalTitle || item.title;
+      const [resolved, animeMeta] = await Promise.all([
+        resolveCatalogTitle(
+          { id: item.id, mediaType: item.mediaType },
+          apiKeys(),
+          { includeEpisodes: true },
+        ),
+        item.isAnime
+          ? api<{ mal_id?: number | null; episode_count?: number | null }>(
+              settings(),
+              `/api/anime/resolve?q=${encodeURIComponent(animeQuery)}&tmdb_id=${item.id}`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (animeMeta?.mal_id) {
+        setAnimeMalId(animeMeta.mal_id);
+      } else if (resolved?.isAnime) {
+        api<{ mal_id?: number | null; episode_count?: number | null }>(
+          settings(),
+          `/api/anime/resolve?q=${encodeURIComponent(resolved.originalTitle || resolved.title)}&tmdb_id=${resolved.id}`,
+        )
+          .then((m) => {
+            if (m?.mal_id) setAnimeMalId(m.mal_id);
+          })
+          .catch(() => undefined);
+      }
+
+      if (resolved) {
+        if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
+          const total = Math.min(animeMeta.episode_count, 500);
+          resolved.seasons = [
+            {
+              seasonNumber: 1,
+              name: "Temporada 1",
+              episodeCount: total,
+              episodes: Array.from({ length: total }, (_, idx) => ({
+                seasonNumber: 1,
+                episodeNumber: idx + 1,
+                name: `Episódio ${idx + 1}`,
+                overview: "",
+                thumbnailUrl: resolved.backdropUrl,
+                source: "fallback" as const,
+              })),
+            },
+          ];
+        }
+        setDetail(resolved);
+        if (resolved.mediaType === "tv" && resolved.seasons.length) {
+          await loadSeason(resolved, resolved.seasons[0].seasonNumber);
+        }
+        if (autoWatch) {
+          await handleWatch(resolved);
+        }
+      }
+    } catch (error) {
+      setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const streamQueryParams = (item: UnifiedTitle) => {
+    const qs = new URLSearchParams();
+    if (item.isAnime) qs.set("anime", "1");
+    if (item.imdbId) qs.set("imdb_id", item.imdbId);
+    const titleVal = (item.originalTitle || item.title || "").trim();
+    if (titleVal) qs.set("title", titleVal);
+    const str = qs.toString();
+    return str ? `?${str}` : "";
+  };
+
+  const handleWatch = async (target?: UnifiedTitle) => {
+    const item = target || detail();
+    if (!item) return;
+    // Stop the trailer/preview before starting playback.
+    stopModalVideo();
+    if (item.isAnime && !animeMalId()) {
+      const animeQuery = (item.originalTitle || item.title || "").trim();
+      if (animeQuery) {
+        api<{ mal_id?: number | null }>(
+          settings(),
+          `/api/anime/resolve?q=${encodeURIComponent(animeQuery)}&tmdb_id=${item.id}`,
+        )
+          .then((m) => {
+            if (m?.mal_id) setAnimeMalId(m.mal_id);
+          })
+          .catch(() => undefined);
+      }
+    }
+    const ep = selectedEpisode();
+    const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
+    recordWatch(item, epLabel, 0.35);
+
+    setStreamsLoading(true);
+    setStreamMessage("");
+    setStreams([]);
+    const suffix = streamQueryParams(item);
+    try {
+      if (item.mediaType === "movie") {
+        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams${suffix}`);
+        setStreams(data.streams);
+        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
+        else setStreamMessage("Nenhum arquivo disponível para este título no servidor.");
+      } else {
+        const seasonNum = selectedSeason();
+        const epNum = ep?.episodeNumber || 1;
+        let data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${epNum}${suffix}`);
+        if (!data.streams.length && !item.isAnime) {
+          // Verify seasons/episodes exist on backend for a clearer message
+          const sData = await api<{ seasons: ApiSeason[] }>(settings(), `/api/series/${item.id}/seasons`).catch(() => ({ seasons: [] }));
+          const matchedSeason = sData.seasons.find((s) => s.season_number === seasonNum);
+          if (matchedSeason) {
+            const epData = await api<{ episodes: ApiEpisode[] }>(settings(), `/api/seasons/${matchedSeason.id}/episodes`).catch(() => ({ episodes: [] }));
+            const foundEp = epData.episodes.find((e) => e.episode_number === epNum);
+            if (foundEp) {
+              data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${foundEp.episode_number}${suffix}`);
+            }
+          }
+        }
+        setStreams(data.streams);
+        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
+        else setStreamMessage(`Nenhum arquivo retornado para T${seasonNum}:E${epNum}.`);
+      }
+    } catch (error) {
+      setStreamMessage(error instanceof Error ? error.message : "Não foi possível consultar streams.");
+    } finally {
+      setStreamsLoading(false);
+    }
+  };
+
+  const playEpisodeFromPlayer = async (ep: UnifiedEpisode) => {
+    const item = detail();
+    if (!item) return;
+    setSelectedEpisode(ep);
+    const epLabel = `T${selectedSeason()}:E${ep.episodeNumber}`;
+    recordWatch(item, epLabel, 0.1);
+    const suffix = streamQueryParams(item);
+    try {
+      const data = await api<{ streams: Stream[] }>(
+        settings(),
+        `/api/series/${item.id}/streams/${selectedSeason()}/${ep.episodeNumber}${suffix}`,
+      );
+      if (data.streams.length) {
+        setStreams(data.streams);
+        setActivePlayer(data.streams[0]);
+      } else {
+        setActivePlayer(null);
+        setStreamMessage(`Nenhum arquivo retornado para ${epLabel}.`);
+      }
+    } catch (error) {
+      setActivePlayer(null);
+      setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar próximo episódio.");
+    }
+  };
+
+  const isKnownRoute = () => {
+    const path = window.location.pathname;
+    if (path === "/404") return "notfound";
+    if (path === "/admin") return "admin";
+    if (
+      path === "/" ||
+      path === "/index.html" ||
+      path === "/search" ||
+      path === "/watch" ||
+      path.startsWith("/title/")
+    ) {
+      return "known";
+    }
+    return "notfound";
+  };
+
+  const navigateHomeFromNotFound = () => {
+    setView("home");
+    try {
+      window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
+    } catch {
+      // Ignore
+    }
+    if (!home().featured) refreshHome();
+  };
+
+  const openAdmin = () => {
+    if (!authUser()?.isAdmin) return;
+    setProfileOpen(false);
+    setView("admin");
+    try {
+      window.history.pushState({ view: "admin" } satisfies HistoryState, "", "/admin");
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleAuthSuccess = (user: AuthUser) => {
+    const normalized: AuthUser = {
+      ...user,
+      role: user.role === "admin" ? "admin" : "user",
+      isAdmin: user.isAdmin === true || user.role === "admin",
+    };
+    setAuthUser(normalized);
+    setAuthStatus("authenticated");
+    const route = isKnownRoute();
+    if (route === "notfound") {
+      setView("notfound");
+      return;
+    }
+    if (route === "admin") {
+      if (normalized.isAdmin) {
+        setView("admin");
+      } else {
+        setView("home");
+        try {
+          window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    refreshHome();
+  };
+
+  const clearSessionState = () => {
+    setProfileOpen(false);
+    setSettingsOpen(false);
+    setActivePlayer(null);
+    setDetailModal(null);
+    setDetail(null);
+    setDetailExtras(null);
+    setQuery("");
+    setSearchResults([]);
+    setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
+    setView("home");
+    setNavStack(["home"]);
+    setAuthUser(null);
+    setAuthStatus("unauthenticated");
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } catch {
+      // Clear local state regardless of network failure
+    }
+    clearSessionState();
+  };
+
+  // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
+  onMount(() => {
+    const route = isKnownRoute();
+    try {
+      if (route === "known") {
+        window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
+      }
+    } catch {
+      // Ignore
+    }
+
+    fetch("/api/auth/me", { credentials: "same-origin" })
+      .then(async (response) => {
+        if (!response.ok) {
+          setAuthUser(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        const payload = (await response.json().catch(() => null)) as AuthUser | null;
+        if (!payload?.user) {
+          setAuthUser(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        handleAuthSuccess({
+          user: payload.user,
+          name: payload.name || payload.user,
+          initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
+          role: payload.role === "admin" ? "admin" : "user",
+          isAdmin: payload.isAdmin === true || payload.role === "admin",
+        });
+      })
+      .catch(() => {
+        setAuthUser(null);
+        setAuthStatus("unauthenticated");
+      });
+
+    const onPopState = (e: PopStateEvent) => {
+      const st = (e.state as HistoryState | null) || { view: "home" };
+      if (!st.playing && activePlayer()) {
+        setActivePlayer(null);
+        return;
+      }
+      if (st.view === "admin" && !authUser()?.isAdmin) {
+        setView("home");
+        return;
+      }
+      setView(st.view || "home");
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen()) {
+        if (e.key === "Escape") {
+          setSettingsOpen(false);
+          return;
+        }
+      } else if (!activePlayer() && e.key === "Escape" && view() !== "home") {
+        e.preventDefault();
+        goBack();
+        return;
+      }
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isTextInput =
+        activeEl?.tagName === "INPUT" &&
+        !["checkbox", "range", "button", "submit"].includes((activeEl as HTMLInputElement).type);
+
+      if (isTextInput) {
+        // Left/Right inside search box moves cursor; Down moves out to TV grid/chips
+        if (e.key !== "ArrowDown") return;
+      }
+      if (activeEl?.tagName === "TEXTAREA") return;
+      if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+
+      const scopeRoot: ParentNode = settingsOpen()
+        ? document.querySelector(".modal-card") || document
+        : activePlayer()
+          ? document.querySelector(".cinema-player") || document
+          : document;
+
+      const items = Array.from(scopeRoot.querySelectorAll<HTMLElement>(".nav-item")).filter(
+        (el) => !el.hidden && el.offsetParent !== null,
+      );
+      if (!items.length) return;
+      if (!activeEl || !items.includes(activeEl)) {
+        e.preventDefault();
+        items[0].focus();
+        return;
+      }
+      e.preventDefault();
+      const cur = activeEl.getBoundingClientRect();
+      const cx = cur.left + cur.width / 2;
+      const cy = cur.top + cur.height / 2;
+      let best: HTMLElement | null = null;
+      let bestScore = Infinity;
+      for (const el of items) {
+        if (el === activeEl) continue;
+        const r = el.getBoundingClientRect();
+        const dx = r.left + r.width / 2 - cx;
+        const dy = r.top + r.height / 2 - cy;
+        const valid =
+          (e.key === "ArrowRight" && dx > 8) ||
+          (e.key === "ArrowLeft" && dx < -8) ||
+          (e.key === "ArrowDown" && dy > 8) ||
+          (e.key === "ArrowUp" && dy < -8);
+        if (!valid) continue;
+        const primary = e.key === "ArrowLeft" || e.key === "ArrowRight" ? Math.abs(dx) : Math.abs(dy);
+        const secondary = e.key === "ArrowLeft" || e.key === "ArrowRight" ? Math.abs(dy) : Math.abs(dx);
+        const score = primary + secondary * 2.2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (best) {
+        best.focus({ preventScroll: false });
+        best.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+      }
+    };
+
+    const onClickOutside = (event: MouseEvent) => {
+      if (!profileOpen()) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(".profile-wrap")) return;
+      setProfileOpen(false);
+    };
+
+    const onScroll = () => setScrolled(window.scrollY > 20);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    // Any proxied call returning 401 (expired/invalid session) sends the user back to the login screen.
+    const onUnauthorized = () => clearSessionState();
+    window.addEventListener("samflix:unauthorized", onUnauthorized);
+
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("click", onClickOutside);
+    onCleanup(() => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("samflix:unauthorized", onUnauthorized);
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("click", onClickOutside);
+      window.clearTimeout(searchTimer);
+    });
+  });
+
+  const loadNextCatalogPage = async (reset = false) => {
+    const tab = navFilter();
+    if (tab === "mylist") return;
+    if (!reset && (infiniteLoading() || !infiniteHasMore())) return;
+
+    const reqId = ++infiniteRequestId;
+    const nextPage = reset ? 1 : infinitePage() + 1;
+    if (reset) {
+      setInfiniteItems([]);
+      setInfinitePage(0);
+      setInfiniteHasMore(true);
+    }
+    setInfiniteLoading(true);
+    try {
+      const res = await loadCatalogPage(tab, nextPage, apiKeys());
+      if (reqId !== infiniteRequestId) return;
+      setInfinitePage(nextPage);
+      setInfiniteHasMore(res.hasMore);
+      setInfiniteItems((prev) => {
+        const seen = new Set(prev.map((i) => `${i.mediaType}:${i.id}`));
+        const merged = [...prev];
+        for (const item of res.items) {
+          const k = `${item.mediaType}:${item.id}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    } catch {
+      if (reqId === infiniteRequestId) setInfiniteHasMore(false);
+    } finally {
+      if (reqId === infiniteRequestId) setInfiniteLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    const tab = navFilter();
+    if (authStatus() !== "authenticated" || view() !== "home") return;
+    if (tab === "mylist") {
+      setInfiniteItems([]);
+      return;
+    }
+    void loadNextCatalogPage(true);
+  });
+
+  createEffect(() => {
+    if (view() !== "home" || navFilter() === "mylist" || authStatus() !== "authenticated") return;
+    const el = infiniteSentinelEl;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadNextCatalogPage(false);
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    onCleanup(() => observer.disconnect());
+  });
+
+  const featured = createMemo(() => {
+    const allRows = home().rows || [];
+    const f = navFilter();
+    if (f === "anime") {
+      return (
+        allRows.find((r) => r.key === "anime-series")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    if (f === "tv") {
+      return (
+        allRows.find((r) => r.key === "trending-series")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    if (f === "movie") {
+      return (
+        allRows.find((r) => r.key === "trending-movies")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    return home().featured;
+  });
+
+  const showRow = (group: "continue" | "mylist" | "scifi") => {
+    const f = navFilter();
+    if (f === "all") return true;
+    if (f === "mylist") return group === "continue" || group === "mylist";
+    if (f === "movie") return group === "scifi" || group === "continue" || group === "mylist";
+    return group === "continue" || group === "mylist";
+  };
+
+  const filterByNav = (items: UnifiedTitle[]) => {
+    const f = navFilter();
+    if (f === "tv") return items.filter((i) => i.mediaType === "tv" && !i.isAnime);
+    if (f === "movie") return items.filter((i) => i.mediaType === "movie" && !i.isAnime);
+    if (f === "anime") return items.filter((i) => Boolean(i.isAnime));
+    return items;
+  };
+
+  const categoryOptions = [
+    { key: "all", label: "Todas as categorias" },
+    { key: "trending-movies", label: "Filmes em alta" },
+    { key: "trending-series", label: "Séries em alta" },
+    { key: "anime-series", label: "Animes em alta" },
+    { key: "anime-movies", label: "Filmes de anime" },
+    { key: "action", label: "Ação" },
+    { key: "comedy", label: "Comédia" },
+    { key: "drama", label: "Drama" },
+    { key: "scifi", label: "Ficção Científica" },
+    { key: "horror", label: "Terror" },
+    { key: "animation", label: "Animação" },
+  ];
+
+  const visibleRows = createMemo(() => {
+    const rows = home().rows || [];
+    const nav = navFilter();
+    const cat = categoryFilter();
+    const byNav = rows.filter((r) => {
+      if (nav === "mylist") return false;
+      if (nav === "tv") return r.key === "trending-series";
+      if (nav === "movie") return !["trending-series", "anime-series", "anime-movies"].includes(r.key);
+      if (nav === "anime") return r.key === "anime-series" || r.key === "anime-movies";
+      return true;
+    });
+    if (cat === "all") return byNav;
+    return byNav.filter((r) => r.key === cat);
+  });
+
+  const infiniteSectionTitle = createMemo(() => {
+    const f = navFilter();
+    if (f === "tv") return "Catálogo completo de Séries";
+    if (f === "movie") return "Catálogo completo de Filmes";
+    if (f === "anime") return "Catálogo completo de Animes";
+    return "Explorar catálogo completo";
+  });
+
+  // Hide splash immediately on logout / unauthenticated session.
+  createEffect(() => {
+    if (authStatus() === "unauthenticated") setSplashHidden(true);
+  });
+
+  // Safety: never block the UI for more than 3 seconds.
+  createEffect(() => {
+    if (authStatus() !== "authenticated" || catalogReady()) return;
+    const timer = window.setTimeout(() => {
+      if (!catalogReady()) setCatalogReady(true);
+    }, 3000);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
+  // Animate the splash logo into the topbar and fade the black background.
+  createEffect(() => {
+    if (!catalogReady() || splashExiting() || splashHidden()) return;
+    setSplashExiting(true);
+    requestAnimationFrame(() => {
+      const logo = splashLogoRef;
+      const target = document.querySelector(".brand-logo") as HTMLElement | null;
+      if (logo && target) {
+        const a = logo.getBoundingClientRect();
+        const b = target.getBoundingClientRect();
+        const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+        const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+        const scale = a.height ? b.height / a.height : 1;
+        logo.style.setProperty("--boot-dx", `${dx}px`);
+        logo.style.setProperty("--boot-dy", `${dy}px`);
+        logo.style.setProperty("--boot-scale", `${scale}`);
+      }
+    });
+    window.setTimeout(() => setSplashHidden(true), 650);
+  });
+
+  return (
+    <>
+    <Show
+      when={authStatus() === "authenticated"}
+      fallback={
+        <Show when={authStatus() === "unauthenticated"}>
+          <LoginScreen onSuccess={handleAuthSuccess} />
+        </Show>
+      }
+    >
+    <div class="app-shell">
+      {/* =======================
+          VIEW -1: 404 NOT FOUND
+          ======================= */}
+      <Show when={view() === "notfound"}>
+        <NotFoundPage
+          onGoHome={navigateHomeFromNotFound}
+          onGoBack={() => {
+            if (window.history.length > 1) window.history.back();
+            else navigateHomeFromNotFound();
+          }}
+        />
+      </Show>
+
+      {/* =======================
+          VIEW 0: ADMIN DASHBOARD
+          ======================= */}
+      <Show when={view() === "admin" && authUser()?.isAdmin}>
+        <AdminDashboard
+          currentUser={authUser()!}
+          onBack={() => {
+            setView("home");
+            try {
+              window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
+            } catch {
+              // Ignore
+            }
+          }}
+          onUnauthorized={() => clearSessionState()}
+        />
+      </Show>
+
+      {/* =======================
+          VIEW 1: HOME CATALOG
+          ======================= */}
+      <Show when={view() === "home"}>
+        <div class="hero-wrapper">
+          <Show when={featured()?.backdropUrl || featured()?.posterUrl}>
+            {(src) => <img class="hero-bg" src={src()} alt={featured()?.title || ""} />}
+          </Show>
+          <div class="hero-scrim-v" />
+          <div class="hero-scrim-h" />
+
+          <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
+            <div class="topbar-left">
+              <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="SAMFLIX">
+                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+              </button>
+              <nav class="top-nav" aria-label="Navegação principal">
+                <For
+                  each={[
+                    { id: "all" as NavFilter, label: "Início" },
+                    { id: "tv" as NavFilter, label: "Séries" },
+                    { id: "movie" as NavFilter, label: "Filmes" },
+                    { id: "anime" as NavFilter, label: "Animes" },
+                    { id: "mylist" as NavFilter, label: "Minha lista" },
+                  ]}
+                >
+                  {(item) => (
+                    <button
+                      type="button"
+                      class="top-nav-link nav-item focusable"
+                      aria-pressed={navFilter() === item.id}
+                      onClick={() => setNavFilter(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  )}
+                </For>
+              </nav>
+            </div>
+
+            <div class="topbar-actions">
+              <button
+                type="button"
+                class="icon-btn nav-item focusable"
+                aria-label="Pesquisar no catálogo"
+                onClick={openSearch}
+              >
+                <SearchIcon size={22} />
+              </button>
+
+              <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  class="profile-toggle nav-item focusable"
+                  aria-label="Perfil e preferências"
+                  aria-expanded={profileOpen()}
+                  onClick={() => setProfileOpen(!profileOpen())}
+                >
+                  <span class="profile-avatar">{authUser()?.initial || "S"}</span>
+                  <DropDownIcon size={18} />
+                </button>
+
+                <Show when={profileOpen()}>
+                  <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
+                    <div class="profile-menu__head">
+                      <div class="profile-menu__account">
+                        <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+                        <Show when={authUser()?.user}>
+                          <span class="profile-menu__handle">@{authUser()?.user}</span>
+                        </Show>
+                      </div>
+                      <span class="mono-badge">4K HDR</span>
+                    </div>
+                    <label class="profile-menu__row">
+                      <span>Reprodução automática</span>
+                      <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+                    </label>
+                    <label class="profile-menu__row">
+                      <span>Legendas em PT-BR</span>
+                      <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
+                    </label>
+                    <Show when={authUser()?.isAdmin}>
+                      <button
+                        type="button"
+                        class="profile-menu__action focusable"
+                        onClick={openAdmin}
+                      >
+                        <SettingsIcon size={16} />
+                        <span>Painel Admin</span>
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="profile-menu__action focusable"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <SettingsIcon size={16} />
+                      <span>Conta e cache</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="profile-menu__action profile-menu__action--danger focusable"
+                      onClick={handleLogout}
+                    >
+                      <LogoutIcon size={16} />
+                      <span>Sair da conta</span>
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            </div>
+          </header>
+
+          <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
+            <For
+              each={[
+                { id: "all" as NavFilter, label: "Início" },
+                { id: "tv" as NavFilter, label: "Séries" },
+                { id: "movie" as NavFilter, label: "Filmes" },
+                { id: "anime" as NavFilter, label: "Animes" },
+                { id: "mylist" as NavFilter, label: "Minha lista" },
+              ]}
+            >
+              {(item) => (
+                <button
+                  type="button"
+                  class="chip focusable"
+                  aria-pressed={navFilter() === item.id}
+                  onClick={() => setNavFilter(item.id)}
+                >
+                  {item.label}
+                </button>
+              )}
+            </For>
+          </nav>
+
+          <div class="hero-content">
+            <Show
+              when={featured()}
+              fallback={
+                <div class="hero-info">
+                  <div class="hero-badge">
+                    <img src="/icon.svg" alt="" />
+                    <span>SAMFLIX</span>
+                  </div>
+                  <h1 class="hero-title">{homeLoading() ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
+                  <p class="hero-overview">
+                    {homeError() || "Conectado a TMDB, Fanart.tv, OMDb e TVMaze com cache local e player sem perda."}
+                  </p>
+                  <Show when={!hasTmdb() || homeError()}>
+                    <div class="hero-actions">
+                      <button type="button" class="btn btn--red focusable" onClick={() => refreshHome()}>
+                        <SettingsIcon size={18} />
+                        <span>Tentar novamente</span>
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              {(hero) => (
+                <div class="hero-info">
+                  <div class="hero-badge">
+                    <img src="/icon.svg" alt="" />
+                    <span>{hero().mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
+                    <Show when={hero().imdbRating}>
+                      <span class="hero-badge__rating">★ {hero().imdbRating}</span>
+                    </Show>
+                  </div>
+
+                  <Show
+                    when={hero().logoUrl}
+                    fallback={<h1 class="hero-title">{hero().title}</h1>}
+                  >
+                    {(logo) => <img class="hero-logo" src={logo()} alt={hero().title} />}
+                  </Show>
+
+                  <div class="hero-meta">
+                    <span>{hero().mediaType === "tv" ? "Série" : "Filme"}</span>
+                    <span class="hero-meta__sep">•</span>
+                    <Show when={hero().genres.length > 0}>
+                      <span>{hero().genres.slice(0, 2).join(" • ")}</span>
+                      <span class="hero-meta__sep">•</span>
+                    </Show>
+                    <span>{hero().year}</span>
+                    <Show when={hero().runtimeLabel && hero().runtimeLabel !== "N/D"}>
+                      <span class="hero-meta__sep">•</span>
+                      <span>{hero().runtimeLabel}</span>
+                    </Show>
+                  </div>
+
+                  <p class="hero-overview">{hero().overview || "Sinopse não disponível."}</p>
+
+                  <div class="hero-actions">
+                    <button
+                      type="button"
+                      class="btn btn--primary nav-item focusable"
+                      onClick={() => openDetail(hero(), true)}
+                    >
+                      <PlayIcon size={22} />
+                      <span>Assistir</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn--secondary nav-item focusable"
+                      onClick={() => openDetail(hero(), false)}
+                    >
+                      <InfoIcon size={20} />
+                      <span>Mais informações</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <main class="catalog-main">
+          <Show when={homeError() && hasTmdb()}>
+            <div class="inline-banner">
+              <p>{homeError()}</p>
+              <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setSettingsOpen(true)}>
+                Abrir Configurações
+              </button>
+            </div>
+          </Show>
+
+          {/* Row 1: Continuar assistindo */}
+          <Show when={showRow("continue")}>
+            <section class="catalog-row" aria-label="Continuar assistindo">
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">Continuar assistindo</h2>
+                <div class="row-indicators" aria-hidden="true">
+                  <span class="is-active" />
+                  <span />
+                  <span />
+                </div>
+              </div>
+              <Show
+                when={!homeLoading() || home().continueWatching.length > 0}
+                fallback={
+                  <div class="carousel-track no-scrollbar">
+                    <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
+                  </div>
+                }
+              >
+                <div class="carousel-track no-scrollbar">
+                  <For each={filterByNav(home().continueWatching)}>
+                    {(item) => (
+                      <NetflixCard
+                        item={item}
+                        tmdbToken={settings().tmdbToken}
+                        showProgress
+                        inMyList={isInMyList(item)}
+                        onOpen={() => openDetail(item)}
+                        onPlay={() => openDetail(item, true)}
+                        onToggleList={() => toggleMyList(item)}
+                      />
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Show>
+
+          {/* Row 2: Minha lista */}
+          <Show when={showRow("mylist")}>
+            <section class="catalog-row" aria-label="Minha lista">
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">Minha lista</h2>
+                <div class="row-indicators" aria-hidden="true">
+                  <span class="is-active" />
+                  <span />
+                </div>
+              </div>
+              <Show
+                when={filterByNav(home().myList).length > 0}
+                fallback={
+                  <div class="inline-banner">
+                    <p>Sua lista está vazia. Abra qualquer título e toque em <strong>+ Minha lista</strong>.</p>
+                    <button type="button" class="btn btn--secondary btn--sm focusable" onClick={openSearch}>
+                      Explorar títulos
+                    </button>
+                  </div>
+                }
+              >
+                <div class="netflix-grid">
+                  <For each={filterByNav(home().myList)}>
+                    {(item) => (
+                      <NetflixCard
+                        item={item}
+                        tmdbToken={settings().tmdbToken}
+                        inMyList={isInMyList(item)}
+                        onOpen={() => openDetail(item)}
+                        onPlay={() => openDetail(item, true)}
+                        onToggleList={() => toggleMyList(item)}
+                      />
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Show>
+
+          {/* Category filter dropdown */}
+          <div class="catalog-toolbar">
+            <div class="category-dropdown">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm focusable"
+                aria-expanded={categoryMenuOpen()}
+                onClick={() => setCategoryMenuOpen(!categoryMenuOpen())}
+              >
+                <span>
+                  {categoryOptions.find((c) => c.key === categoryFilter())?.label || "Todas as categorias"}
+                </span>
+                <DropDownIcon size={16} />
+              </button>
+              <Show when={categoryMenuOpen()}>
+                <div class="category-menu" role="menu">
+                  <For each={categoryOptions}>
+                    {(opt) => (
+                      <button
+                        type="button"
+                        class="category-menu__item focusable"
+                        role="menuitem"
+                        aria-pressed={categoryFilter() === opt.key}
+                        onClick={() => {
+                          setCategoryFilter(opt.key);
+                          setCategoryMenuOpen(false);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          </div>
+
+          {/* Dynamic category rows */}
+          <For each={visibleRows()}>
+            {(row) => (
+              <Show when={filterByNav(row.items).length > 0}>
+                <section class="catalog-row" aria-label={row.title}>
+                  <div class="catalog-row__head">
+                    <h2 class="catalog-row__title">{row.title}</h2>
+                    <div class="row-indicators" aria-hidden="true">
+                      <span class="is-active" />
+                      <span />
+                    </div>
+                  </div>
+                  <Show
+                    when={!homeLoading() || row.items.length > 0}
+                    fallback={
+                      <div class="carousel-track no-scrollbar">
+                        <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
+                      </div>
+                    }
+                  >
+                    <div class="carousel-track no-scrollbar">
+                      <For each={filterByNav(row.items)}>
+                        {(item) => (
+                          <NetflixCard
+                            item={item}
+                            tmdbToken={settings().tmdbToken}
+                            inMyList={isInMyList(item)}
+                            onOpen={() => openDetail(item)}
+                            onPlay={() => openDetail(item, true)}
+                            onToggleList={() => toggleMyList(item)}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
+              </Show>
+            )}
+          </For>
+
+          {/* Infinite scroll catalog grid with skeleton loading */}
+          <Show when={navFilter() !== "mylist"}>
+            <section class="catalog-row catalog-row--infinite" aria-label={infiniteSectionTitle()}>
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">{infiniteSectionTitle()}</h2>
+              </div>
+
+              <div class="netflix-grid">
+                <For each={infiniteItems()}>
+                  {(item) => (
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
+                  )}
+                </For>
+
+                <Show when={infiniteLoading()}>
+                  <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}>
+                    {() => (
+                      <div class="card-slot" aria-hidden="true">
+                        <div class="nf-card nf-card--skeleton skeleton" />
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+
+              <div
+                ref={(el) => {
+                  infiniteSentinelEl = el;
+                }}
+                class="infinite-sentinel"
+                aria-hidden="true"
+              />
+            </section>
+          </Show>
+        </main>
+
+        <footer class="site-footer">
+          <div class="site-footer__social">
+            <span class="site-footer__social-icon" aria-hidden="true">f</span>
+            <span class="site-footer__social-icon" aria-hidden="true">in</span>
+            <span class="site-footer__social-icon" aria-hidden="true">x</span>
+            <span class="site-footer__social-icon" aria-hidden="true">yt</span>
+          </div>
+          <div class="site-footer__cols">
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Audio Description</a>
+              <a href="#" class="site-footer__link">Investor Relations</a>
+              <a href="#" class="site-footer__link">Legal Notices</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Help Center</a>
+              <a href="#" class="site-footer__link">Jobs</a>
+              <a href="#" class="site-footer__link">Cookie Preferences</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Gift Cards</a>
+              <a href="#" class="site-footer__link">Terms of Use</a>
+              <a href="#" class="site-footer__link">Corporate Information</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Media Center</a>
+              <a href="#" class="site-footer__link">Privacy</a>
+              <a href="#" class="site-footer__link">Contact Us</a>
+            </div>
+          </div>
+          <p class="site-footer__copy">© 1997-2026 SAMFLIX, Inc.</p>
+        </footer>
+      </Show>
+
+      {/* =======================
+          VIEW 2: SEARCH PAGE
+          ======================= */}
+      <Show when={view() === "search"}>
+        <div class="page-container">
+          <header class="page-header">
+            <div class="page-header__left">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm nav-item focusable"
+                onClick={goBack}
+              >
+                <ArrowBackIcon size={18} />
+                <span>VOLTAR</span>
+              </button>
+              <button
+                type="button"
+                class="brand-btn nav-item focusable"
+                onClick={goHome}
+                aria-label="SAMFLIX"
+              >
+                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="icon-btn icon-btn--muted nav-item focusable"
+              aria-label="Configurações"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <SettingsIcon size={22} />
+            </button>
+          </header>
+
+          <form
+            class="search-form"
+            role="search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              window.clearTimeout(searchTimer);
+              runSearch(query(), searchFilter());
+            }}
+          >
+            <span class="search-form__icon">
+              <SearchIcon size={22} />
+            </span>
+            <input
+              type="search"
+              class="nav-item"
+              value={query()}
+              aria-label="Digite o que quer assistir"
+              placeholder="Digite o que quer assistir..."
+              autocomplete="off"
+              autofocus
+              onInput={(e) => handleSearchInput(e.currentTarget.value)}
+            />
+          </form>
+
+          <div class="search-toolbar">
+            <div class="chip-group" role="group" aria-label="Filtrar por tipo">
+              <For
+                each={[
+                  { id: "all" as SearchFilter, label: "Todos" },
+                  { id: "tv" as SearchFilter, label: "Séries" },
+                  { id: "movie" as SearchFilter, label: "Filmes" },
+                  { id: "anime" as SearchFilter, label: "Animes" },
+                ]}
+              >
+                {(chip) => (
+                  <button
+                    type="button"
+                    class="chip nav-item focusable"
+                    aria-pressed={searchFilter() === chip.id}
+                    onClick={() => {
+                      setSearchFilter(chip.id);
+                      runSearch(query(), chip.id);
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                )}
+              </For>
+            </div>
+
+            <div class="results-heading">
+              <h1>Resultados</h1>
+              <span class="results-count">({searchResults().length})</span>
+            </div>
+          </div>
+
+          <Show when={searchError()}>
+            <div class="inline-banner">
+              <p>{searchError()}</p>
+              <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setSettingsOpen(true)}>
+                Configurações
+              </button>
+            </div>
+          </Show>
+
+          <Show
+            when={!searchLoading()}
+            fallback={
+              <div class="results-grid">
+                <For each={[1, 2, 3, 4, 5, 6]}>
+                  {() => <div class="result-card__frame skeleton" />}
+                </For>
+              </div>
+            }
+          >
+            <Show
+              when={searchResults().length > 0}
+              fallback={
+                <div class="empty-box">
+                  <p>
+                    {query().trim()
+                      ? `Nenhum resultado encontrado para "${query().trim()}".`
+                      : "Nenhum título disponível para este filtro."}
+                  </p>
+                  <button
+                    type="button"
+                    class="btn btn--red focusable"
+                    onClick={() => {
+                      setQuery("");
+                      setSearchFilter("all");
+                      runSearch("", "all");
+                    }}
+                  >
+                    Limpar busca
+                  </button>
+                </div>
+              }
+            >
+              <div class="netflix-grid">
+                <For each={searchResults()}>
+                  {(item) => (
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
+                  )}
+                </For>
+              </div>
+            </Show>
+          </Show>
+        </div>
+      </Show>
+
+      {/* =======================
+          VIEW 3: DETAIL PAGE
+          ======================= */}
+      <Show when={detailModal() && detail()}>
+        {(item) => {
+          const extras = () => detailExtras();
+          const cert = () => extras()?.certification || "L";
+          const similarTitles = () => {
+            const current = item();
+            const g = (current.genres || []).map((x) => x.toLowerCase());
+            const flat = (home().rows || []).flatMap((r) => r.items || []);
+            const seen = new Set<number>();
+            const out: UnifiedTitle[] = [];
+            for (const t of flat) {
+              if (t.id === current.id || seen.has(t.id)) continue;
+              const tg = (t.genres || []).map((x) => x.toLowerCase());
+              if (g.length && !tg.some((x) => g.includes(x))) continue;
+              seen.add(t.id);
+              out.push(t);
+              if (out.length >= 9) break;
+            }
+            return out;
+          };
+          return (
+          <div
+            ref={(el) => {
+              modalBackdropEl = el;
+            }}
+            class="modal-backdrop"
+            onClick={closeDetail}
+            onScroll={handleModalScroll}
+          >
+          <div
+            class="detail-page nm-shell"
+            role="dialog"
+            aria-label={item().title}
+            onClick={(e) => e.stopPropagation()}
+            onMouseMove={resetModalIdle}
+          >
+            <button
+              type="button"
+              class="modal-close-btn nav-item focusable"
+              aria-label="Fechar"
+              onClick={closeDetail}
+            >
+              <CloseIcon size={22} />
+            </button>
+
+            <div class="nm-hero">
+              <video
+                ref={(el) => {
+                  modalVideoEl = el;
+                }}
+                class="nm-video"
+                muted
+                loop
+                playsinline
+                preload="metadata"
+                onLoadedData={() => {
+                  setVideoReady(true);
+                  resetModalIdle();
+                }}
+                onCanPlay={() => setVideoReady(true)}
+                onError={() => setVideoReady(false)}
+              />
+              <Show when={extras()?.titledBackdrop || item().backdropUrl || item().posterUrl}>
+                {(src) => <img class="nm-banner" classList={{ "is-hidden": videoReady() }} src={src()} alt="" />}
+              </Show>
+              <div class="nm-gradient" />
+              <div class="nm-controls" classList={{ idle: modalIdle() }}>
+                <div class="nm-left-controls">
+                  <Show
+                    when={item().logoUrl}
+                    fallback={<h2 class="nm-logo-text">{item().title}</h2>}
+                  >
+                    {(logo) => <img class="nm-logo" src={logo()} alt={item().title} />}
+                  </Show>
+                  <div class="nm-buttons">
+                    <button
+                      type="button"
+                      class="nf-btn nav-item focusable"
+                      disabled={streamsLoading()}
+                      onClick={() => handleWatch(item())}
+                    >
+                      <PlayIcon size={15} />
+                      <span>{streamsLoading() ? "Buscando..." : "Assistir"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="nf-btn secondary nav-item focusable"
+                      title="Minha lista"
+                      aria-label="Minha lista"
+                      onClick={() => toggleMyList(item())}
+                    >
+                      <Show when={isInMyList(item())} fallback={<PlusIcon size={15} />}>
+                        <CheckIcon size={15} />
+                      </Show>
+                    </button>
+                    <button
+                      type="button"
+                      class="nf-btn secondary nav-item focusable"
+                      title="Gostei"
+                      aria-label="Gostei"
+                      classList={{ "is-liked": likedTitle() }}
+                      onClick={() => setLikedTitle(!likedTitle())}
+                    >
+                      <ThumbsUpIcon size={15} />
+                    </button>
+                  </div>
+                </div>
+                <Show when={extras()?.trailerKey}>
+                  <button
+                    type="button"
+                    class="nm-mute nav-item focusable"
+                    aria-label={modalMuted() ? "Ativar som" : "Silenciar"}
+                    onClick={toggleModalMute}
+                  >
+                    <Show when={modalMuted()} fallback={<VolumeUpIcon size={18} />}>
+                      <VolumeOffIcon size={18} />
+                    </Show>
+                  </button>
+                </Show>
+              </div>
+            </div>
+
+            <div class="nm-body">
+              <div class="nm-meta-row">
+                <span>{item().year || item().yearLabel || "Ano N/D"}</span>
+                <span class="nm-dot">•</span>
+                <span>{item().runtimeLabel}</span>
+                <span class="nm-dot">•</span>
+                <span class="hd-badge">HD</span>
+                <span class="age-badge" style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}>
+                  {cert()}
+                </span>
+                <span>{item().mediaType === "tv" ? "Série" : "Filme"}</span>
+              </div>
+
+              <div class="nm-rating-row">
+                <div class="rating-box" style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}>
+                  <span>{cert()}</span>
+                </div>
+                <div class="most-liked">
+                  <span class="thumb">
+                    <ThumbsUpIcon size={14} />
+                  </span>
+                  <span>
+                    {item().imdbRating
+                      ? `Nota ${item().imdbRating}`
+                      : item().voteAverage && item().voteAverage! >= 7
+                        ? "Mais curtidos"
+                        : "Em alta"}
+                  </span>
+                </div>
+              </div>
+
+              <div class="nm-details-grid">
+                <div>
+                  <Show when={item().tagline}>
+                    <p class="detail-tagline">{item().tagline}</p>
+                  </Show>
+                  <p class="nm-synopsis">
+                    {item().overview || (detailLoading() ? "Carregando sinopse..." : "Sinopse não disponível.")}
+                  </p>
+                  <h3 class="nm-section-title">Sobre {item().title}</h3>
+                  <div class="nm-about">
+                    <div>
+                      <strong>Diretor:</strong> {extras()?.directors.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Elenco:</strong> {extras()?.cast.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Roteiro:</strong> {extras()?.writers.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Gêneros:</strong> {item().genres.join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Este título é:</strong> {extras()?.keywords.slice(0, 4).join(", ") || "—"}
+                    </div>
+                    <div>
+                      <strong>Classificação:</strong>{" "}
+                      <span
+                        class="age-badge"
+                        style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}
+                      >
+                        {cert()}
+                      </span>{" "}
+                      {cert() === "L"
+                        ? "Livre para todos os públicos"
+                        : `Não recomendado para menores de ${cert()} anos`}
+                    </div>
+                  </div>
+                </div>
+                <div class="nm-details-col">
+                  <div>
+                    <strong>Elenco:</strong> {extras()?.cast.slice(0, 3).join(", ") || "—"}
+                  </div>
+                  <div>
+                    <strong>Gêneros:</strong> {item().genres.join(", ") || "—"}
+                  </div>
+                  <div>
+                    <strong>Este título é:</strong>{" "}
+                    {extras()?.keywords.slice(0, 3).join(", ") || item().genres.slice(0, 2).join(", ") || "—"}
+                  </div>
+                </div>
+              </div>
+
+              <Show when={streamMessage()}>
+                <div class="inline-banner">
+                  <p>{streamMessage()}</p>
+                  <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setSettingsOpen(true)}>
+                    Configurações
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={streams().length > 0}>
+                <div class="streams-panel">
+                  <div class="streams-panel__head">
+                    <h3>Fontes disponíveis ({streams().length})</h3>
+                    <span class="streams-panel__hint">Use as setas e Enter para escolher</span>
+                  </div>
+                  <div class="streams-list">
+                    <For each={streams()}>
+                      {(stream) => (
+                        <button type="button" class="stream-row nav-item focusable" onClick={() => openPlayer(stream)}>
+                          <strong>{stream.quality || "Original"}</strong>
+                          <span>{stream.file_name}</span>
+                          <small>
+                            {bytes(stream.size_bytes)} · {stream.mime_type}
+                          </small>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+
+              {/* Seasons & Episodes (TVMaze + TMDB fallback) */}
+              <Show when={item().mediaType === "tv"}>
+                <main class="episodes-section">
+                  <div class="episodes-head">
+                    <h2>Temporadas</h2>
+                    <span class="episodes-selected-label">
+                      Temporada {selectedSeason()}
+                      {selectedEpisode() ? ` · Episódio ${selectedEpisode()!.episodeNumber} selecionado` : ""}
+                    </span>
+                  </div>
+
+                  <Show when={item().seasons.length > 1}>
+                    <div class="season-chips no-scrollbar">
+                      <For each={item().seasons}>
+                        {(s) => (
+                          <button
+                            type="button"
+                            class="chip nav-item focusable"
+                            aria-pressed={selectedSeason() === s.seasonNumber}
+                            onClick={() => loadSeason(item(), s.seasonNumber)}
+                          >
+                            {s.name || `Temporada ${s.seasonNumber}`}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+
+                  <Show
+                    when={!episodesLoading()}
+                    fallback={
+                      <div class="episodes-grid">
+                        <For each={[1, 2, 3, 4, 5]}>{() => <div class="episode-frame skeleton" />}</For>
+                      </div>
+                    }
+                  >
+                    <Show
+                      when={seasonEpisodes().length > 0}
+                      fallback={
+                        <div class="empty-box">
+                          <p>Nenhum episódio encontrado para esta temporada.</p>
+                        </div>
+                      }
+                    >
+                      <div class="episodes-grid">
+                        <For each={seasonEpisodes()}>
+                          {(ep) => (
+                            <button
+                              type="button"
+                              class="episode-card nav-item focusable"
+                              aria-pressed={selectedEpisode()?.episodeNumber === ep.episodeNumber}
+                              onClick={() => setSelectedEpisode(ep)}
+                            >
+                              <div class="episode-frame">
+                                <Show
+                                  when={ep.thumbnailUrl || item().backdropUrl}
+                                  fallback={<div class="poster-card__fallback">Ep {ep.episodeNumber}</div>}
+                                >
+                                  {(src) => (
+                                    <img
+                                      src={src()}
+                                      alt={`Episódio ${ep.episodeNumber}: ${ep.name}`}
+                                      loading="lazy"
+                                    />
+                                  )}
+                                </Show>
+                              </div>
+                              <div class="episode-meta">
+                                <h3>Episódio {ep.episodeNumber}</h3>
+                                <p class="episode-meta__name">{ep.name}</p>
+                                <Show when={ep.overview && ep.overview !== "Sinopse não disponível."}>
+                                  <p class="episode-meta__overview">{ep.overview}</p>
+                                </Show>
+                              </div>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </Show>
+                </main>
+              </Show>
+
+              <h3 class="nm-section-title">Mais como este</h3>
+              <Show
+                when={similarTitles().length > 0}
+                fallback={<p class="nm-empty">Nenhum título similar encontrado.</p>}
+              >
+                <div class="netflix-grid">
+                  <For each={similarTitles()}>
+                    {(t) => (
+                      <NetflixCard
+                        item={t}
+                        tmdbToken={settings().tmdbToken}
+                        inMyList={isInMyList(t)}
+                        onOpen={() => openDetail(t)}
+                        onPlay={() => openDetail(t, true)}
+                        onToggleList={() => toggleMyList(t)}
+                      />
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          </div>
+          </div>
+          );
+        }}
+      </Show>
+
+      {/* Player Modal */}
+      <Show when={activePlayer()}>
+        {(stream) => (
+          <Show when={detail()}>
+            {(item) => {
+              const ep = selectedEpisode();
+              const subtitle =
+                item().mediaType === "tv" && ep
+                  ? `T${selectedSeason()}:E${ep.episodeNumber} · ${ep.name}`
+                  : item().yearLabel || stream().quality || "Original";
+              return (
+                <Player
+                  settings={settings()}
+                  stream={stream()}
+                  streams={streams()}
+                  title={item().title}
+                  subtitle={subtitle}
+                  posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
+                  episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
+                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
+                  seasonNumber={selectedSeason()}
+                  malId={item().isAnime ? animeMalId() : null}
+                  onSelectStream={(nextStream) => setActivePlayer(nextStream)}
+                  onSelectEpisode={playEpisodeFromPlayer}
+                  onProgress={(ratio) => {
+                    const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
+                    recordWatch(item(), epLabel, ratio);
+                  }}
+                  onClose={goBack}
+                  onGoHome={goHome}
+                />
+              );
+            }}
+          </Show>
+        )}
+      </Show>
+
+      {/* Settings Modal */}
+      <Show when={settingsOpen()}>
+        <SettingsModal
+          user={authUser()}
+          onLogout={handleLogout}
+          onClose={() => setSettingsOpen(false)}
+        />
+      </Show>
+    </div>
+    </Show>
+
+    <Show when={!splashHidden()}>
+      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""}`} aria-label="Carregando catálogo">
+        <div class="boot-splash__bg" />
+        <img
+          src="/logo.svg"
+          alt="SAMFLIX"
+          class="boot-splash__logo"
+          decoding="async"
+          loading="eager"
+          ref={(el) => (splashLogoRef = el)}
+        />
+        <div class="boot-splash__spinner-wrap">
+          <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
+            <defs>
+              <linearGradient id="boot-spinner-grad" x1="1" y1="0" x2="0" y2="0">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="1" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <circle cx="24" cy="24" r="16" fill="none" stroke="url(#boot-spinner-grad)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="75 28" />
+          </svg>
+        </div>
+      </div>
+    </Show>
+    </>
+  );
 }
 
-function SettingsPanel(props: { value: Settings; onSave: (value: Settings) => void }) {
-  const [form, setForm] = createSignal(props.value);
-  const set = (key: keyof Settings, value: string) => setForm({ ...form(), [key]: value });
-  return <section id="settings" class="settings"><div class="container"><h2>Configuração</h2><p>Preencha só se precisar trocar os valores padrão. As chaves de build ficam no pacote JavaScript do site.</p><form onSubmit={(event) => { event.preventDefault(); props.onSave(form()); }}><label>API Rust<input required type="url" value={form().apiBase} onInput={(event) => set("apiBase", event.currentTarget.value)} placeholder="https://api.seu-dominio" /></label><label>Chave Fenix<input required type="password" value={form().apiKey} onInput={(event) => set("apiKey", event.currentTarget.value)} autocomplete="off" /></label><label>Token TMDB<input required type="password" value={form().tmdbToken} onInput={(event) => set("tmdbToken", event.currentTarget.value)} autocomplete="off" /></label><button type="submit" class="button button--primary">Salvar neste navegador</button></form></div></section>;
+function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onClose: () => void }) {
+  const [cacheCount, setCacheCount] = createSignal(getCacheStats().entries);
+  const [notice, setNotice] = createSignal("");
+
+  return (
+    <div class="modal-backdrop" onClick={props.onClose}>
+      <div class="modal-card" role="dialog" aria-label="Conta e configurações" onClick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Conta e cache</h2>
+          <button type="button" class="icon-btn nav-item focusable" aria-label="Fechar" onClick={props.onClose}>
+            <CloseIcon size={20} />
+          </button>
+        </div>
+
+        <Show when={props.user}>
+          {(u) => (
+            <div class="settings-account">
+              <span class="settings-account__avatar" aria-hidden="true">
+                {u().initial}
+              </span>
+              <div class="settings-account__info">
+                <strong>{u().name}</strong>
+                <span>@{u().user}</span>
+              </div>
+            </div>
+          )}
+        </Show>
+
+        <p class="modal-note">
+          Sessão gerenciada por cookie HttpOnly no worker. Cache local ativo ({cacheCount()} itens).
+        </p>
+
+        <Show when={notice()}>
+          <p class="modal-note modal-note--bright">{notice()}</p>
+        </Show>
+
+        <div class="settings-actions">
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm nav-item focusable"
+            onClick={() => {
+              const removed = clearCatalogCache();
+              setCacheCount(0);
+              setNotice(`Cache limpo (${removed} entradas removidas).`);
+            }}
+          >
+            Limpar cache
+          </button>
+          <button
+            type="button"
+            class="btn btn--red nav-item focusable"
+            onClick={props.onLogout}
+          >
+            <LogoutIcon size={16} />
+            <span>Sair da conta</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

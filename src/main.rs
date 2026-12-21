@@ -41,13 +41,15 @@ pub struct AppState {
 /// CORS is intentionally opt-in. The API key is sent by browsers, so wildcard
 /// origins would allow any hostile page to use a key stored in the browser.
 async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let allowed = state.cfg.allowed_origin.as_deref();
+    let allowed = &state.cfg.allowed_origins;
     let origin = request
         .headers()
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let allow = allowed.zip(origin.as_deref()).is_some_and(|(expected, actual)| expected == actual);
+    let allow = origin
+        .as_deref()
+        .is_some_and(|actual| allowed.iter().any(|expected| expected == actual));
     let is_preflight = request.method() == Method::OPTIONS;
     let mut response = if is_preflight {
         StatusCode::NO_CONTENT.into_response()

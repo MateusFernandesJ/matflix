@@ -18,7 +18,7 @@ pub struct Config {
     pub stream_token_ttl_secs: i64,
     pub catalog_max_bytes: u64,
     pub max_concurrent_streams: usize,
-    pub allowed_origin: Option<String>,
+    pub allowed_origins: Vec<String>,
     pub allowed_ips: Vec<String>,
 }
 
@@ -74,9 +74,12 @@ impl Config {
             max_concurrent_streams: env_or("FENIX_MAX_CONCURRENT_STREAMS", "4")
                 .parse()
                 .context("FENIX_MAX_CONCURRENT_STREAMS must be an integer")?,
-            allowed_origin: std::env::var("FENIX_ALLOWED_ORIGIN")
-                .ok()
-                .filter(|v| v.starts_with("https://")),
+            allowed_origins: std::env::var("FENIX_ALLOWED_ORIGIN")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|v| v.starts_with("https://"))
+                .collect(),
             allowed_ips: env_or("ALLOWED_IP", "128.201.101.185,2804:3ed8:bab5:c501:76f9:4868:9240:c1a9")
                 .split(',')
                 .map(|s| s.trim().to_string())

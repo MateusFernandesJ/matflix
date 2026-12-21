@@ -1,0 +1,15 @@
+name = "matflix"
+main = "./worker/index.js"
+compatibility_date = "2026-12-20"
+
+assets = { directory = "./dist", binding = "ASSETS", not_found_handling = "single-page-application", run_worker_first = ["/api/*"] }
+
+[vars]
+AUTH_USER = "mateus"
+AUTH_DISPLAY_NAME = "Mateus"
+FENIX_BASE = "https://api.ascenda.digital"
+TRAILER_BASE = "https://api.ascenda.digital"
+
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "dc50881fd32840178a1b62b5d579125b"

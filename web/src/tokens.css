@@ -1,20 +1,129 @@
 :root {
   color-scheme: dark;
-  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
-  --text-xs: 0.8125rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.25rem; --text-xl: 1.5625rem; --text-2xl: 1.953rem; --text-3xl: 2.441rem;
-  --text-display-s: clamp(2.25rem, 4vw + 0.5rem, 3.75rem); --text-display: clamp(2.75rem, 5vw + 1rem, 5.25rem);
-  --text-section: clamp(2rem, 2.5vw + 1rem, 3.5rem); --text-title: clamp(1.25rem, 0.75vw + 0.875rem, 1.625rem); --text-lead: clamp(1.125rem, 0.35vw + 1rem, 1.375rem);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: oklch(72% 0.15 27); --color-success: oklch(76% 0.13 150);
-  --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
-  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: oklch(14% 0.048 264); --color-paper-2: oklch(18.5% 0.052 264); --color-paper-3: oklch(23% 0.055 264);
-  --color-ink: oklch(95% 0.016 250); --color-ink-2: oklch(88% 0.05 245); --color-muted: oklch(73% 0.04 256);
-  --color-rule: oklch(29% 0.058 264); --color-rule-2: oklch(40% 0.06 262);
-  --color-accent: oklch(80% 0.11 230); --color-accent-2: oklch(58% 0.1 236); --color-accent-ink: oklch(16% 0.05 264); --color-focus: oklch(84% 0.12 228);
-  --font-display: "Mona Sans", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display); --font-outlier: var(--font-display);
-  --radius-card: 0; --radius-pill: 0; --rule-hair: 1px;
-  --shadow-card: 0 24px 48px -24px oklch(6% 0.04 264 / 0.7);
-  --tracking-display: -0.015em; --display-weight: 300; --display-stretch: 125%;
+
+  /* Brand & surface palette from /design/ */
+  --brand-red: #e50914;
+  --on-brand-red: #ffffff;
+  --dark-primary: #eb3942;
+  --dark-on-primary: #151515;
+  --dark-secondary: #e5e5e5;
+  --dark-background: #141414;
+  --dark-surface: #141414;
+  --dark-surface-low: #181818;
+  --dark-surface-container: #232323;
+  --dark-surface-high: #262626;
+  --dark-surface-highest: #2a2a2a;
+  --dark-on-surface: #ffffff;
+  --dark-on-surface-variant: #b3b3b3;
+  --dark-outline: #545454;
+  --dark-outline-variant: #333333;
+  --dark-error: #eb3942;
+  --cinema-black: #000000;
+  --scrim-soft: rgba(20, 20, 20, 0.12);
+  --scrim-mid: rgba(20, 20, 20, 0.45);
+  --scrim-strong: rgba(20, 20, 20, 0.78);
+  --scrim-heavy: rgba(20, 20, 20, 0.92);
+  --scrim-modal: rgba(0, 0, 0, 0.8);
+  --scrim-player: rgba(10, 10, 10, 0.98);
+  --outline-glass: rgba(84, 84, 84, 0.65);
+  --outline-glass-hover: rgba(84, 84, 84, 0.88);
+  --surface-glass: rgba(24, 24, 24, 0.9);
+  --surface-high-glass: rgba(38, 38, 38, 0.78);
+  --ink-muted-72: rgba(255, 255, 255, 0.72);
+  --ink-muted-85: rgba(255, 255, 255, 0.85);
+  --ink-muted-90: rgba(255, 255, 255, 0.9);
+  --buffer-fill: rgba(255, 255, 255, 0.36);
+  --spinner-track: rgba(255, 255, 255, 0.22);
+  --shadow-strong: rgba(0, 0, 0, 0.72);
+  --shadow-soft: rgba(0, 0, 0, 0.55);
+
+  /* Spacing scale from /design/ */
+  --gutter-xs: 4px;
+  --gutter-sm: 8px;
+  --gutter-md: 16px;
+  --gutter-lg: 24px;
+  --gutter-xl: 32px;
+  --section: 40px;
+  --page-margin: 48px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-default: 10px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 9999px;
+
+  /* Typography */
+  --font-display: "Bebas Neue", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+
+  /* Transitions */
+  --dur-state: 150ms;
+  --dur-enter: 220ms;
+  --ease-state: ease-out;
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Z-index layers */
+  --z-base: 1;
+  --z-raised: 10;
+  --z-header: 20;
+  --z-popover: 30;
+  --z-modal: 100;
+
+  /* Login slanted catalog wall (100% local tonal cinema palettes) */
+  --poster-crimson-a: #3b0d11;
+  --poster-crimson-b: #16090b;
+  --poster-crimson-accent: rgba(229, 9, 20, 0.34);
+  --poster-noir-a: #24262b;
+  --poster-noir-b: #0f1012;
+  --poster-noir-accent: rgba(255, 255, 255, 0.12);
+  --poster-amber-a: #3d2410;
+  --poster-amber-b: #15100c;
+  --poster-amber-accent: rgba(217, 138, 62, 0.24);
+  --poster-teal-a: #122a2d;
+  --poster-teal-b: #0b1214;
+  --poster-teal-accent: rgba(74, 158, 166, 0.22);
+  --poster-slate-a: #1f2530;
+  --poster-slate-b: #0d1015;
+  --poster-slate-accent: rgba(130, 152, 184, 0.2);
+  --poster-burgundy-a: #331320;
+  --poster-burgundy-b: #120b0f;
+  --poster-burgundy-accent: rgba(196, 62, 92, 0.24);
+  --poster-forest-a: #17271c;
+  --poster-forest-b: #0c120e;
+  --poster-forest-accent: rgba(94, 156, 108, 0.2);
+  --poster-ochre-a: #362d17;
+  --poster-ochre-b: #14120c;
+  --poster-ochre-accent: rgba(196, 164, 78, 0.22);
+  --login-card-bg: rgba(14, 14, 14, 0.84);
+  --login-input-bg: rgba(30, 30, 30, 0.9);
+  --login-input-focus-bg: rgba(38, 38, 38, 0.98);
+  --login-error-bg: rgba(229, 9, 20, 0.14);
+  --login-error-border: rgba(235, 57, 66, 0.45);
+  --login-scrim-edge: rgba(8, 8, 8, 0.92);
+  --login-scrim-mid: rgba(10, 10, 10, 0.56);
+  --login-scrim-center: rgba(12, 12, 12, 0.34);
+  --login-tile-border: rgba(255, 255, 255, 0.06);
+  --login-tile-bar: rgba(255, 255, 255, 0.11);
+  --login-tile-bar-soft: rgba(255, 255, 255, 0.06);
+  --brand-red-hover: #f40612;
+  --brand-red-active: #c11119;
+  --brand-red-focus: rgba(229, 9, 20, 0.35);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.44);
+  --status-ok: #46d369;
+  --status-ok-bg: rgba(70, 211, 105, 0.14);
+  --status-bad: #eb3942;
+  --status-bad-bg: rgba(235, 57, 66, 0.14);
+  --status-warn: #f5b942;
+  --status-warn-bg: rgba(245, 185, 66, 0.14);
+  --reel-beam: rgba(229, 9, 20, 0.14);
+  --reel-glow: rgba(229, 9, 20, 0.22);
+  --reel-rim: rgba(255, 255, 255, 0.16);
+  --reel-rim-soft: rgba(255, 255, 255, 0.08);
+  --reel-lens-a: #1e1e20;
+  --reel-lens-b: #0b0b0c;
+  --reel-cut: #060607;
+  --reel-sweep-fade: rgba(229, 9, 20, 0);
 }

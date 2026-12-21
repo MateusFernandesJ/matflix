@@ -8,3 +8,11 @@ web/dist
 web/.vite
 web/*.tsbuildinfo
 .hallmark/
+
+.wrangler/
+screenshots/
+*.log
+tmdb/
+
+web/.dev.vars
+.dev.vars
