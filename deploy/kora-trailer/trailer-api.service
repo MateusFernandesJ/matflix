@@ -1,7 +1,7 @@
 [Unit]
 Description=TMDB trailer video proxy (Go + yt-dlp)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target ytproxy.service
+Wants=network-online.target ytproxy.service
 
 [Service]
 User=trailer-api
@@ -15,6 +15,7 @@ Environment=YT_PROXY=http://127.0.0.1:18080
 Environment=HTTPS_PROXY=http://127.0.0.1:18080
 Environment=HTTP_PROXY=http://127.0.0.1:18080
 Environment=NO_PROXY=127.0.0.1,localhost
+Environment=DISABLE_YTDLP=false
 StateDirectory=trailer-api
 StateDirectoryMode=0750
 ExecStartPre=/usr/bin/install -d -m 700 -o trailer-api -g trailer-api /var/lib/trailer-api/tmp
@@ -29,7 +30,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-MemoryMax=512M
+MemoryMax=1G
 LimitNOFILE=4096
 
 [Install]

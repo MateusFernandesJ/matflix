@@ -1,12 +1,16 @@
 [Unit]
-Description=Local HTTP CONNECT proxy for kora YouTube trailers
-After=default.target
+Description=CONNECT proxy for trailer-api (ytproxy)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /caminho/do/repo/deploy/ytproxy/ytproxy.py 18899
+User=trailer-api
+Group=trailer-api
+ExecStart=/usr/bin/python3 /opt/ytproxy/ytproxy.py 18080
 Restart=always
-RestartSec=3
+RestartSec=2
+NoNewPrivileges=true
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
