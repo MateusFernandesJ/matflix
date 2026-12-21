@@ -2152,9 +2152,17 @@ export function App() {
           loading="eager"
           ref={(el) => (splashLogoRef = el)}
         />
-        <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
-          <circle cx="24" cy="24" r="18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="90 36" />
-        </svg>
+        <div class="boot-splash__spinner-wrap">
+          <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
+            <defs>
+              <linearGradient id="boot-spinner-grad" x1="1" y1="0" x2="0" y2="0">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="1" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <circle cx="24" cy="24" r="16" fill="none" stroke="url(#boot-spinner-grad)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="75 28" />
+          </svg>
+        </div>
       </div>
     </Show>
     </>
