@@ -118,9 +118,12 @@
   --status-bad-bg: rgba(235, 57, 66, 0.14);
   --status-warn: #f5b942;
   --status-warn-bg: rgba(245, 185, 66, 0.14);
-  --reel-beam: rgba(229, 9, 20, 0.16);
-  --reel-glow: rgba(255, 255, 255, 0.08);
-  --reel-rim: rgba(255, 255, 255, 0.86);
-  --reel-rim-soft: rgba(255, 255, 255, 0.24);
-  --reel-scan: rgba(255, 255, 255, 0.03);
+  --reel-beam: rgba(229, 9, 20, 0.14);
+  --reel-glow: rgba(229, 9, 20, 0.22);
+  --reel-rim: rgba(255, 255, 255, 0.16);
+  --reel-rim-soft: rgba(255, 255, 255, 0.08);
+  --reel-lens-a: #1e1e20;
+  --reel-lens-b: #0b0b0c;
+  --reel-cut: #060607;
+  --reel-sweep-fade: rgba(229, 9, 20, 0);
 }

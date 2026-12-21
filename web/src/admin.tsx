@@ -2,7 +2,17 @@ import { For, Show, createSignal, onMount } from "solid-js";
 import { ArrowBackIcon, CloseIcon, PlusIcon, RetryIcon } from "./icons";
 import type { AuthUser } from "./login";
 
-type AdminTab = "vps" | "costs" | "users";
+type AdminTab = "vps" | "costs" | "users" | "logs";
+
+type AdminLog = {
+  ts: string;
+  method: string;
+  path: string;
+  status: number;
+  duration_ms: number;
+  ip: string | null;
+  user: string | null;
+};
 
 type VpsMetrics = {
   host: string;
@@ -126,6 +136,12 @@ export function AdminDashboard(props: AdminDashboardProps) {
   const [usersError, setUsersError] = createSignal("");
   const [usersNotice, setUsersNotice] = createSignal("");
 
+  // Logs state
+  const [logs, setLogs] = createSignal<AdminLog[]>([]);
+  const [logsLoading, setLogsLoading] = createSignal(false);
+  const [logsError, setLogsError] = createSignal("");
+  const [logsFilter, setLogsFilter] = createSignal<"all" | "errors">("all");
+
   // Create user modal state
   const [createOpen, setCreateOpen] = createSignal(false);
   const [newUsername, setNewUsername] = createSignal("");
@@ -191,10 +207,36 @@ export function AdminDashboard(props: AdminDashboardProps) {
     }
   };
 
+  const loadLogs = async () => {
+    setLogsLoading(true);
+    setLogsError("");
+    try {
+      const data = await fetchJson<{ logs: AdminLog[] }>("/api/admin/logs");
+      if (data) setLogs(data.logs || []);
+    } catch (err) {
+      setLogsError(err instanceof Error ? err.message : "Falha ao carregar logs.");
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  const clearLogs = async () => {
+    setLogsError("");
+    try {
+      const data = await fetchJson<{ ok: boolean }>("/api/admin/logs", { method: "DELETE" });
+      if (data) {
+        setLogs([]);
+      }
+    } catch (err) {
+      setLogsError(err instanceof Error ? err.message : "Falha ao limpar logs.");
+    }
+  };
+
   const refreshActiveTab = () => {
     if (tab() === "vps") void loadVps();
     else if (tab() === "costs") void loadCosts();
-    else void loadUsers();
+    else if (tab() === "users") void loadUsers();
+    else void loadLogs();
   };
 
   const switchTab = (next: AdminTab) => {
@@ -202,10 +244,11 @@ export function AdminDashboard(props: AdminDashboardProps) {
     if (next === "vps" && !vps()) void loadVps();
     if (next === "costs" && !costs()) void loadCosts();
     if (next === "users" && users().length === 0) void loadUsers();
+    if (next === "logs" && logs().length === 0) void loadLogs();
   };
 
   const handleTabKeyDown = (event: KeyboardEvent) => {
-    const order: AdminTab[] = ["vps", "costs", "users"];
+    const order: AdminTab[] = ["vps", "costs", "users", "logs"];
     const idx = order.indexOf(tab());
     if (event.key === "ArrowRight") {
       event.preventDefault();
@@ -387,6 +430,17 @@ export function AdminDashboard(props: AdminDashboardProps) {
             onClick={() => switchTab("users")}
           >
             Usuários
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-logs"
+            aria-selected={tab() === "logs"}
+            aria-controls="panel-logs"
+            class={`chip focusable ${tab() === "logs" ? "admin-tab--active" : ""}`}
+            onClick={() => switchTab("logs")}
+          >
+            Logs
           </button>
         </nav>
 
@@ -701,6 +755,112 @@ export function AdminDashboard(props: AdminDashboardProps) {
                                 Revogar
                               </button>
                             </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
+            </div>
+          </section>
+        </Show>
+
+        {/* ========================
+            TAB 4: LOGS
+            ======================== */}
+        <Show when={tab() === "logs"}>
+          <section id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" class="admin-panel">
+            <Show when={logsError()}>
+              <div class="inline-banner admin-banner">
+                <p>{logsError()}</p>
+              </div>
+            </Show>
+
+            <div class="admin-section">
+              <div class="admin-costs-head">
+                <div>
+                  <h2 class="admin-section__title">Logs de acesso e erros</h2>
+                  <p class="admin-muted">Últimas 500 requisições à API.</p>
+                </div>
+                <div class="admin-intro__actions">
+                  <select
+                    class="admin-select focusable"
+                    value={logsFilter()}
+                    onChange={(e) => setLogsFilter(e.currentTarget.value === "errors" ? "errors" : "all")}
+                  >
+                    <option value="all">Todos</option>
+                    <option value="errors">Somente erros (400+)</option>
+                  </select>
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm focusable"
+                    onClick={() => void loadLogs()}
+                    disabled={logsLoading()}
+                  >
+                    <RetryIcon size={16} />
+                    <span>Atualizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm focusable"
+                    onClick={() => void clearLogs()}
+                    disabled={logsLoading() || logs().length === 0}
+                  >
+                    Limpar
+                  </button>
+                </div>
+              </div>
+
+              <Show when={logsLoading() && logs().length === 0}>
+                <p class="admin-empty">Carregando logs...</p>
+              </Show>
+
+              <Show
+                when={
+                  (logsFilter() === "errors"
+                    ? logs().filter((l) => l.status >= 400)
+                    : logs()
+                  ).length > 0
+                }
+                fallback={<p class="admin-empty">Nenhum log registrado.</p>}
+              >
+                <div class="admin-table-wrap">
+                  <table class="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Quando</th>
+                        <th>Método</th>
+                        <th>Caminho</th>
+                        <th>Status</th>
+                        <th class="admin-table__num">ms</th>
+                        <th>Usuário</th>
+                        <th>IP</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For
+                        each={
+                          logsFilter() === "errors"
+                            ? logs().filter((l) => l.status >= 400)
+                            : logs()
+                        }
+                      >
+                        {(l) => (
+                          <tr>
+                            <td class="admin-mono admin-muted">{formatDate(l.ts)}</td>
+                            <td class="admin-mono">{l.method}</td>
+                            <td class="admin-mono admin-muted" style={{ "max-width": "260px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                              {l.path}
+                            </td>
+                            <td>
+                              <span class={`admin-pill ${l.status >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>
+                                {l.status}
+                              </span>
+                            </td>
+                            <td class="admin-table__num admin-mono">{l.duration_ms}</td>
+                            <td class="admin-mono">{l.user ? `@${l.user}` : "—"}</td>
+                            <td class="admin-mono admin-muted">{l.ip || "—"}</td>
                           </tr>
                         )}
                       </For>

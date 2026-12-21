@@ -690,6 +690,25 @@ function handleAdminCosts(env) {
   });
 }
 
+async function handleAdminLogs(env) {
+  const raw = await env.AUTH_KV.get("admin:logs");
+  let logs = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) logs = parsed;
+    } catch {
+      // Ignore malformed log store
+    }
+  }
+  return jsonResponse({ logs: logs.slice().reverse() });
+}
+
+async function handleAdminLogsClear(env) {
+  await env.AUTH_KV.delete("admin:logs");
+  return jsonResponse({ ok: true });
+}
+
 async function handleAdminApi(request, env, url) {
   const path = url.pathname;
   const auth = await requireAdmin(request, env);
@@ -723,6 +742,11 @@ async function handleAdminApi(request, env, url) {
   if (path === "/api/admin/metrics/costs") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     return handleAdminCosts(env);
+  }
+  if (path === "/api/admin/logs") {
+    if (request.method === "GET") return handleAdminLogs(env);
+    if (request.method === "DELETE") return handleAdminLogsClear(env);
+    return methodNotAllowed("GET, DELETE");
   }
   return jsonResponse({ error: "Rota admin não encontrada." }, 404);
 }
@@ -768,27 +792,73 @@ async function handleApi(request, env, url) {
   return jsonResponse({ error: "Rota não encontrada." }, 404);
 }
 
-export async function handleRequest(request, env) {
+export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
+  const startedAt = Date.now();
+  let response;
   try {
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-      return await handleApi(request, env, url);
-    }
-    if (env.ASSETS) {
-      const response = await env.ASSETS.fetch(request);
-      const headers = new Headers(response.headers);
+      response = await handleApi(request, env, url);
+    } else if (env.ASSETS) {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetResponse.headers);
       for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
-      return new Response(response.body, { status: response.status, headers });
+      response = new Response(assetResponse.body, { status: assetResponse.status, headers });
+    } else {
+      response = new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
     }
-    return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
   } catch (error) {
     console.error("worker error", error);
-    return jsonResponse({ error: "Erro interno." }, 500);
+    response = jsonResponse({ error: "Erro interno." }, 500);
   }
+
+  if (url.pathname.startsWith("/api/")) {
+    const entry = {
+      ts: new Date().toISOString(),
+      method: request.method,
+      path: url.pathname + url.search,
+      status: response.status,
+      duration_ms: Date.now() - startedAt,
+      ip: clientIp(request),
+      user: null,
+    };
+    const writeLog = async () => {
+      try {
+        const session = await readSession(request, env);
+        if (session?.user) entry.user = session.user;
+      } catch {
+        // Ignore session lookup failures in logging
+      }
+      try {
+        const raw = await env.AUTH_KV.get("admin:logs");
+        let logs = [];
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) logs = parsed;
+          } catch {
+            // Ignore malformed log store
+          }
+        }
+        logs.push(entry);
+        if (logs.length > 500) logs = logs.slice(-500);
+        await env.AUTH_KV.put("admin:logs", JSON.stringify(logs));
+      } catch {
+        // Ignore log write failures
+      }
+    };
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(writeLog());
+    } else {
+      void writeLog();
+    }
+  }
+
+  return response;
 }
 
 export default {
-  async fetch(request, env) {
-    return handleRequest(request, env);
+  async fetch(request, env, ctx) {
+    return handleRequest(request, env, ctx);
   },
 };

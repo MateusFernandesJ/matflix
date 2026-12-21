@@ -8,10 +8,9 @@ type NotFoundPageProps = {
 export function NotFoundPage(props: NotFoundPageProps) {
   return (
     <div class="notfound-page">
-      <div class="notfound-atmosphere" aria-hidden="true">
+      <div class="notfound-backdrop" aria-hidden="true">
+        <span class="notfound-vignette" />
         <span class="notfound-beam" />
-        <span class="notfound-glow" />
-        <span class="notfound-scan" />
       </div>
 
       <header class="notfound-header">
@@ -32,26 +31,26 @@ export function NotFoundPage(props: NotFoundPageProps) {
           <div class="notfound-code" aria-label="Erro 404">
             <span class="notfound-digit" aria-hidden="true">4</span>
 
-            <span class="notfound-reel-wrap" aria-hidden="true">
-              <span class="notfound-reel-halo" />
-              <svg
-                class="notfound-reel"
-                viewBox="0 0 160 160"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <circle class="notfound-reel__rim" cx="80" cy="80" r="72" stroke-width="6" />
-                <circle class="notfound-reel__inner" cx="80" cy="80" r="58" stroke-width="1.5" />
-                <circle class="notfound-reel__hole" cx="80" cy="40" r="14" />
-                <circle class="notfound-reel__hole" cx="114.6" cy="60" r="14" />
-                <circle class="notfound-reel__hole" cx="114.6" cy="100" r="14" />
-                <circle class="notfound-reel__hole" cx="80" cy="120" r="14" />
-                <circle class="notfound-reel__hole" cx="45.4" cy="100" r="14" />
-                <circle class="notfound-reel__hole" cx="45.4" cy="60" r="14" />
-                <circle class="notfound-reel__hub" cx="80" cy="80" r="18" />
-                <circle class="notfound-reel__spindle" cx="80" cy="80" r="6" />
-              </svg>
-              <span class="notfound-strip" />
+            <span class="notfound-aperture" aria-hidden="true">
+              <span class="notfound-ring-track" />
+              <span class="notfound-ring-sweep" />
+              <span class="notfound-lens">
+                <svg
+                  class="notfound-shutter"
+                  viewBox="0 0 120 120"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <circle class="notfound-shutter__edge" cx="60" cy="60" r="50" stroke-width="1" />
+                  <circle class="notfound-shutter__cut" cx="60" cy="24" r="7.5" />
+                  <circle class="notfound-shutter__cut" cx="91.2" cy="42" r="7.5" />
+                  <circle class="notfound-shutter__cut" cx="91.2" cy="78" r="7.5" />
+                  <circle class="notfound-shutter__cut" cx="60" cy="96" r="7.5" />
+                  <circle class="notfound-shutter__cut" cx="28.8" cy="78" r="7.5" />
+                  <circle class="notfound-shutter__cut" cx="28.8" cy="42" r="7.5" />
+                </svg>
+                <span class="notfound-core" />
+              </span>
             </span>
 
             <span class="notfound-digit" aria-hidden="true">4</span>
