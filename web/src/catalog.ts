@@ -48,11 +48,13 @@ export type UnifiedTitle = {
   episodeLabel?: string;
 };
 
+export type HomeCatalogRow = { key: string; title: string; items: UnifiedTitle[] };
 export type HomeCatalog = {
   featured: UnifiedTitle | null;
   continueWatching: UnifiedTitle[];
   myList: UnifiedTitle[];
   sciFiAdventure: UnifiedTitle[];
+  rows: HomeCatalogRow[];
 };
 
 export type WatchEntry = {
@@ -810,28 +812,54 @@ export async function loadHomeCatalog(
   watchHistory: WatchEntry[],
   savedList: ListEntry[],
 ): Promise<HomeCatalog> {
-  const [trending, sciFiMovies] = await Promise.all([
+  const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
+  const [
+    trendingAll,
+    trendingMovies,
+    trendingSeries,
+    actionMovies,
+    comedyMovies,
+    dramaMovies,
+    horrorMovies,
+    sciFiMovies,
+    animationMovies,
+  ] = await Promise.all([
     searchCatalog("", "all", keys),
-    fetchDiscover(
-      "/discover/movie",
-      { with_genres: "878,12", sort_by: "popularity.desc", include_adult: "false" },
-      "movie",
-      keys.tmdbToken,
-    ),
+    searchCatalog("", "movie", keys),
+    searchCatalog("", "tv", keys),
+    fetchDiscover("/discover/movie", { with_genres: "28", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "35", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "18", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "27", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "878,12", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
   ]);
 
   const continueWatching: UnifiedTitle[] = watchHistory.length
     ? watchHistory.slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
-    : trending.slice(0, 10);
+    : trendingAll.slice(0, 10);
 
   const myList: UnifiedTitle[] = savedList.map((entry) => hydrateLocalEntry(entry));
 
+  const rows: HomeCatalogRow[] = [
+    { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.slice(0, 18) },
+    { key: "trending-series", title: "Séries em alta", items: trendingSeries.slice(0, 18) },
+    { key: "action", title: "Ação", items: actionMovies.slice(0, 18) },
+    { key: "comedy", title: "Comédia", items: comedyMovies.slice(0, 18) },
+    { key: "drama", title: "Drama", items: dramaMovies.slice(0, 18) },
+    { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+    { key: "horror", title: "Terror", items: horrorMovies.slice(0, 18) },
+    { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
+  ].filter((r) => r.items.length > 0);
+
   // Pick featured title: prefer first trending item with backdrop, fallback to first item
   const heroCandidate =
-    trending.find((t) => t.backdropUrl) ||
+    trendingAll.find((t) => t.backdropUrl) ||
+    trendingMovies.find((t) => t.backdropUrl) ||
     sciFiMovies.find((t) => t.backdropUrl) ||
     continueWatching.find((t) => t.backdropUrl) ||
-    trending[0] ||
+    trendingAll[0] ||
+    trendingMovies[0] ||
     sciFiMovies[0] ||
     continueWatching[0] ||
     null;
@@ -850,7 +878,7 @@ export async function loadHomeCatalog(
     }
   }
 
-  for (const item of sciFiMovies.slice(0, 8)) preloadImage(item.posterUrl);
+  for (const row of rows) for (const item of row.items.slice(0, 8)) preloadImage(item.posterUrl);
   if (featured) {
     preloadImage(featured.backdropUrl);
     preloadImage(featured.logoUrl);
@@ -861,5 +889,6 @@ export async function loadHomeCatalog(
     continueWatching,
     myList,
     sciFiAdventure: sciFiMovies.slice(0, 12),
+    rows,
   };
 }

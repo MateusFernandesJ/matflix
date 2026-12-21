@@ -280,13 +280,35 @@ export function Player(props: Props) {
     setOpenPopover(null);
   };
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
     const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> };
     const el = rootEl as HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> };
-    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
-      (el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el)?.catch?.(() => undefined);
+    const isFs = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+    if (!isFs) {
+      try {
+        await (el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el);
+      } catch {
+        // ignore
+      }
+      // Lock orientation to landscape on mobile devices that support it.
+      const so = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+      try {
+        await so?.lock?.("landscape");
+      } catch {
+        // Not supported or not allowed; ignore.
+      }
     } else {
-      (document.exitFullscreen || doc.webkitExitFullscreen)?.call(document)?.catch?.(() => undefined);
+      try {
+        await (document.exitFullscreen || doc.webkitExitFullscreen)?.call(document);
+      } catch {
+        // ignore
+      }
+      const so = screen.orientation as ScreenOrientation & { unlock?: () => void };
+      try {
+        so?.unlock?.();
+      } catch {
+        // ignore
+      }
     }
     scheduleHide();
   };

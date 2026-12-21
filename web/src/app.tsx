@@ -86,6 +86,7 @@ export function App() {
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
   const [profileOpen, setProfileOpen] = createSignal(false);
+  const [scrolled, setScrolled] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [autoplay, setAutoplay] = createSignal(true);
   const [subtitlesPt, setSubtitlesPt] = createSignal(true);
@@ -99,7 +100,10 @@ export function App() {
     continueWatching: [],
     myList: [],
     sciFiAdventure: [],
+    rows: [],
   });
+  const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
+  const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
   const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
   const [homeLoading, setHomeLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
@@ -113,6 +117,7 @@ export function App() {
 
   // Detail state
   const [detail, setDetail] = createSignal<UnifiedTitle | null>(null);
+  const [detailModal, setDetailModal] = createSignal<UnifiedTitle | null>(null);
   const [detailLoading, setDetailLoading] = createSignal(false);
   const [selectedSeason, setSelectedSeason] = createSignal<number>(1);
   const [seasonEpisodes, setSeasonEpisodes] = createSignal<UnifiedEpisode[]>([]);
@@ -351,15 +356,18 @@ export function App() {
   const openDetail = async (item: UnifiedTitle, autoWatch = false) => {
     setProfileOpen(false);
     setActivePlayer(null);
-    setView("detail");
-    pushRoute("detail", { item });
+    if (autoWatch) {
+      setDetail(item);
+      await handleWatch(item);
+      return;
+    }
+    setDetailModal(item);
     setDetail(item);
     setStreams([]);
     setStreamMessage("");
     setSeasonEpisodes([]);
     setSelectedEpisode(null);
     setDetailLoading(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
 
     try {
       const resolved = await resolveCatalogTitle(
@@ -559,10 +567,15 @@ export function App() {
       if (profileOpen()) setProfileOpen(false);
     };
 
+    const onScroll = () => setScrolled(window.scrollY > 20);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", onClickOutside);
     onCleanup(() => {
+      window.removeEventListener("scroll", onScroll);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("click", onClickOutside);
@@ -586,6 +599,25 @@ export function App() {
     return items;
   };
 
+  const categoryOptions = [
+    { key: "all", label: "Todas as categorias" },
+    { key: "trending-movies", label: "Filmes em alta" },
+    { key: "trending-series", label: "Séries em alta" },
+    { key: "action", label: "Ação" },
+    { key: "comedy", label: "Comédia" },
+    { key: "drama", label: "Drama" },
+    { key: "scifi", label: "Ficção Científica" },
+    { key: "horror", label: "Terror" },
+    { key: "animation", label: "Animação" },
+  ];
+
+  const visibleRows = createMemo(() => {
+    const rows = home().rows || [];
+    const f = categoryFilter();
+    if (f === "all") return rows;
+    return rows.filter((r) => r.key === f);
+  });
+
   return (
     <div class="app-shell">
       {/* =======================
@@ -599,7 +631,7 @@ export function App() {
           <div class="hero-scrim-v" />
           <div class="hero-scrim-h" />
 
-          <header class="topbar">
+          <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
             <div class="topbar-left">
               <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="SAMFLIX">
                 <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
@@ -850,50 +882,112 @@ export function App() {
             </section>
           </Show>
 
-          {/* Row 3: Filmes de ficção e aventura */}
-          <Show when={showRow("scifi")}>
-            <section class="catalog-row" aria-label="Filmes de ficção e aventura">
-              <div class="catalog-row__head">
-                <h2 class="catalog-row__title">Filmes de ficção e aventura</h2>
-                <div class="row-indicators" aria-hidden="true">
-                  <span class="is-active" />
-                  <span />
-                </div>
-              </div>
-              <Show
-                when={!homeLoading() || home().sciFiAdventure.length > 0}
-                fallback={
-                  <div class="carousel-track no-scrollbar">
-                    <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
-                  </div>
-                }
+          {/* Category filter dropdown */}
+          <div class="catalog-toolbar">
+            <div class="category-dropdown">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm focusable"
+                aria-expanded={categoryMenuOpen()}
+                onClick={() => setCategoryMenuOpen(!categoryMenuOpen())}
               >
-                <div class="carousel-track no-scrollbar">
-                  <For each={home().sciFiAdventure}>
-                    {(item, idx) => (
-                      <PosterCard
-                        item={item}
-                        logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
-                        featuredBadge={idx() === 0}
-                        onClick={() => openDetail(item)}
-                      />
+                <span>
+                  {categoryOptions.find((c) => c.key === categoryFilter())?.label || "Todas as categorias"}
+                </span>
+                <DropDownIcon size={16} />
+              </button>
+              <Show when={categoryMenuOpen()}>
+                <div class="category-menu" role="menu">
+                  <For each={categoryOptions}>
+                    {(opt) => (
+                      <button
+                        type="button"
+                        class="category-menu__item focusable"
+                        role="menuitem"
+                        aria-pressed={categoryFilter() === opt.key}
+                        onClick={() => {
+                          setCategoryFilter(opt.key);
+                          setCategoryMenuOpen(false);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
                     )}
                   </For>
                 </div>
               </Show>
-            </section>
-          </Show>
+            </div>
+          </div>
+
+          {/* Dynamic category rows */}
+          <For each={visibleRows()}>
+            {(row) => (
+              <Show when={filterByNav(row.items).length > 0}>
+                <section class="catalog-row" aria-label={row.title}>
+                  <div class="catalog-row__head">
+                    <h2 class="catalog-row__title">{row.title}</h2>
+                    <div class="row-indicators" aria-hidden="true">
+                      <span class="is-active" />
+                      <span />
+                    </div>
+                  </div>
+                  <Show
+                    when={!homeLoading() || row.items.length > 0}
+                    fallback={
+                      <div class="carousel-track no-scrollbar">
+                        <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
+                      </div>
+                    }
+                  >
+                    <div class="carousel-track no-scrollbar">
+                      <For each={filterByNav(row.items)}>
+                        {(item, idx) => (
+                          <PosterCard
+                            item={item}
+                            logo={homeLogos()[`${item.mediaType}:${item.id}`] || item.logoUrl || null}
+                            featuredBadge={idx() === 0}
+                            onClick={() => openDetail(item)}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
+              </Show>
+            )}
+          </For>
         </main>
 
         <footer class="site-footer">
-          <div class="site-footer__brand">
-            <img src="/icon.svg" alt="" />
-            <span>SAMFLIX</span>
+          <div class="site-footer__social">
+            <span class="site-footer__social-icon" aria-hidden="true">f</span>
+            <span class="site-footer__social-icon" aria-hidden="true">in</span>
+            <span class="site-footer__social-icon" aria-hidden="true">x</span>
+            <span class="site-footer__social-icon" aria-hidden="true">yt</span>
           </div>
-          <button type="button" class="site-footer__link focusable" onClick={() => setSettingsOpen(true)}>
-            <SettingsIcon size={16} />
-            <span>Configurações</span>
-          </button>
+          <div class="site-footer__cols">
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Audio Description</a>
+              <a href="#" class="site-footer__link">Investor Relations</a>
+              <a href="#" class="site-footer__link">Legal Notices</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Help Center</a>
+              <a href="#" class="site-footer__link">Jobs</a>
+              <a href="#" class="site-footer__link">Cookie Preferences</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Gift Cards</a>
+              <a href="#" class="site-footer__link">Terms of Use</a>
+              <a href="#" class="site-footer__link">Corporate Information</a>
+            </div>
+            <div class="site-footer__col">
+              <a href="#" class="site-footer__link">Media Center</a>
+              <a href="#" class="site-footer__link">Privacy</a>
+              <a href="#" class="site-footer__link">Contact Us</a>
+            </div>
+          </div>
+          <p class="site-footer__copy">© 1997-2026 SAMFLIX, Inc.</p>
         </footer>
       </Show>
 
@@ -1064,9 +1158,10 @@ export function App() {
       {/* =======================
           VIEW 3: DETAIL PAGE
           ======================= */}
-      <Show when={view() === "detail" && detail()}>
+      <Show when={detailModal() && detail()}>
         {(item) => (
-          <div class="detail-page">
+          <div class="modal-backdrop" onClick={() => { setDetailModal(null); setDetail(null); }}>
+          <div class="detail-page" onClick={(e) => e.stopPropagation()}>
             <div class="detail-backdrop" aria-hidden="true">
               <Show when={item().backdropUrl || item().posterUrl}>
                 {(src) => <img src={src()} alt="" />}
@@ -1076,24 +1171,14 @@ export function App() {
             </div>
 
             <div class="detail-container">
-              <header class="page-header">
-                <button
-                  type="button"
-                  class="brand-btn nav-item focusable"
-                  onClick={goHome}
-                  aria-label="Voltar ao início"
-                >
-                  <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
-                </button>
-                <button
-                  type="button"
-                  class="icon-btn icon-btn--muted nav-item focusable"
-                  aria-label="Configurações"
-                  onClick={() => setSettingsOpen(true)}
-                >
-                  <SettingsIcon size={22} />
-                </button>
-              </header>
+              <button
+                type="button"
+                class="modal-close-btn nav-item focusable"
+                aria-label="Fechar"
+                onClick={() => { setDetailModal(null); setDetail(null); }}
+              >
+                <CloseIcon size={22} />
+              </button>
 
               <section class="detail-hero" aria-label="Detalhes do título">
                 <div class="detail-poster">
@@ -1137,6 +1222,9 @@ export function App() {
                     </span>
                   </div>
 
+                  <Show when={item().tagline}>
+                    <p class="detail-tagline">{item().tagline}</p>
+                  </Show>
                   <p class="detail-synopsis">
                     {item().overview || (detailLoading() ? "Carregando sinopse..." : "Sinopse não disponível.")}
                   </p>
@@ -1169,14 +1257,6 @@ export function App() {
                       <span>{isInMyList(item()) ? "NA MINHA LISTA" : "MINHA LISTA"}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      class="btn btn--secondary btn--wide nav-item focusable"
-                      onClick={goBack}
-                    >
-                      <ChevronLeftIcon size={18} />
-                      <span>VOLTAR</span>
-                    </button>
                   </div>
                 </div>
               </section>
@@ -1294,7 +1374,37 @@ export function App() {
                   </Show>
                 </main>
               </Show>
+
+              <section class="detail-similar" aria-label="Títulos semelhantes">
+                <h2 class="catalog-row__title">Títulos semelhantes</h2>
+                <div class="carousel-track no-scrollbar">
+                  <For each={(() => {
+                    const g = (item().genres || []).map((x) => x.toLowerCase());
+                    const flat = (home().rows || []).flatMap((r) => r.items || []);
+                    const seen = new Set();
+                    const out: UnifiedTitle[] = [];
+                    for (const t of flat) {
+                      if (t.id === item().id || seen.has(t.id)) continue;
+                      const tg = (t.genres || []).map((x) => x.toLowerCase());
+                      if (g.length && !tg.some((x) => g.includes(x))) continue;
+                      seen.add(t.id);
+                      out.push(t);
+                      if (out.length >= 12) break;
+                    }
+                    return out;
+                  })()}>
+                    {(t) => (
+                      <PosterCard
+                        item={t}
+                        logo={homeLogos()[`${t.mediaType}:${t.id}`] || t.logoUrl || null}
+                        onClick={() => openDetail(t)}
+                      />
+                    )}
+                  </For>
+                </div>
+              </section>
             </div>
+          </div>
           </div>
         )}
       </Show>
@@ -1368,7 +1478,7 @@ function PosterCard(props: {
       onClick={props.onClick}
     >
       <Show
-        when={props.item.posterUrl || props.item.backdropUrl}
+        when={props.item.backdropUrl || props.item.posterUrl}
         fallback={<div class="poster-card__fallback">{props.item.title}</div>}
       >
         {(src) => <img class="poster-card__img" src={src()} alt={props.item.title} loading="lazy" />}
