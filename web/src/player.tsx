@@ -65,6 +65,11 @@ export function Player(props: Props) {
   let loadedSource = "";
   let isScrubbing = false;
   let isVolDragging = false;
+  let pinchStartDist = 0;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartTime = 0;
+  let touchMoved = false;
 
   const [playing, setPlaying] = createSignal(false);
   const [buffering, setBuffering] = createSignal(true);
@@ -76,6 +81,7 @@ export function Player(props: Props) {
   const [speed, setSpeed] = createSignal(1);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [controlsVisible, setControlsVisible] = createSignal(true);
+  const [coverMode, setCoverMode] = createSignal(false);
   const [openPopover, setOpenPopover] = createSignal<PopoverId>(null);
   const [errorMsg, setErrorMsg] = createSignal("");
   const [audioTracksList, setAudioTracksList] = createSignal<string[]>([]);
@@ -297,6 +303,7 @@ export function Player(props: Props) {
       } catch {
         // Not supported or not allowed; ignore.
       }
+      setCoverMode(true);
     } else {
       try {
         await (document.exitFullscreen || doc.webkitExitFullscreen)?.call(document);
@@ -376,6 +383,65 @@ export function Player(props: Props) {
 
   onMount(() => {
     barPlayBtn?.focus();
+    const touchDistance = (touches: TouchList) => {
+      if (touches.length < 2) return 0;
+      const dx = touches[0].clientX - touches[1].clientX;
+      const dy = touches[0].clientY - touches[1].clientY;
+      return Math.hypot(dx, dy);
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+        touchMoved = false;
+      }
+      if (e.touches.length === 2) {
+        pinchStartDist = touchDistance(e.touches);
+        touchMoved = true;
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        const dx = e.touches[0].clientX - touchStartX;
+        const dy = e.touches[0].clientY - touchStartY;
+        if (Math.hypot(dx, dy) > 10) touchMoved = true;
+      }
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        const d = touchDistance(e.touches);
+        const ratio = d / pinchStartDist;
+        if (ratio > 1.15) setCoverMode(true);
+        else if (ratio < 0.85) setCoverMode(false);
+        touchMoved = true;
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const wasTap =
+        !touchMoved &&
+        Date.now() - touchStartTime < 300 &&
+        pinchStartDist === 0 &&
+        (e.changedTouches?.length ?? 0) <= 1;
+      if (wasTap) {
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) {
+          if (openPopover() !== null) {
+            setOpenPopover(null);
+          } else if (!controlsVisible()) {
+            setControlsVisible(true);
+            scheduleHide();
+          } else {
+            togglePlay();
+          }
+          try { e.preventDefault(); } catch { /* ignore */ }
+        }
+      }
+      pinchStartDist = 0;
+    };
+    rootEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    rootEl.addEventListener("touchmove", onTouchMove, { passive: true });
+    rootEl.addEventListener("touchend", onTouchEnd, { passive: false });
+    rootEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
+
     const onFsChange = () => {
       const doc = document as Document & { webkitFullscreenElement?: Element };
       setFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
@@ -457,6 +523,10 @@ export function Player(props: Props) {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointermove", onPointerMove);
+      rootEl.removeEventListener("touchstart", onTouchStart);
+      rootEl.removeEventListener("touchmove", onTouchMove);
+      rootEl.removeEventListener("touchend", onTouchEnd);
+      rootEl.removeEventListener("touchcancel", onTouchEnd);
       savePosition();
       if (document.fullscreenElement === rootEl) {
         document.exitFullscreen?.().catch(() => undefined);
@@ -486,6 +556,11 @@ export function Player(props: Props) {
           setOpenPopover(null);
           return;
         }
+        if (!controlsVisible()) {
+          setControlsVisible(true);
+          scheduleHide();
+          return;
+        }
         togglePlay();
       }}
     >
@@ -493,6 +568,7 @@ export function Player(props: Props) {
       <video
         ref={video}
         class="cinema-player__video"
+        style={{ "object-fit": coverMode() ? "cover" : "contain" }}
         preload="auto"
         playsinline
         poster={props.posterUrl || undefined}
@@ -965,6 +1041,16 @@ export function Player(props: Props) {
                 </div>
               </Show>
             </div>
+
+            <button
+              type="button"
+              class="player-ctrl nav-item focusable"
+              aria-label={coverMode() ? "Ajustar vídeo à tela" : "Cortar vídeo para tela cheia"}
+              aria-pressed={coverMode()}
+              onClick={() => setCoverMode((v) => !v)}
+            >
+              <LayersIcon size={22} />
+            </button>
 
             <button
               type="button"

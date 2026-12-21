@@ -450,7 +450,7 @@
   padding: 0 var(--gutter-md) var(--gutter-xl);
   display: flex;
   flex-direction: column;
-  gap: var(--gutter-xl);
+  gap: var(--gutter-md);
 }
 
 .catalog-row {
@@ -494,8 +494,8 @@
 .carousel-track {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: calc((100% - 24px) / 4);
-  gap: 8px;
+  grid-auto-columns: calc((100% - 12px) / 3);
+  gap: 6px;
   overflow-x: auto;
   padding: 4px 0;
   scroll-snap-type: x proximity;
@@ -2013,4 +2013,13 @@
 .category-menu__item[aria-pressed="true"] {
   background: rgba(229, 9, 20, 0.18);
   color: #fff;
+}
+
+@media (max-width: 639px) {
+  .hero-wrapper {
+    min-height: 78vh;
+  }
+  .hero-content {
+    padding: 32px var(--gutter-md) 48px;
+  }
 }
