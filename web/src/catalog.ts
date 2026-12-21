@@ -806,7 +806,7 @@ export async function resolveCatalogTitle(
   return unified;
 }
 
-async function fetchDiscover(
+export async function fetchDiscover(
   path: string,
   params: Record<string, string>,
   mediaType: MediaType,
@@ -886,7 +886,7 @@ export async function loadCatalogPage(
   return { items, hasMore: items.length > 0 && page < 25 };
 }
 
-function hydrateLocalEntry(entry: WatchEntry | ListEntry, progress?: number, episodeLabel?: string): UnifiedTitle {
+export function hydrateLocalEntry(entry: WatchEntry | ListEntry, progress?: number, episodeLabel?: string): UnifiedTitle {
   return {
     id: entry.id,
     mediaType: entry.mediaType,

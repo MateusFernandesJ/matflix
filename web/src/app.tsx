@@ -4,6 +4,8 @@ import {
   clearCatalogCache,
   fetchFanartLogo,
   fetchTitleExtras,
+  fetchDiscover,
+  hydrateLocalEntry,
   getCacheStats,
   getSeasonEpisodes,
   loadCatalogPage,
@@ -258,22 +260,114 @@ export function App() {
     }
     setHomeLoading(true);
     setHomeError("");
+    const keys = apiKeys();
+    const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      const data = await loadHomeCatalog(apiKeys(), watchHistory(), myList());
-      setHome(data);
-      // Lazy-enrich Fanart.tv transparent logos for featured movie cards (cached 7d)
-      const featuredCards = data.sciFiAdventure.slice(0, 6);
+      // Phase 1: load only what is visible first (hero + first rows).
+      const [trendingAll, trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+        searchCatalog("", "all", keys),
+        searchCatalog("", "movie", keys),
+        searchCatalog("", "tv", keys),
+        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+      ]);
+
+      const continueWatching: UnifiedTitle[] = watchHistory().length
+        ? watchHistory().slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
+        : trendingAll.slice(0, 10);
+      const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
+
+      const rows = [
+        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+      ].filter((r) => r.items.length > 0);
+
+      const heroCandidate =
+        trendingAll.find((t) => t.backdropUrl) ||
+        trendingMovies.find((t) => t.backdropUrl) ||
+        sciFiMovies.find((t) => t.backdropUrl) ||
+        continueWatching.find((t) => t.backdropUrl) ||
+        trendingAll[0] ||
+        trendingMovies[0] ||
+        sciFiMovies[0] ||
+        continueWatching[0] ||
+        null;
+
+      // Release loading screen as soon as the first view is ready.
+      setHome({
+        featured: heroCandidate,
+        continueWatching,
+        myList: myListEntries,
+        sciFiAdventure: sciFiMovies.slice(0, 6),
+        rows,
+      });
+      setHomeLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
+
+      // Enrich the hero in the background so the splash releases sooner.
+      if (heroCandidate) {
+        void resolveCatalogTitle(
+          { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
+          keys,
+          { includeEpisodes: true },
+        )
+          .then((enriched) => {
+            if (!enriched) return;
+            setHome((prev) =>
+              prev.featured && prev.featured.id === heroCandidate.id && prev.featured.mediaType === heroCandidate.mediaType
+                ? { ...prev, featured: enriched }
+                : prev,
+            );
+          })
+          .catch(() => {
+            // Keep un-enriched candidate
+          });
+      }
+
+      const featuredCards = sciFiMovies.slice(0, 6);
       Promise.allSettled(
         featuredCards.map(async (card) => {
-          const logo = await fetchFanartLogo("movie", card.id, null, apiKeys().fanartKey);
+          const logo = await fetchFanartLogo("movie", card.id, null, keys.fanartKey);
           if (logo) {
             setHomeLogos((prev) => ({ ...prev, [`movie:${card.id}`]: logo }));
           }
         }),
       );
+
+      // Phase 2: load the rest in the background.
+      void (async () => {
+        try {
+          const [animeSeries, animeMovies, actionMovies, comedyMovies, dramaMovies, horrorMovies, animationMovies] =
+            await Promise.all([
+              fetchDiscover("/discover/tv", { with_genres: "16", with_original_language: "ja", ...genreParams }, "tv", keys.tmdbToken, true),
+              fetchDiscover("/discover/movie", { with_genres: "16", with_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken, true),
+              fetchDiscover("/discover/movie", { with_genres: "28", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "35", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "18", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "27", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+              fetchDiscover("/discover/movie", { with_genres: "16", without_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken),
+            ]);
+          const extraRows = [
+            { key: "anime-series", title: "Animes em alta", items: animeSeries.slice(0, 18) },
+            { key: "anime-movies", title: "Filmes de anime", items: animeMovies.slice(0, 18) },
+            { key: "action", title: "Ação", items: actionMovies.slice(0, 18) },
+            { key: "comedy", title: "Comédia", items: comedyMovies.slice(0, 18) },
+            { key: "drama", title: "Drama", items: dramaMovies.slice(0, 18) },
+            { key: "horror", title: "Terror", items: horrorMovies.slice(0, 18) },
+            { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
+          ].filter((r) => r.items.length > 0);
+          setHome((prev) => {
+            const existing = new Set(prev.rows.map((r) => r.key));
+            const merged = [...prev.rows];
+            for (const r of extraRows) if (!existing.has(r.key)) merged.push(r);
+            return { ...prev, rows: merged };
+          });
+        } catch {
+          // Ignore background load errors
+        }
+      })();
     } catch (error) {
       setHomeError(error instanceof Error ? error.message : "Falha ao carregar catálogo.");
-    } finally {
       setHomeLoading(false);
       if (!catalogReady()) setCatalogReady(true);
     }
@@ -2054,12 +2148,12 @@ export function App() {
           src="/logo.svg"
           alt="SAMFLIX"
           class="boot-splash__logo"
+          decoding="async"
+          loading="eager"
           ref={(el) => (splashLogoRef = el)}
         />
-        <svg class="boot-splash__spinner" viewBox="0 0 100 100" aria-hidden="true">
-          <path d="M 91.0,50.0 L 88.1,65.8 L 79.4,79.4 L 66.0,88.7 L 50.0,92.2 L 33.8,89.2 L 19.8,80.2 L 10.2,66.5 L 6.7,50.0 L 9.7,33.3 L 18.9,18.9 L 33.1,9.2 L 50.0,5.5 L 50.0,14.5 L 36.3,16.9 L 24.5,24.5 L 16.4,36.1 L 13.3,50.0 L 15.9,64.1 L 23.7,76.3 L 35.6,84.7 L 50.0,87.8 L 64.6,85.2 L 77.2,77.2 L 85.8,64.8 L 89.0,50.0 Z" fill="currentColor" />
-          <circle cx="50" cy="6" r="4.5" fill="currentColor" />
-          <circle cx="90" cy="50" r="1.5" fill="currentColor" />
+        <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
+          <circle cx="24" cy="24" r="18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="90 36" />
         </svg>
       </div>
     </Show>
