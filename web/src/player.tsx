@@ -1,56 +1,962 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
-import type { Stream } from "./api";
-import { streamUrl, type Settings } from "./api";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { bytes, streamUrl, type Settings, type Stream } from "./api";
+import type { UnifiedEpisode } from "./catalog";
+import {
+  ArrowBackIcon,
+  EpisodesIcon,
+  Forward10Icon,
+  FullscreenExitIcon,
+  FullscreenIcon,
+  LayersIcon,
+  PauseIcon,
+  PlayIcon,
+  Replay10Icon,
+  RetryIcon,
+  SkipNextIcon,
+  SpeedIcon,
+  SubtitlesIcon,
+  VolumeOffIcon,
+  VolumeUpIcon,
+} from "./icons";
 
-type Props = { settings: Settings; stream: Stream; onClose: () => void };
+type PopoverId = "volume" | "next" | "episodes" | "subtitles" | "speed" | "quality" | null;
 
-const resumeKey = (stream: Stream) => `fenix-sps:resume:${stream.file_name}`;
-const format = (seconds: number) => {
-  if (!Number.isFinite(seconds)) return "0:00";
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
+type Props = {
+  settings: Settings;
+  stream: Stream;
+  streams?: Stream[];
+  title: string;
+  subtitle?: string;
+  posterUrl?: string | null;
+  episodes?: UnifiedEpisode[];
+  currentEpisodeNumber?: number;
+  seasonNumber?: number;
+  onSelectStream?: (stream: Stream) => void;
+  onSelectEpisode?: (episode: UnifiedEpisode) => void;
+  onProgress?: (ratio: number) => void;
+  onClose: () => void;
+  onGoHome?: () => void;
 };
 
+const resumeKey = (stream: Stream) => `samflix:resume:${stream.file_name}`;
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
+
+const formatTime = (seconds: number) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+};
+
+type NativeTrack = { enabled?: boolean; mode?: TextTrackMode; language?: string; label?: string };
+
 export function Player(props: Props) {
+  let rootEl!: HTMLDivElement;
   let video!: HTMLVideoElement;
+  let trackEl!: HTMLDivElement;
+  let volTrackEl!: HTMLDivElement;
+  let barPlayBtn!: HTMLButtonElement;
+  let hideTimer: number | undefined;
+  let retries = 0;
+  let pendingResume: number | null = null;
+  let loadedSource = "";
+  let isScrubbing = false;
+  let isVolDragging = false;
+
   const [playing, setPlaying] = createSignal(false);
+  const [buffering, setBuffering] = createSignal(true);
   const [current, setCurrent] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
   const [buffered, setBuffered] = createSignal(0);
   const [volume, setVolume] = createSignal(1);
-  const [message, setMessage] = createSignal("");
-  let retries = 0;
+  const [muted, setMuted] = createSignal(false);
+  const [speed, setSpeed] = createSignal(1);
+  const [fullscreen, setFullscreen] = createSignal(false);
+  const [controlsVisible, setControlsVisible] = createSignal(true);
+  const [openPopover, setOpenPopover] = createSignal<PopoverId>(null);
+  const [errorMsg, setErrorMsg] = createSignal("");
+  const [audioTracksList, setAudioTracksList] = createSignal<string[]>([]);
+  const [subTracksList, setSubTracksList] = createSignal<string[]>([]);
+  const [audioIndex, setAudioIndex] = createSignal(0);
+  const [subIndex, setSubIndex] = createSignal(-1);
+
+  const nextEpisode = createMemo(() => {
+    const eps = props.episodes || [];
+    if (!eps.length || !props.currentEpisodeNumber) return null;
+    const idx = eps.findIndex((e) => e.episodeNumber === props.currentEpisodeNumber);
+    if (idx < 0 || idx + 1 >= eps.length) return null;
+    return eps[idx + 1];
+  });
+
+  const maxDuration = () => {
+    if (video && Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    if (video && video.seekable && video.seekable.length > 0) {
+      return video.seekable.end(video.seekable.length - 1);
+    }
+    return duration();
+  };
+
+  const progressRatio = createMemo(() => {
+    const d = duration();
+    if (!d || !Number.isFinite(d)) return 0;
+    return Math.max(0, Math.min(1, current() / d));
+  });
+
+  const showChrome = createMemo(
+    () => controlsVisible() || !playing() || Boolean(errorMsg()) || openPopover() !== null,
+  );
+
+  const scheduleHide = () => {
+    window.clearTimeout(hideTimer);
+    setControlsVisible(true);
+    if (playing() && openPopover() === null && !errorMsg()) {
+      hideTimer = window.setTimeout(() => setControlsVisible(false), 3200);
+    }
+  };
+
+  const savePosition = () => {
+    if (!video || !Number.isFinite(video.currentTime)) return;
+    const t = video.currentTime;
+    try {
+      localStorage.setItem(resumeKey(props.stream), String(t));
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (props.onProgress && video.duration > 0) {
+      props.onProgress(Math.max(0, Math.min(1, t / video.duration)));
+    }
+  };
 
   const updateBuffer = () => {
-    if (!video.buffered.length || !video.duration) return;
-    setBuffered((video.buffered.end(video.buffered.length - 1) / video.duration) * 100);
+    if (!video || !video.buffered.length) {
+      setBuffered(0);
+      return;
+    }
+    const d = maxDuration();
+    if (!d) {
+      setBuffered(0);
+      return;
+    }
+    let end = 0;
+    const t = video.currentTime;
+    for (let i = 0; i < video.buffered.length; i += 1) {
+      if (video.buffered.start(i) <= t + 0.5 && video.buffered.end(i) >= end) {
+        end = video.buffered.end(i);
+      }
+    }
+    if (end === 0) end = video.buffered.end(video.buffered.length - 1);
+    setBuffered(Math.max(0, Math.min(1, end / d)));
   };
-  const save = () => sessionStorage.setItem(resumeKey(props.stream), String(video.currentTime));
-  const retry = () => {
-    const position = video.currentTime;
+
+  const syncTracks = () => {
+    if (!video) return;
+    const aTracks = (video as HTMLVideoElement & { audioTracks?: ArrayLike<NativeTrack> }).audioTracks;
+    if (aTracks && aTracks.length > 0) {
+      const names: string[] = [];
+      let active = 0;
+      for (let i = 0; i < aTracks.length; i += 1) {
+        const t = aTracks[i];
+        names.push(t.label || t.language || `Faixa ${i + 1}`);
+        if (t.enabled) active = i;
+      }
+      setAudioTracksList(names);
+      setAudioIndex(active);
+    } else {
+      setAudioTracksList([]);
+    }
+
+    const tTracks = video.textTracks;
+    if (tTracks && tTracks.length > 0) {
+      const names: string[] = [];
+      let active = -1;
+      for (let i = 0; i < tTracks.length; i += 1) {
+        const t = tTracks[i];
+        names.push(t.label || t.language || `Legenda ${i + 1}`);
+        if (t.mode === "showing") active = i;
+      }
+      setSubTracksList(names);
+      setSubIndex(active);
+    } else {
+      setSubTracksList([]);
+    }
+  };
+
+  const togglePlay = () => {
+    if (!video) return;
+    scheduleHide();
+    if (video.paused || video.ended) {
+      setErrorMsg("");
+      video.play().catch(() => {
+        setPlaying(false);
+        setErrorMsg("Reprodução automática bloqueada. Pressione Play novamente.");
+      });
+    } else {
+      video.pause();
+    }
+  };
+
+  const seekTo = (targetSec: number) => {
+    if (!video) return;
+    const d = maxDuration();
+    if (!d || !Number.isFinite(d)) return;
+    const clamped = Math.max(0, Math.min(d, targetSec));
+    setCurrent(clamped);
+    if (video.readyState >= 1) {
+      video.currentTime = clamped;
+    } else {
+      pendingResume = clamped;
+    }
+    scheduleHide();
+  };
+
+  const seekBy = (delta: number) => {
+    if (!video) return;
+    const base = Number.isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : current();
+    seekTo(base + delta);
+  };
+
+  const seekToClientX = (clientX: number) => {
+    if (!trackEl || !video) return;
+    const d = maxDuration();
+    if (!d) return;
+    const rect = trackEl.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    seekTo(ratio * d);
+  };
+
+  const setVolToClientY = (clientY: number) => {
+    if (!volTrackEl || !video) return;
+    const rect = volTrackEl.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+    video.volume = ratio;
+    video.muted = ratio === 0;
+    setVolume(ratio);
+    setMuted(ratio === 0);
+  };
+
+  const toggleMute = () => {
+    if (!video) return;
+    const next = !muted();
+    video.muted = next;
+    setMuted(next);
+    if (!next && volume() === 0) {
+      video.volume = 0.8;
+      setVolume(0.8);
+    }
+    scheduleHide();
+  };
+
+  const applySpeed = (rate: number) => {
+    if (!video) return;
+    video.playbackRate = rate;
+    video.defaultPlaybackRate = rate;
+    setSpeed(rate);
+    setOpenPopover(null);
+    scheduleHide();
+  };
+
+  const selectAudio = (idx: number) => {
+    const aTracks = (video as HTMLVideoElement & { audioTracks?: ArrayLike<NativeTrack> }).audioTracks;
+    if (aTracks) {
+      for (let i = 0; i < aTracks.length; i += 1) {
+        aTracks[i].enabled = i === idx;
+      }
+    }
+    setAudioIndex(idx);
+    setOpenPopover(null);
+  };
+
+  const selectSubtitle = (idx: number) => {
+    const tTracks = video?.textTracks;
+    if (tTracks) {
+      for (let i = 0; i < tTracks.length; i += 1) {
+        tTracks[i].mode = i === idx ? "showing" : "disabled";
+      }
+    }
+    setSubIndex(idx);
+    setOpenPopover(null);
+  };
+
+  const toggleFullscreen = () => {
+    const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> };
+    const el = rootEl as HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> };
+    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
+      (el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el)?.catch?.(() => undefined);
+    } else {
+      (document.exitFullscreen || doc.webkitExitFullscreen)?.call(document)?.catch?.(() => undefined);
+    }
+    scheduleHide();
+  };
+
+  const retryPlayback = (manual = false) => {
+    if (!video) return;
+    if (manual) retries = 0;
     retries += 1;
-    setMessage(`Conexão interrompida. Tentativa ${retries}/3.`);
+    const cur = video.currentTime > 1 ? video.currentTime : current();
+    if (cur > 1) pendingResume = cur;
+    setErrorMsg("");
+    setBuffering(true);
+    video.src = streamUrl(props.settings, props.stream);
     video.load();
-    const resume = () => { video.currentTime = position; video.play().catch(() => undefined); video.removeEventListener("loadedmetadata", resume); };
-    video.addEventListener("loadedmetadata", resume);
+    video.play().catch(() => undefined);
   };
-  const toggle = () => (video.paused ? video.play().catch(() => setMessage("O navegador bloqueou reprodução automática.")) : video.pause());
 
-  createEffect(() => {
-    const source = streamUrl(props.settings, props.stream);
-    video.src = source;
-    video.load();
+  const togglePopover = (id: PopoverId) => {
+    setOpenPopover((prev) => (prev === id ? null : id));
+    scheduleHide();
+  };
+
+  // ONLY reload video when the actual stream source URL changes!
+  createEffect(
+    on(
+      () => streamUrl(props.settings, props.stream),
+      (source) => {
+        if (!video || source === loadedSource) return;
+        const isQualitySwitch = loadedSource !== "" && current() > 2;
+        const preserveTime = isQualitySwitch ? current() : null;
+        loadedSource = source;
+        retries = 0;
+        setErrorMsg("");
+        setBuffering(true);
+
+        if (preserveTime !== null) {
+          pendingResume = preserveTime;
+        } else {
+          setCurrent(0);
+          setDuration(0);
+          setBuffered(0);
+          try {
+            const saved = Number(localStorage.getItem(resumeKey(props.stream)) || "0");
+            pendingResume = Number.isFinite(saved) && saved > 5 ? saved : null;
+          } catch {
+            pendingResume = null;
+          }
+        }
+
+        video.src = source;
+        untrack(() => {
+          video.playbackRate = speed();
+          video.defaultPlaybackRate = speed();
+          video.volume = volume();
+          video.muted = muted();
+        });
+        video.load();
+        video.play().catch(() => {
+          setBuffering(false);
+          setPlaying(false);
+        });
+      },
+    ),
+  );
+
+  onMount(() => {
+    barPlayBtn?.focus();
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      setFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      scheduleHide();
+      if (e.key === "Escape") {
+        if (openPopover() !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpenPopover(null);
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+        return;
+      }
+
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+      if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        toggleMute();
+        return;
+      }
+      if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        togglePlay();
+        return;
+      }
+      if (e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        seekBy(-10);
+        return;
+      }
+      if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        seekBy(10);
+        return;
+      }
+
+      if (document.activeElement === trackEl && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(e.key === "ArrowRight" ? 10 : -10);
+        return;
+      }
+
+      if (e.key === " " && document.activeElement?.tagName !== "BUTTON") {
+        e.preventDefault();
+        togglePlay();
+      }
+    };
+
+    const onPointerUp = () => {
+      isScrubbing = false;
+      isVolDragging = false;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (isScrubbing) seekToClientX(e.clientX);
+      if (isVolDragging) setVolToClientY(e.clientY);
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointermove", onPointerMove);
+
+    onCleanup(() => {
+      window.clearTimeout(hideTimer);
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointermove", onPointerMove);
+      savePosition();
+      if (document.fullscreenElement === rootEl) {
+        document.exitFullscreen?.().catch(() => undefined);
+      }
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    });
   });
-  onCleanup(() => { save(); video.pause(); video.removeAttribute("src"); video.load(); });
 
-  return <section class="player" aria-label="Player de vídeo">
-    <div class="player__head"><div><p>Reproduzindo</p><h2>{props.stream.title}</h2></div><button type="button" class="button button--quiet" onClick={props.onClose}>Fechar</button></div>
-    <div class="video-shell">
-      <video ref={video} controls preload="metadata" playsinline onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); save(); }} onTimeUpdate={() => setCurrent(video.currentTime)} onLoadedMetadata={() => { setDuration(video.duration); const saved = Number(sessionStorage.getItem(resumeKey(props.stream))); if (saved > 0 && saved < video.duration - 10) { video.currentTime = saved; setMessage(`Retomado em ${format(saved)}.`); } }} onProgress={updateBuffer} onError={() => retries < 3 ? retry() : setMessage("Falha de rede persistente. Use Tentar novamente.")} />
-      <button type="button" class="video-shell__toggle" onClick={toggle}>{playing() ? "Pausar" : "Reproduzir"}</button>
+  const episodeBadge = () => props.subtitle || props.stream.title;
+  const qualityBadge = () => props.stream.quality || "Original";
+
+  return (
+    <div
+      ref={rootEl}
+      class="cinema-player"
+      classList={{ "cinema-player--idle": !showChrome() }}
+      role="region"
+      aria-label={`Player: ${props.title}`}
+      onMouseMove={scheduleHide}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) return;
+        if (openPopover() !== null) {
+          setOpenPopover(null);
+          return;
+        }
+        togglePlay();
+      }}
+    >
+      {/* Full-bleed Video Surface */}
+      <video
+        ref={video}
+        class="cinema-player__video"
+        preload="auto"
+        playsinline
+        poster={props.posterUrl || undefined}
+        onLoadStart={() => setBuffering(true)}
+        onWaiting={() => setBuffering(true)}
+        onStalled={() => setBuffering(true)}
+        onSeeking={() => setBuffering(true)}
+        onSeeked={() => {
+          setBuffering(false);
+          updateBuffer();
+        }}
+        onCanPlay={() => setBuffering(false)}
+        onPlay={() => setPlaying(true)}
+        onPlaying={() => {
+          setPlaying(true);
+          setBuffering(false);
+          setErrorMsg("");
+          scheduleHide();
+        }}
+        onPause={() => {
+          setPlaying(false);
+          savePosition();
+          scheduleHide();
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          savePosition();
+          const next = nextEpisode();
+          if (next && props.onSelectEpisode) props.onSelectEpisode(next);
+        }}
+        onTimeUpdate={() => {
+          if (!isScrubbing && video) {
+            setCurrent(video.currentTime);
+            updateBuffer();
+          }
+        }}
+        onProgress={updateBuffer}
+        onDurationChange={() => setDuration(maxDuration())}
+        onLoadedMetadata={() => {
+          const d = maxDuration();
+          setDuration(d);
+          syncTracks();
+          if (pendingResume !== null && d && pendingResume < d - 5) {
+            video.currentTime = pendingResume;
+            setCurrent(pendingResume);
+          }
+          pendingResume = null;
+          updateBuffer();
+        }}
+        onError={() => {
+          if (retries < 3) {
+            retryPlayback(false);
+          } else {
+            setBuffering(false);
+            setPlaying(false);
+            setErrorMsg("Falha ao carregar o vídeo. Verifique a conexão com o servidor.");
+          }
+        }}
+      />
+
+      {/* Cinema Scrims */}
+      <div class="cinema-player__scrim-top" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
+      <div class="cinema-player__scrim-bottom" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
+
+      {/* Top Bar */}
+      <header class="player-top" classList={{ "is-hidden": !showChrome() }}>
+        <div class="player-top__left">
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm nav-item focusable"
+            onClick={() => props.onClose()}
+          >
+            <ArrowBackIcon size={18} />
+            <span>VOLTAR</span>
+          </button>
+
+          <Show when={props.onGoHome}>
+            <button
+              type="button"
+              class="brand-btn player-top__logo nav-item focusable"
+              aria-label="Ir para início"
+              onClick={() => props.onGoHome?.()}
+            >
+              <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+            </button>
+          </Show>
+        </div>
+
+        <div class="player-top__badges">
+          <span class="player-badge">{episodeBadge()}</span>
+          <span class="player-badge player-badge--mono">{qualityBadge()}</span>
+        </div>
+      </header>
+
+      {/* Center Stage: Minimal Spinner (no box/text) or Error or Play/Pause */}
+      <div class="cinema-player__center">
+        <Show when={errorMsg()}>
+          <div class="player-error" role="alert">
+            <p>{errorMsg()}</p>
+            <button
+              type="button"
+              class="btn btn--red nav-item focusable"
+              onClick={() => retryPlayback(true)}
+            >
+              <RetryIcon size={18} />
+              <span>Tentar novamente</span>
+            </button>
+          </div>
+        </Show>
+
+        <Show when={!errorMsg() && buffering()}>
+          <span class="player-spinner player-spinner--lg" role="status" aria-label="Carregando vídeo" />
+        </Show>
+
+        <Show when={!errorMsg() && !buffering()}>
+          <button
+            type="button"
+            class="center-play nav-item focusable"
+            classList={{ "is-hidden": !showChrome() }}
+            aria-label={playing() ? "Pausar reprodução" : "Continuar reprodução"}
+            onClick={togglePlay}
+          >
+            <Show when={playing()} fallback={<PlayIcon size={40} />}>
+              <PauseIcon size={40} />
+            </Show>
+          </button>
+        </Show>
+      </div>
+
+      {/* Bottom Controls Dock */}
+      <footer class="player-bar" classList={{ "is-hidden": !showChrome() }}>
+        {/* Scrubber Row */}
+        <div class="player-scrubber-row">
+          <span class="player-time">{formatTime(current())}</span>
+          <div
+            ref={trackEl}
+            role="slider"
+            tabindex="0"
+            class="player-track nav-item focusable"
+            aria-label="Progresso da reprodução"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progressRatio() * 100)}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              isScrubbing = true;
+              seekToClientX(e.clientX);
+            }}
+          >
+            <div class="player-track__bg">
+              <div
+                class="player-track__buffer"
+                style={{ transform: `scaleX(${buffered()})` }}
+              />
+              <div
+                class="player-track__fill"
+                style={{ transform: `scaleX(${progressRatio()})` }}
+              />
+            </div>
+            <span
+              class="player-track__thumb"
+              style={{ transform: `translate(-50%, -50%)`, left: `${progressRatio() * 100}%` }}
+              aria-hidden="true"
+            />
+          </div>
+          <span class="player-time player-time--end">{formatTime(duration())}</span>
+        </div>
+
+        {/* Controls Row */}
+        <div class="player-controls-row">
+          {/* Left */}
+          <div class="player-controls-group">
+            <button
+              ref={barPlayBtn}
+              type="button"
+              class="player-ctrl player-ctrl--primary nav-item focusable"
+              aria-label={playing() ? "Pausar" : "Reproduzir"}
+              onClick={togglePlay}
+            >
+              <Show when={playing()} fallback={<PlayIcon size={22} />}>
+                <PauseIcon size={22} />
+              </Show>
+            </button>
+
+            <button
+              type="button"
+              class="player-ctrl nav-item focusable"
+              aria-label="Voltar 10 segundos"
+              onClick={() => seekBy(-10)}
+            >
+              <Replay10Icon size={24} />
+            </button>
+
+            <button
+              type="button"
+              class="player-ctrl nav-item focusable"
+              aria-label="Avançar 10 segundos"
+              onClick={() => seekBy(10)}
+            >
+              <Forward10Icon size={24} />
+            </button>
+
+            <div class="player-popover-wrap">
+              <button
+                type="button"
+                class="player-ctrl nav-item focusable"
+                aria-label="Volume"
+                aria-expanded={openPopover() === "volume"}
+                onClick={() => togglePopover("volume")}
+              >
+                <Show when={!muted() && volume() > 0} fallback={<VolumeOffIcon size={22} />}>
+                  <VolumeUpIcon size={22} />
+                </Show>
+              </button>
+
+              <Show when={openPopover() === "volume"}>
+                <div class="player-popover player-popover--volume" role="dialog" aria-label="Volume">
+                  <div
+                    ref={volTrackEl}
+                    class="volume-track"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      isVolDragging = true;
+                      setVolToClientY(e.clientY);
+                    }}
+                  >
+                    <div
+                      class="volume-track__fill"
+                      style={{ transform: `scaleY(${muted() ? 0 : volume()})` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    class="player-ctrl player-ctrl--sm nav-item focusable"
+                    aria-label={muted() ? "Ativar áudio" : "Silenciar"}
+                    onClick={toggleMute}
+                  >
+                    <Show when={muted()} fallback={<VolumeUpIcon size={18} />}>
+                      <VolumeOffIcon size={18} />
+                    </Show>
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </div>
+
+          {/* Center Title */}
+          <div class="player-now-playing">
+            <span class="player-now-playing__title">{props.title}</span>
+            <span class="player-now-playing__sub">{episodeBadge()}</span>
+          </div>
+
+          {/* Right */}
+          <div class="player-controls-group">
+            <Show when={nextEpisode()}>
+              {(next) => (
+                <div class="player-popover-wrap">
+                  <button
+                    type="button"
+                    class="player-ctrl nav-item focusable"
+                    aria-label="Próximo episódio"
+                    aria-expanded={openPopover() === "next"}
+                    onClick={() => togglePopover("next")}
+                  >
+                    <SkipNextIcon size={24} />
+                  </button>
+
+                  <Show when={openPopover() === "next"}>
+                    <div class="player-popover player-popover--wide" role="dialog" aria-label="Próximo episódio">
+                      <span class="player-popover__title">Próximo episódio</span>
+                      <button
+                        type="button"
+                        class="next-ep-card nav-item focusable"
+                        onClick={() => {
+                          setOpenPopover(null);
+                          props.onSelectEpisode?.(next());
+                        }}
+                      >
+                        <Show
+                          when={next().thumbnailUrl || props.posterUrl}
+                          fallback={<div class="next-ep-card__thumb next-ep-card__thumb--empty">{next().episodeNumber}</div>}
+                        >
+                          {(src) => <img class="next-ep-card__thumb" src={src()} alt={next().name} />}
+                        </Show>
+                        <div class="next-ep-card__meta">
+                          <strong>{next().episodeNumber} - {next().name}</strong>
+                          <span>{next().overview}</span>
+                        </div>
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </Show>
+
+            <Show when={(props.episodes || []).length > 0}>
+              <div class="player-popover-wrap">
+                <button
+                  type="button"
+                  class="player-ctrl nav-item focusable"
+                  aria-label="Lista de episódios"
+                  aria-expanded={openPopover() === "episodes"}
+                  onClick={() => togglePopover("episodes")}
+                >
+                  <EpisodesIcon size={22} />
+                </button>
+
+                <Show when={openPopover() === "episodes"}>
+                  <div class="player-popover player-popover--wide" role="dialog" aria-label="Lista de episódios">
+                    <span class="player-popover__title">{props.title}</span>
+                    <div class="player-popover__list">
+                      <For each={props.episodes}>
+                        {(ep) => (
+                          <button
+                            type="button"
+                            class="popover-item nav-item focusable"
+                            classList={{ "is-active": ep.episodeNumber === props.currentEpisodeNumber }}
+                            onClick={() => {
+                              setOpenPopover(null);
+                              props.onSelectEpisode?.(ep);
+                            }}
+                          >
+                            <span>{ep.episodeNumber} - {ep.name}</span>
+                            <Show when={ep.runtimeMinutes}>
+                              <span class="mono-badge">{ep.runtimeMinutes}m</span>
+                            </Show>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={(props.streams || []).length > 1}>
+              <div class="player-popover-wrap">
+                <button
+                  type="button"
+                  class="player-ctrl nav-item focusable"
+                  aria-label="Selecionar fonte do arquivo"
+                  aria-expanded={openPopover() === "quality"}
+                  onClick={() => togglePopover("quality")}
+                >
+                  <LayersIcon size={21} />
+                </button>
+
+                <Show when={openPopover() === "quality"}>
+                  <div class="player-popover player-popover--wide" role="dialog" aria-label="Fontes disponíveis">
+                    <span class="player-popover__title">Qualidade / Fonte</span>
+                    <div class="player-popover__list">
+                      <For each={props.streams}>
+                        {(s) => (
+                          <button
+                            type="button"
+                            class="popover-item nav-item focusable"
+                            classList={{ "is-active": s.file_name === props.stream.file_name }}
+                            onClick={() => {
+                              setOpenPopover(null);
+                              props.onSelectStream?.(s);
+                            }}
+                          >
+                            <span>{s.quality || "Original"}</span>
+                            <span class="mono-badge">{bytes(s.size_bytes)}</span>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <div class="player-popover-wrap">
+              <button
+                type="button"
+                class="player-ctrl nav-item focusable"
+                aria-label="Áudio e legendas"
+                aria-expanded={openPopover() === "subtitles"}
+                onClick={() => {
+                  syncTracks();
+                  togglePopover("subtitles");
+                }}
+              >
+                <SubtitlesIcon size={22} />
+              </button>
+
+              <Show when={openPopover() === "subtitles"}>
+                <div class="player-popover player-popover--two-col" role="dialog" aria-label="Áudio e legendas">
+                  <div class="player-popover__col">
+                    <span class="player-popover__title">Áudio</span>
+                    <Show
+                      when={audioTracksList().length > 0}
+                      fallback={<span class="popover-note">Faixa original do arquivo</span>}
+                    >
+                      <For each={audioTracksList()}>
+                        {(name, idx) => (
+                          <button
+                            type="button"
+                            class="popover-item nav-item focusable"
+                            classList={{ "is-active": audioIndex() === idx() }}
+                            onClick={() => selectAudio(idx())}
+                          >
+                            <span>{name}</span>
+                          </button>
+                        )}
+                      </For>
+                    </Show>
+                  </div>
+                  <div class="player-popover__col">
+                    <span class="player-popover__title">Legendas</span>
+                    <Show
+                      when={subTracksList().length > 0}
+                      fallback={<span class="popover-note">Nenhuma legenda embutida</span>}
+                    >
+                      <For each={subTracksList()}>
+                        {(name, idx) => (
+                          <button
+                            type="button"
+                            class="popover-item nav-item focusable"
+                            classList={{ "is-active": subIndex() === idx() }}
+                            onClick={() => selectSubtitle(idx())}
+                          >
+                            <span>{name}</span>
+                          </button>
+                        )}
+                      </For>
+                      <button
+                        type="button"
+                        class="popover-item nav-item focusable"
+                        classList={{ "is-active": subIndex() === -1 }}
+                        onClick={() => selectSubtitle(-1)}
+                      >
+                        <span>Desativadas</span>
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
+            </div>
+
+            <div class="player-popover-wrap">
+              <button
+                type="button"
+                class="player-ctrl nav-item focusable"
+                aria-label="Velocidade de reprodução"
+                aria-expanded={openPopover() === "speed"}
+                onClick={() => togglePopover("speed")}
+              >
+                <SpeedIcon size={22} />
+              </button>
+
+              <Show when={openPopover() === "speed"}>
+                <div class="player-popover player-popover--wide" role="dialog" aria-label="Velocidade de reprodução">
+                  <span class="player-popover__title">Velocidade</span>
+                  <div class="speed-stepper">
+                    <For each={SPEEDS}>
+                      {(rate) => (
+                        <button
+                          type="button"
+                          class="speed-btn nav-item focusable"
+                          classList={{ "is-active": speed() === rate }}
+                          onClick={() => applySpeed(rate)}
+                        >
+                          {rate}x
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+            </div>
+
+            <button
+              type="button"
+              class="player-ctrl nav-item focusable"
+              aria-label={fullscreen() ? "Sair da tela cheia" : "Tela cheia"}
+              onClick={toggleFullscreen}
+            >
+              <Show when={fullscreen()} fallback={<FullscreenIcon size={22} />}>
+                <FullscreenExitIcon size={22} />
+              </Show>
+            </button>
+          </div>
+        </div>
+      </footer>
     </div>
-    <div class="timeline"><div class="timeline__buffer" style={{ width: `${buffered()}%` }} /><input aria-label="Buscar no vídeo" type="range" min="0" max={duration() || 1} value={current()} onInput={(event) => { video.currentTime = Number(event.currentTarget.value); setCurrent(video.currentTime); }} /></div>
-    <div class="player__controls"><button type="button" class="button button--primary" onClick={toggle}>{playing() ? "Pausar" : "Reproduzir"}</button><span>{format(current())} / {format(duration())}</span><label>Volume<input aria-label="Volume" type="range" min="0" max="1" step="0.05" value={volume()} onInput={(event) => { const value = Number(event.currentTarget.value); video.volume = value; setVolume(value); }} /></label><button type="button" class="button button--quiet" onClick={retry}>Tentar novamente</button></div>
-    <p class="status" role="status">{message() || "Qualidade original. Busca e retomada usam HTTP Range."}</p>
-  </section>;
+  );
 }

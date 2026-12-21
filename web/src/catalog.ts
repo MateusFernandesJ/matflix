@@ -1,0 +1,865 @@
+import type { MediaType, Settings } from "./api";
+
+export type SearchFilter = "all" | "tv" | "movie";
+
+export type ApiKeys = Pick<Settings, "tmdbToken" | "fanartKey" | "omdbKey" | "tvmazeKey">;
+
+export type UnifiedEpisode = {
+  seasonNumber: number;
+  episodeNumber: number;
+  name: string;
+  overview: string;
+  thumbnailUrl: string | null;
+  airDate?: string;
+  runtimeMinutes?: number | null;
+  source: "tvmaze" | "tmdb" | "fallback";
+};
+
+export type UnifiedSeason = {
+  seasonNumber: number;
+  name: string;
+  episodeCount: number;
+  episodes: UnifiedEpisode[];
+};
+
+export type UnifiedTitle = {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  originalTitle?: string;
+  overview: string;
+  year: string;
+  yearLabel: string;
+  runtimeMinutes: number | null;
+  runtimeLabel: string;
+  genres: string[];
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  logoUrl: string | null;
+  imdbId: string | null;
+  tvdbId: number | null;
+  imdbRating: string | null;
+  imdbRatingSource: "omdb" | "tmdb" | null;
+  voteAverage: number | null;
+  tagline?: string;
+  seasons: UnifiedSeason[];
+  enriched: boolean;
+  progress?: number;
+  episodeLabel?: string;
+};
+
+export type HomeCatalog = {
+  featured: UnifiedTitle | null;
+  continueWatching: UnifiedTitle[];
+  myList: UnifiedTitle[];
+  sciFiAdventure: UnifiedTitle[];
+};
+
+export type WatchEntry = {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  logoUrl: string | null;
+  year: string;
+  progress: number;
+  episodeLabel?: string;
+  at: number;
+};
+
+export type ListEntry = {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  logoUrl: string | null;
+  year: string;
+  at: number;
+};
+
+const TMDB_BASE = "https://api.themoviedb.org/3";
+const TMDB_IMG = "https://image.tmdb.org/t/p";
+const FANART_BASE = "https://webservice.fanart.tv/v3";
+const OMDB_BASE = "https://www.omdbapi.com/";
+const TVMAZE_BASE = "https://api.tvmaze.com";
+
+const CACHE_PREFIX = "samflix:cache:v1:";
+const TTL = {
+  search: 30 * 60 * 1000, // 30m
+  discover: 60 * 60 * 1000, // 1h
+  detail: 24 * 60 * 60 * 1000, // 24h
+  fanartHit: 7 * 24 * 60 * 60 * 1000, // 7d
+  fanartMiss: 24 * 60 * 60 * 1000, // 24h
+  omdbHit: 7 * 24 * 60 * 60 * 1000, // 7d
+  omdbMiss: 6 * 60 * 60 * 1000, // 6h
+  tvmazeHit: 24 * 60 * 60 * 1000, // 24h
+  tvmazeMiss: 6 * 60 * 60 * 1000, // 6h
+};
+
+const GENRE_MAP_PT: Record<number, string> = {
+  28: "Ação",
+  12: "Aventura",
+  16: "Animação",
+  35: "Comédia",
+  80: "Crime",
+  99: "Documentário",
+  18: "Drama",
+  10751: "Família",
+  14: "Fantasia",
+  36: "História",
+  27: "Terror",
+  10402: "Música",
+  9648: "Mistério",
+  10749: "Romance",
+  878: "Ficção científica",
+  10770: "Cinema TV",
+  53: "Suspense",
+  10752: "Guerra",
+  37: "Faroeste",
+  10759: "Ação e Aventura",
+  10762: "Infantil",
+  10763: "Notícias",
+  10764: "Reality",
+  10765: "Sci-Fi e Fantasia",
+  10766: "Novela",
+  10767: "Talk Show",
+  10768: "Guerra e Política",
+};
+
+type CacheEntry<T> = { v: T; exp: number };
+const memoryCache = new Map<string, CacheEntry<unknown>>();
+const preloadedImages = new Set<string>();
+
+function readCache<T>(key: string): T | undefined {
+  const fullKey = `${CACHE_PREFIX}${key}`;
+  const now = Date.now();
+  const mem = memoryCache.get(fullKey);
+  if (mem) {
+    if (mem.exp > now) return mem.v as T;
+    memoryCache.delete(fullKey);
+  }
+  try {
+    const raw = localStorage.getItem(fullKey);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as CacheEntry<T>;
+    if (parsed && typeof parsed.exp === "number" && parsed.exp > now) {
+      memoryCache.set(fullKey, parsed);
+      return parsed.v;
+    }
+    localStorage.removeItem(fullKey);
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function writeCache<T>(key: string, value: T, ttlMs: number): void {
+  const fullKey = `${CACHE_PREFIX}${key}`;
+  const entry: CacheEntry<T> = { v: value, exp: Date.now() + ttlMs };
+  memoryCache.set(fullKey, entry);
+  try {
+    localStorage.setItem(fullKey, JSON.stringify(entry));
+  } catch {
+    // Evict expired or oldest samflix cache entries if quota is hit
+    try {
+      const keys: { k: string; exp: number }[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(CACHE_PREFIX)) continue;
+        let exp = 0;
+        try {
+          exp = (JSON.parse(localStorage.getItem(k) || "{}") as CacheEntry<unknown>).exp || 0;
+        } catch {
+          exp = 0;
+        }
+        keys.push({ k, exp });
+      }
+      keys.sort((a, b) => a.exp - b.exp);
+      for (let i = 0; i < Math.ceil(keys.length / 3); i += 1) {
+        localStorage.removeItem(keys[i].k);
+      }
+      localStorage.setItem(fullKey, JSON.stringify(entry));
+    } catch {
+      // Ignore persistent storage failures
+    }
+  }
+}
+
+export function clearCatalogCache(): number {
+  memoryCache.clear();
+  let removed = 0;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+      removed += 1;
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+
+export function getCacheStats(): { entries: number; memoryEntries: number } {
+  let entries = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_PREFIX)) entries += 1;
+    }
+  } catch {
+    entries = memoryCache.size;
+  }
+  return { entries, memoryEntries: memoryCache.size };
+}
+
+export function preloadImage(url: string | null | undefined): void {
+  if (!url || preloadedImages.has(url) || typeof Image === "undefined") return;
+  preloadedImages.add(url);
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+}
+
+export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w500") =>
+  path ? `${TMDB_IMG}/${size}${path}` : null;
+
+export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w1280") =>
+  path ? `${TMDB_IMG}/${size}${path}` : null;
+
+function stripHtml(input: string | null | undefined): string {
+  if (!input) return "";
+  return input.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function formatRuntime(minutes: number | null | undefined, mediaType: MediaType): string {
+  if (!minutes || !Number.isFinite(minutes) || minutes <= 0) {
+    return mediaType === "tv" ? "Série" : "Duração N/D";
+  }
+  if (mediaType === "tv" || minutes < 60) {
+    return `${Math.round(minutes)} min`;
+  }
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return m > 0 ? `${h}h ${m} min` : `${h}h`;
+}
+
+function normalizeRating(raw: string | number | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str || str.toUpperCase() === "N/A") return null;
+  const num = Number.parseFloat(str);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return `${num.toFixed(1)}/10`;
+}
+
+function tmdbFetch<T>(path: string, params: Record<string, string>, token: string): Promise<T> {
+  if (!token.trim()) {
+    return Promise.reject(new Error("Informe seu token de leitura TMDB nas Configurações."));
+  }
+  const clean = token.trim();
+  const isJwt = clean.includes(".");
+  const qs = new URLSearchParams({ language: "pt-BR", ...params });
+  if (!isJwt) qs.set("api_key", clean);
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (isJwt) headers.Authorization = `Bearer ${clean}`;
+  return fetch(`${TMDB_BASE}${path}?${qs.toString()}`, { headers }).then(async (res) => {
+    if (!res.ok) throw new Error(`TMDB respondeu ${res.status}`);
+    return (await res.json()) as T;
+  });
+}
+
+type TmdbSummaryRaw = {
+  id: number;
+  media_type?: string;
+  title?: string;
+  name?: string;
+  original_title?: string;
+  original_name?: string;
+  overview?: string;
+  release_date?: string;
+  first_air_date?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  vote_average?: number;
+  genre_ids?: number[];
+};
+
+type TmdbDetailRaw = TmdbSummaryRaw & {
+  runtime?: number | null;
+  episode_run_time?: number[];
+  last_air_date?: string | null;
+  in_production?: boolean;
+  status?: string;
+  tagline?: string;
+  genres?: { id: number; name: string }[];
+  external_ids?: {
+    imdb_id?: string | null;
+    tvdb_id?: number | null;
+  };
+  seasons?: {
+    id: number;
+    season_number: number;
+    name: string;
+    episode_count: number;
+    air_date?: string | null;
+  }[];
+};
+
+type TmdbSeasonRaw = {
+  season_number: number;
+  name: string;
+  episodes?: {
+    episode_number: number;
+    name: string;
+    overview: string;
+    still_path?: string | null;
+    air_date?: string | null;
+    runtime?: number | null;
+  }[];
+};
+
+function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType): UnifiedTitle | null {
+  const mediaType = (raw.media_type === "movie" || raw.media_type === "tv" ? raw.media_type : fallbackType) || null;
+  if (!mediaType) return null;
+  const title = raw.title || raw.name || "Sem título";
+  const year = (raw.release_date || raw.first_air_date || "").slice(0, 4);
+  const vote = typeof raw.vote_average === "number" && raw.vote_average > 0 ? raw.vote_average : null;
+  return {
+    id: raw.id,
+    mediaType,
+    title,
+    originalTitle: raw.original_title || raw.original_name,
+    overview: raw.overview || "Sinopse não disponível.",
+    year,
+    yearLabel: year || "Ano N/D",
+    runtimeMinutes: null,
+    runtimeLabel: mediaType === "tv" ? "Série" : "Filme",
+    genres: (raw.genre_ids || []).map((id) => GENRE_MAP_PT[id]).filter(Boolean).slice(0, 3),
+    posterUrl: tmdbPoster(raw.poster_path, "w500"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    logoUrl: null,
+    imdbId: null,
+    tvdbId: null,
+    imdbRating: vote ? normalizeRating(vote) : null,
+    imdbRatingSource: vote ? "tmdb" : null,
+    voteAverage: vote,
+    seasons: [],
+    enriched: false,
+  };
+}
+
+function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
+  const title = raw.title || raw.name || "Sem título";
+  const startYear = (raw.release_date || raw.first_air_date || "").slice(0, 4);
+  const endYear = (raw.last_air_date || "").slice(0, 4);
+  let yearLabel = startYear || "Ano N/D";
+  if (mediaType === "tv" && startYear) {
+    if (raw.in_production) yearLabel = `${startYear} - Atual`;
+    else if (endYear && endYear !== startYear) yearLabel = `${startYear} - ${endYear}`;
+  }
+  const runtimeMinutes =
+    mediaType === "movie"
+      ? raw.runtime || null
+      : raw.episode_run_time && raw.episode_run_time.length
+        ? raw.episode_run_time[0]
+        : null;
+  const vote = typeof raw.vote_average === "number" && raw.vote_average > 0 ? raw.vote_average : null;
+  const seasons: UnifiedSeason[] = (raw.seasons || [])
+    .filter((s) => s.season_number > 0 && s.episode_count > 0)
+    .map((s) => ({
+      seasonNumber: s.season_number,
+      name: s.name || `Temporada ${s.season_number}`,
+      episodeCount: s.episode_count,
+      episodes: [],
+    }));
+  return {
+    id: raw.id,
+    mediaType,
+    title,
+    originalTitle: raw.original_title || raw.original_name,
+    overview: raw.overview || "Sinopse não disponível.",
+    year: startYear,
+    yearLabel,
+    runtimeMinutes,
+    runtimeLabel: formatRuntime(runtimeMinutes, mediaType),
+    genres: (raw.genres || []).map((g) => g.name).filter(Boolean),
+    posterUrl: tmdbPoster(raw.poster_path, "w500"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    logoUrl: null,
+    imdbId: raw.external_ids?.imdb_id || null,
+    tvdbId: raw.external_ids?.tvdb_id || null,
+    imdbRating: vote ? normalizeRating(vote) : null,
+    imdbRatingSource: vote ? "tmdb" : null,
+    voteAverage: vote,
+    tagline: raw.tagline,
+    seasons,
+    enriched: true,
+  };
+}
+
+/**
+ * Fetch transparent logo (hdmovielogo / hdtvlogo) from Fanart.tv.
+ * Movies use tmdb_id; series use tvdb_id.
+ */
+export async function fetchFanartLogo(
+  mediaType: MediaType,
+  tmdbId: number,
+  tvdbId: number | null,
+  fanartKey: string,
+): Promise<string | null> {
+  const key = fanartKey.trim();
+  if (!key) return null;
+  const lookupId = mediaType === "movie" ? tmdbId : tvdbId;
+  if (!lookupId) return null;
+
+  const cacheKey = `fanart:${mediaType}:${lookupId}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const endpoint = mediaType === "movie" ? "movies" : "tv";
+  const url = `${FANART_BASE}/${endpoint}/${lookupId}?api_key=${encodeURIComponent(key)}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      writeCache(cacheKey, null, TTL.fanartMiss);
+      return null;
+    }
+    const data = (await res.json()) as Record<string, { url?: string; lang?: string; likes?: string }[] | undefined>;
+    const candidates =
+      mediaType === "movie"
+        ? data.hdmovielogo || data.movielogo || []
+        : data.hdtvlogo || data.clearlogo || [];
+
+    const pick = (items: { url?: string; lang?: string; likes?: string }[]) => {
+      if (!items.length) return null;
+      const scored = [...items]
+        .filter((i) => typeof i.url === "string" && i.url.length > 0)
+        .sort((a, b) => {
+          const langScore = (lang?: string) => (lang === "pt" ? 3 : lang === "en" ? 2 : lang === "" ? 1 : 0);
+          const diff = langScore(b.lang) - langScore(a.lang);
+          if (diff !== 0) return diff;
+          return (Number(b.likes) || 0) - (Number(a.likes) || 0);
+        });
+      return scored[0]?.url || null;
+    };
+
+    const logo = pick(candidates);
+    writeCache(cacheKey, logo, logo ? TTL.fanartHit : TTL.fanartMiss);
+    if (logo) preloadImage(logo);
+    return logo;
+  } catch {
+    writeCache(cacheKey, null, TTL.fanartMiss);
+    return null;
+  }
+}
+
+/**
+ * Fetch official IMDb rating (formatted as "X.X/10") from OMDb using imdb_id.
+ * Aggressively cached in localStorage to respect daily request limits.
+ */
+export async function fetchOmdbRating(imdbId: string | null, omdbKey: string): Promise<string | null> {
+  const key = omdbKey.trim();
+  if (!imdbId || !key) return null;
+
+  const cacheKey = `omdb:${imdbId}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const url = `${OMDB_BASE}?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(key)}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      writeCache(cacheKey, null, TTL.omdbMiss);
+      return null;
+    }
+    const data = (await res.json()) as { Response?: string; imdbRating?: string };
+    if (data.Response === "False") {
+      writeCache(cacheKey, null, TTL.omdbMiss);
+      return null;
+    }
+    const formatted = normalizeRating(data.imdbRating);
+    writeCache(cacheKey, formatted, formatted ? TTL.omdbHit : TTL.omdbMiss);
+    return formatted;
+  } catch {
+    writeCache(cacheKey, null, TTL.omdbMiss);
+    return null;
+  }
+}
+
+type TvMazeEpisodeRaw = {
+  season: number;
+  number: number | null;
+  name?: string;
+  summary?: string | null;
+  airdate?: string;
+  runtime?: number | null;
+  image?: { medium?: string; original?: string } | null;
+};
+
+/**
+ * Fetch all seasons & episodes for a series from TVMaze using imdb_id.
+ * Route: /lookup/shows?imdb= -> /shows/{id}/episodes
+ * (Public endpoint; does not require an API key.)
+ */
+export async function fetchTvMazeEpisodes(imdbId: string | null): Promise<UnifiedSeason[] | null> {
+  if (!imdbId) return null;
+
+  const cacheKey = `tvmaze:${imdbId}`;
+  const cached = readCache<UnifiedSeason[] | null>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const lookupRes = await fetch(`${TVMAZE_BASE}/lookup/shows?imdb=${encodeURIComponent(imdbId)}`);
+    if (!lookupRes.ok) {
+      writeCache(cacheKey, null, TTL.tvmazeMiss);
+      return null;
+    }
+    const show = (await lookupRes.json()) as { id?: number };
+    if (!show?.id) {
+      writeCache(cacheKey, null, TTL.tvmazeMiss);
+      return null;
+    }
+
+    const epRes = await fetch(`${TVMAZE_BASE}/shows/${show.id}/episodes`);
+    if (!epRes.ok) {
+      writeCache(cacheKey, null, TTL.tvmazeMiss);
+      return null;
+    }
+    const episodes = (await epRes.json()) as TvMazeEpisodeRaw[];
+    const bySeason = new Map<number, UnifiedEpisode[]>();
+    for (const ep of episodes) {
+      if (!ep.season || !ep.number) continue;
+      const list = bySeason.get(ep.season) || [];
+      list.push({
+        seasonNumber: ep.season,
+        episodeNumber: ep.number,
+        name: ep.name || `Episódio ${ep.number}`,
+        overview: stripHtml(ep.summary) || "Sinopse não disponível.",
+        thumbnailUrl: ep.image?.original || ep.image?.medium || null,
+        airDate: ep.airdate,
+        runtimeMinutes: ep.runtime || null,
+        source: "tvmaze",
+      });
+      bySeason.set(ep.season, list);
+    }
+
+    const seasons: UnifiedSeason[] = [...bySeason.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([seasonNumber, list]) => ({
+        seasonNumber,
+        name: `Temporada ${seasonNumber}`,
+        episodeCount: list.length,
+        episodes: list.sort((a, b) => a.episodeNumber - b.episodeNumber),
+      }));
+
+    writeCache(cacheKey, seasons.length ? seasons : null, seasons.length ? TTL.tvmazeHit : TTL.tvmazeMiss);
+    return seasons.length ? seasons : null;
+  } catch {
+    writeCache(cacheKey, null, TTL.tvmazeMiss);
+    return null;
+  }
+}
+
+/**
+ * Fallback/supplement season episodes from TMDB (PT-BR names/overviews + still_path).
+ */
+export async function fetchTmdbSeasonEpisodes(
+  tmdbId: number,
+  seasonNumber: number,
+  token: string,
+  backdropFallback: string | null,
+): Promise<UnifiedEpisode[]> {
+  const cacheKey = `tmdb:season:${tmdbId}:${seasonNumber}`;
+  const cached = readCache<UnifiedEpisode[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const data = await tmdbFetch<TmdbSeasonRaw>(`/tv/${tmdbId}/season/${seasonNumber}`, {}, token);
+    const list: UnifiedEpisode[] = (data.episodes || []).map((ep) => ({
+      seasonNumber,
+      episodeNumber: ep.episode_number,
+      name: ep.name || `Episódio ${ep.episode_number}`,
+      overview: ep.overview || "Sinopse não disponível.",
+      thumbnailUrl: tmdbBackdrop(ep.still_path, "w780") || backdropFallback,
+      airDate: ep.air_date || undefined,
+      runtimeMinutes: ep.runtime || null,
+      source: ep.still_path ? "tmdb" : "fallback",
+    }));
+    writeCache(cacheKey, list, TTL.detail);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Merge TVMaze episodes (preferred source) with TMDB fallback thumbnails/metadata for a given season.
+ */
+export async function getSeasonEpisodes(
+  item: UnifiedTitle,
+  seasonNumber: number,
+  keys: ApiKeys,
+): Promise<UnifiedEpisode[]> {
+  const existingSeason = item.seasons.find((s) => s.seasonNumber === seasonNumber);
+  const tvMazeEps = existingSeason?.episodes || [];
+
+  // If every episode already has a thumbnail, return immediately
+  if (tvMazeEps.length > 0 && tvMazeEps.every((e) => e.thumbnailUrl)) {
+    return tvMazeEps;
+  }
+
+  // Fill missing thumbnails/episodes from TMDB
+  const tmdbEps = await fetchTmdbSeasonEpisodes(item.id, seasonNumber, keys.tmdbToken, item.backdropUrl);
+  if (!tvMazeEps.length) {
+    return tmdbEps;
+  }
+
+  const tmdbByNum = new Map(tmdbEps.map((e) => [e.episodeNumber, e]));
+  return tvMazeEps.map((ep) => {
+    const fb = tmdbByNum.get(ep.episodeNumber);
+    return {
+      ...ep,
+      name: ep.name || fb?.name || `Episódio ${ep.episodeNumber}`,
+      overview: ep.overview && ep.overview !== "Sinopse não disponível." ? ep.overview : fb?.overview || "Sinopse não disponível.",
+      thumbnailUrl: ep.thumbnailUrl || fb?.thumbnailUrl || item.backdropUrl,
+      source: ep.thumbnailUrl ? "tvmaze" : fb?.thumbnailUrl ? "tmdb" : "fallback",
+    };
+  });
+}
+
+async function fetchTmdbDetail(id: number, mediaType: MediaType, token: string): Promise<TmdbDetailRaw> {
+  const cacheKey = `tmdb:detail:${mediaType}:${id}`;
+  const cached = readCache<TmdbDetailRaw>(cacheKey);
+  if (cached) return cached;
+
+  const data = await tmdbFetch<TmdbDetailRaw>(
+    `/${mediaType}/${id}`,
+    { append_to_response: "external_ids" },
+    token,
+  );
+  // If PT-BR synopsis is empty, fallback once to English overview
+  if (!data.overview) {
+    try {
+      const en = await tmdbFetch<{ overview?: string }>(`/${mediaType}/${id}`, { language: "en-US" }, token);
+      if (en.overview) data.overview = en.overview;
+    } catch {
+      // Keep empty
+    }
+  }
+  writeCache(cacheKey, data, TTL.detail);
+  return data;
+}
+
+/**
+ * Search TMDB using the filter chip (all | tv | movie).
+ * Empty query returns trending items for the chosen filter.
+ */
+export async function searchCatalog(query: string, filter: SearchFilter, keys: ApiKeys): Promise<UnifiedTitle[]> {
+  const q = query.trim();
+  const cacheKey = q ? `tmdb:search:${filter}:${q.toLowerCase()}` : `tmdb:trending:${filter}`;
+  const cached = readCache<UnifiedTitle[]>(cacheKey);
+  if (cached) return cached;
+
+  let rows: UnifiedTitle[] = [];
+  if (!q) {
+    const path = filter === "all" ? "/trending/all/week" : `/trending/${filter}/week`;
+    const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(path, {}, keys.tmdbToken);
+    rows = (data.results || [])
+      .map((raw) => mapSummary(raw, filter === "all" ? undefined : filter))
+      .filter((item): item is UnifiedTitle => Boolean(item));
+  } else {
+    const path = filter === "all" ? "/search/multi" : `/search/${filter}`;
+    const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(
+      path,
+      { query: q, include_adult: "false" },
+      keys.tmdbToken,
+    );
+    rows = (data.results || [])
+      .map((raw) => mapSummary(raw, filter === "all" ? undefined : filter))
+      .filter((item): item is UnifiedTitle => Boolean(item));
+  }
+
+  writeCache(cacheKey, rows, TTL.search);
+  for (const item of rows.slice(0, 12)) preloadImage(item.posterUrl);
+  return rows;
+}
+
+/**
+ * Unified resolver: accepts a title name (`query`) or TMDB ID (`id`) and returns
+ * a single enriched UnifiedTitle combining TMDB (+ external_ids), Fanart.tv logo,
+ * OMDb IMDb rating (X.X/10), and TVMaze seasons/episodes for series.
+ */
+export async function resolveCatalogTitle(
+  input: { id?: number; query?: string; mediaType?: MediaType },
+  keys: ApiKeys,
+  options?: { includeEpisodes?: boolean },
+): Promise<UnifiedTitle | null> {
+  let id = input.id;
+  let mediaType = input.mediaType;
+
+  if (!id && input.query?.trim()) {
+    const results = await searchCatalog(input.query.trim(), mediaType || "all", keys);
+    const first = results[0];
+    if (!first) return null;
+    id = first.id;
+    mediaType = first.mediaType;
+  }
+
+  if (!id) return null;
+
+  // Resolve mediaType if caller only passed an id
+  let detailRaw: TmdbDetailRaw | null = null;
+  if (mediaType) {
+    detailRaw = await fetchTmdbDetail(id, mediaType, keys.tmdbToken);
+  } else {
+    try {
+      detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+      mediaType = "movie";
+    } catch {
+      detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
+      mediaType = "tv";
+    }
+  }
+
+  const unified = mapDetail(detailRaw, mediaType);
+  preloadImage(unified.backdropUrl);
+  preloadImage(unified.posterUrl);
+
+  const includeEpisodes = options?.includeEpisodes ?? true;
+
+  // Run Fanart.tv, OMDb and TVMaze in parallel using TMDB external_ids
+  const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
+    fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+    fetchOmdbRating(unified.imdbId, keys.omdbKey),
+    includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
+  ]);
+
+  unified.logoUrl = logoUrl;
+  if (omdbRating) {
+    unified.imdbRating = omdbRating;
+    unified.imdbRatingSource = "omdb";
+  }
+
+  if (tvMazeSeasons && tvMazeSeasons.length > 0) {
+    // Merge TVMaze episodes with TMDB season count/names safely
+    const tmdbSeasonNames = new Map(unified.seasons.map((s) => [s.seasonNumber, s.name]));
+    unified.seasons = tvMazeSeasons.map((s) => ({
+      ...s,
+      name: tmdbSeasonNames.get(s.seasonNumber) || s.name,
+    }));
+  }
+
+  return unified;
+}
+
+async function fetchDiscover(path: string, params: Record<string, string>, mediaType: MediaType, token: string): Promise<UnifiedTitle[]> {
+  const key = `tmdb:discover:${path}:${JSON.stringify(params)}`;
+  const cached = readCache<UnifiedTitle[]>(key);
+  if (cached) return cached;
+
+  const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(path, params, token);
+  const rows = (data.results || [])
+    .map((raw) => mapSummary(raw, mediaType))
+    .filter((item): item is UnifiedTitle => Boolean(item));
+  writeCache(key, rows, TTL.discover);
+  return rows;
+}
+
+function hydrateLocalEntry(entry: WatchEntry | ListEntry, progress?: number, episodeLabel?: string): UnifiedTitle {
+  return {
+    id: entry.id,
+    mediaType: entry.mediaType,
+    title: entry.title,
+    overview: "",
+    year: entry.year || "",
+    yearLabel: entry.year || "",
+    runtimeMinutes: null,
+    runtimeLabel: entry.mediaType === "tv" ? "Série" : "Filme",
+    genres: [],
+    posterUrl: entry.posterUrl,
+    backdropUrl: entry.backdropUrl,
+    logoUrl: entry.logoUrl,
+    imdbId: null,
+    tvdbId: null,
+    imdbRating: null,
+    imdbRatingSource: null,
+    voteAverage: null,
+    seasons: [],
+    enriched: false,
+    progress,
+    episodeLabel,
+  };
+}
+
+/**
+ * Load all home carousels:
+ * - Featured Hero Banner (enriched with external_ids + Fanart.tv logo + OMDb rating)
+ * - Continuar assistindo (local watch history or TMDB trending fallback)
+ * - Minha lista (localStorage saved list or empty/fallback handled cleanly)
+ * - Filmes de ficção e aventura (TMDB discover genres 878,12)
+ */
+export async function loadHomeCatalog(
+  keys: ApiKeys,
+  watchHistory: WatchEntry[],
+  savedList: ListEntry[],
+): Promise<HomeCatalog> {
+  const [trending, sciFiMovies] = await Promise.all([
+    searchCatalog("", "all", keys),
+    fetchDiscover(
+      "/discover/movie",
+      { with_genres: "878,12", sort_by: "popularity.desc", include_adult: "false" },
+      "movie",
+      keys.tmdbToken,
+    ),
+  ]);
+
+  const continueWatching: UnifiedTitle[] = watchHistory.length
+    ? watchHistory.slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
+    : trending.slice(0, 10);
+
+  const myList: UnifiedTitle[] = savedList.map((entry) => hydrateLocalEntry(entry));
+
+  // Pick featured title: prefer first trending item with backdrop, fallback to first item
+  const heroCandidate =
+    trending.find((t) => t.backdropUrl) ||
+    sciFiMovies.find((t) => t.backdropUrl) ||
+    continueWatching.find((t) => t.backdropUrl) ||
+    trending[0] ||
+    sciFiMovies[0] ||
+    continueWatching[0] ||
+    null;
+
+  let featured: UnifiedTitle | null = heroCandidate;
+  if (heroCandidate) {
+    try {
+      const enriched = await resolveCatalogTitle(
+        { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
+        keys,
+        { includeEpisodes: false },
+      );
+      if (enriched) featured = enriched;
+    } catch {
+      featured = heroCandidate;
+    }
+  }
+
+  for (const item of sciFiMovies.slice(0, 8)) preloadImage(item.posterUrl);
+  if (featured) {
+    preloadImage(featured.backdropUrl);
+    preloadImage(featured.logoUrl);
+  }
+
+  return {
+    featured,
+    continueWatching,
+    myList,
+    sciFiAdventure: sciFiMovies.slice(0, 12),
+  };
+}

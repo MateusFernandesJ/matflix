@@ -36,9 +36,12 @@ npx wrangler deploy
    Nao use Root directory `/`: a instalacao automatica de dependencias roda na raiz do repo, onde nao ha `package.json`, e falha antes do build command.
    Se ainda vir "packages field missing or empty", confirme que a branch selecionada e `cloudflare-worker` e limpe o cache de build (Retry deployment -> Clear build cache).
 4. Em Variables and Secrets, defina:
-   - `VITE_API_BASE`
+   - `VITE_API_BASE` (ex.: https://api.ascenda.digital)
    - `VITE_API_KEY`
    - `VITE_TMDB_TOKEN`
+   - `VITE_FANART_KEY` (opcional)
+   - `VITE_OMDB_KEY` (opcional)
+   - `VITE_TVMAZE_KEY` (opcional)
 5. Salve e aguarde o build.
 
 ## Observacoes
