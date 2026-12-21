@@ -775,6 +775,20 @@ export function App() {
                     {(logo) => <img class="hero-logo" src={logo()} alt={hero().title} />}
                   </Show>
 
+                  <div class="hero-meta">
+                    <span>{hero().mediaType === "tv" ? "Série" : "Filme"}</span>
+                    <span class="hero-meta__sep">•</span>
+                    <Show when={hero().genres.length > 0}>
+                      <span>{hero().genres.slice(0, 2).join(" • ")}</span>
+                      <span class="hero-meta__sep">•</span>
+                    </Show>
+                    <span>{hero().year}</span>
+                    <Show when={hero().runtimeLabel && hero().runtimeLabel !== "N/D"}>
+                      <span class="hero-meta__sep">•</span>
+                      <span>{hero().runtimeLabel}</span>
+                    </Show>
+                  </div>
+
                   <p class="hero-overview">{hero().overview || "Sinopse não disponível."}</p>
 
                   <div class="hero-actions">

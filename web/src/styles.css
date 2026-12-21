@@ -340,6 +340,19 @@
   text-shadow: 0 4px 24px var(--shadow-soft);
 }
 
+.hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink-muted-72);
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.hero-meta__sep {
+  color: var(--ink-muted-50);
+}
+
 .hero-overview {
   margin: 0;
   font-size: 16px;
