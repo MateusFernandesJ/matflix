@@ -13,6 +13,9 @@ use serde_json::json;
 
 use crate::catalog::sync_catalog;
 use crate::error::AppError;
+use crate::providers::{
+    fetch_aniskip, resolve_anime_meta, resolve_external_streams, rewrite_m3u8, verify_url_sig,
+};
 use crate::range::{parse_range, RangeParse};
 use crate::selection::{
     get_episodes, get_seasons, load_selection_file, next_episodes, refresh_selection,
@@ -88,33 +91,196 @@ pub async fn search(
     })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct StreamQuery {
+    #[serde(default)]
+    anime: Option<u8>,
+    #[serde(default)]
+    imdb_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
 pub async fn movie_streams(
     State(state): State<AppState>,
     Path(tmdb_id): Path<i64>,
+    Query(q): Query<StreamQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let tg = require_tg(&state)?;
     if tmdb_id <= 0 {
         return Err(AppError::BadRequest("invalid tmdb_id".into()));
     }
-    let streams = resolve_movie_streams(&tg, &state.db, tmdb_id).await?;
-    Ok(Json(json!({ "tmdb_id": tmdb_id, "streams": streams })))
+    if q.anime == Some(1) {
+        let streams = resolve_external_streams(
+            &state.http,
+            &state.ext_streams,
+            tmdb_id,
+            q.imdb_id.as_deref(),
+            q.title.as_deref(),
+            None,
+        )
+        .await;
+        return Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "anime", "streams": streams })));
+    }
+
+    let fenix_result = match state.tg.clone() {
+        Some(tg) => resolve_movie_streams(&tg, &state.db, tmdb_id).await,
+        None => Err(AppError::NotImplemented("telegram unavailable".into())),
+    };
+    match fenix_result {
+        Ok(streams) if !streams.is_empty() => {
+            Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": streams })))
+        }
+        err_or_empty => {
+            if let Err(ref e) = err_or_empty {
+                tracing::warn!(tmdb_id, "fenix movie failed, trying fallback providers: {e:?}");
+            }
+            let fallback = resolve_external_streams(
+                &state.http,
+                &state.ext_streams,
+                tmdb_id,
+                q.imdb_id.as_deref(),
+                q.title.as_deref(),
+                None,
+            )
+            .await;
+            if !fallback.is_empty() {
+                return Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fallback", "streams": fallback })));
+            }
+            match err_or_empty {
+                Ok(empty) => Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": empty }))),
+                Err(e) => Err(e),
+            }
+        }
+    }
 }
 
 pub async fn episode_streams(
     State(state): State<AppState>,
     Path((series_id, season, episode)): Path<(i64, i32, i32)>,
+    Query(q): Query<StreamQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let tg = require_tg(&state)?;
     if series_id <= 0 || season < 0 || episode <= 0 {
         return Err(AppError::BadRequest("invalid series/season/episode".into()));
     }
-    let streams = resolve_episode_streams(&tg, &state.db, series_id, season, episode).await?;
-    Ok(Json(json!({
-        "series_id": series_id,
-        "season": season,
-        "episode": episode,
-        "streams": streams,
-    })))
+    if q.anime == Some(1) {
+        let streams = resolve_external_streams(
+            &state.http,
+            &state.ext_streams,
+            series_id,
+            q.imdb_id.as_deref(),
+            q.title.as_deref(),
+            Some((season, episode)),
+        )
+        .await;
+        return Ok(Json(json!({
+            "series_id": series_id,
+            "season": season,
+            "episode": episode,
+            "provider": "anime",
+            "streams": streams,
+        })));
+    }
+
+    let fenix_result = match state.tg.clone() {
+        Some(tg) => resolve_episode_streams(&tg, &state.db, series_id, season, episode).await,
+        None => Err(AppError::NotImplemented("telegram unavailable".into())),
+    };
+    match fenix_result {
+        Ok(streams) if !streams.is_empty() => Ok(Json(json!({
+            "series_id": series_id,
+            "season": season,
+            "episode": episode,
+            "provider": "fenix",
+            "streams": streams,
+        }))),
+        err_or_empty => {
+            if let Err(ref e) = err_or_empty {
+                tracing::warn!(series_id, season, episode, "fenix episode failed, trying fallback providers: {e:?}");
+            }
+            let fallback = resolve_external_streams(
+                &state.http,
+                &state.ext_streams,
+                series_id,
+                q.imdb_id.as_deref(),
+                q.title.as_deref(),
+                Some((season, episode)),
+            )
+            .await;
+            if !fallback.is_empty() {
+                return Ok(Json(json!({
+                    "series_id": series_id,
+                    "season": season,
+                    "episode": episode,
+                    "provider": "fallback",
+                    "streams": fallback,
+                })));
+            }
+            match err_or_empty {
+                Ok(empty) => Ok(Json(json!({
+                    "series_id": series_id,
+                    "season": season,
+                    "episode": episode,
+                    "provider": "fenix",
+                    "streams": empty,
+                }))),
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+pub async fn anime_movie_streams(
+    State(state): State<AppState>,
+    Path(tmdb_id): Path<i64>,
+    Query(mut q): Query<StreamQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    q.anime = Some(1);
+    movie_streams(State(state), Path(tmdb_id), Query(q)).await
+}
+
+pub async fn anime_episode_streams(
+    State(state): State<AppState>,
+    Path((series_id, season, episode)): Path<(i64, i32, i32)>,
+    Query(mut q): Query<StreamQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    q.anime = Some(1);
+    episode_streams(State(state), Path((series_id, season, episode)), Query(q)).await
+}
+
+#[derive(Deserialize)]
+pub struct AnimeResolveQuery {
+    q: String,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+}
+
+pub async fn anime_resolve(
+    State(state): State<AppState>,
+    Query(query): Query<AnimeResolveQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if query.q.trim().is_empty() {
+        return Err(AppError::BadRequest("missing q".into()));
+    }
+    let meta = resolve_anime_meta(&state.http, &state.ext_streams, &query.q, query.tmdb_id).await;
+    Ok(Json(json!(meta)))
+}
+
+#[derive(Deserialize, Default)]
+pub struct SkipQuery {
+    #[serde(default)]
+    length: Option<f64>,
+}
+
+pub async fn anime_skip_times(
+    State(state): State<AppState>,
+    Path((mal_id, episode)): Path<(i64, i32)>,
+    Query(q): Query<SkipQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if mal_id <= 0 || episode <= 0 {
+        return Err(AppError::BadRequest("invalid mal_id or episode".into()));
+    }
+    let resp = fetch_aniskip(&state.http, mal_id, episode, q.length.unwrap_or(0.0)).await;
+    Ok(Json(json!(resp)))
 }
 
 pub async fn series_seasons(
@@ -276,6 +442,173 @@ pub async fn stream_proxy(
     };
     Ok(builder
         .body(Body::from_stream(body_stream))
+        .map_err(|e| AppError::Internal(e.to_string()))?)
+}
+
+pub async fn ext_stream_proxy(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::NotFound);
+    }
+    let ext = state.ext_streams.get(&token).await.ok_or(AppError::NotFound)?;
+    let mut req = state.http.request(
+        if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET },
+        &ext.url,
+    );
+    if let Some(ref r) = ext.referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(ref o) = ext.origin {
+        req = req.header(reqwest::header::ORIGIN, o);
+    }
+    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::RANGE, range);
+    }
+    let upstream = req
+        .timeout(std::time::Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("upstream stream error: {e}")))?;
+
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut builder = Response::builder().status(status);
+    for h in ["content-type", "content-length", "content-range", "accept-ranges", "etag"] {
+        if let Some(val) = upstream.headers().get(h).and_then(|v| v.to_str().ok()) {
+            builder = builder.header(h, val);
+        }
+    }
+    if method == Method::HEAD {
+        return Ok(builder.body(Body::empty()).unwrap());
+    }
+    let stream = upstream.bytes_stream().map(|res| {
+        res.map_err(|e| std::io::Error::other(format!("upstream read error: {e}")))
+    });
+    Ok(builder
+        .body(Body::from_stream(stream))
+        .map_err(|e| AppError::Internal(e.to_string()))?)
+}
+
+#[derive(Deserialize, Default)]
+pub struct HlsQuery {
+    #[serde(default)]
+    u: Option<String>,
+    #[serde(default)]
+    s: Option<String>,
+}
+
+pub async fn hls_stream_proxy(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<HlsQuery>,
+    method: Method,
+) -> Result<Response, AppError> {
+    if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::NotFound);
+    }
+    let ext = state.ext_streams.get(&token).await.ok_or(AppError::NotFound)?;
+    let target_url = match (q.u, q.s) {
+        (Some(u), Some(sig)) => {
+            if !verify_url_sig(&state.hls_secret, &token, &u, &sig) {
+                return Err(AppError::BadRequest("invalid hls signature".into()));
+            }
+            u
+        }
+        (None, None) => ext.url.clone(),
+        _ => return Err(AppError::BadRequest("missing hls signature".into())),
+    };
+
+    let mut attempt = 0u8;
+    let upstream = loop {
+        let mut req = state.http.get(&target_url);
+        if let Some(ref r) = ext.referer {
+            req = req.header(reqwest::header::REFERER, r);
+        }
+        if let Some(ref o) = ext.origin {
+            req = req.header(reqwest::header::ORIGIN, o);
+        }
+        let resp = req
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("hls upstream error: {e}")))?;
+
+        let st = resp.status();
+        let len_zero = resp
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s == "0");
+        if (!st.is_success() || len_zero) && attempt == 0 {
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            continue;
+        }
+        break resp;
+    };
+
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !upstream.status().is_success() {
+        return Ok(Response::builder().status(status).body(Body::empty()).unwrap());
+    }
+
+    let final_url = upstream.url().to_string();
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let is_playlist = content_type.contains("mpegurl")
+        || content_type.contains("m3u")
+        || final_url.contains(".m3u8")
+        || target_url.contains("master.txt")
+        || target_url.contains("hls.php");
+
+    if is_playlist {
+        let text = upstream
+            .text()
+            .await
+            .map_err(|e| AppError::Internal(format!("hls playlist read error: {e}")))?;
+        if text.trim().is_empty() {
+            return Ok(Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::empty()).unwrap());
+        }
+        if text.trim_start().starts_with("#EXTM3U") {
+            let rewritten = rewrite_m3u8(&text, &final_url, &token, &state.hls_secret);
+            return Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(if method == Method::HEAD { Body::empty() } else { Body::from(rewritten) })
+                .unwrap());
+        }
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(if method == Method::HEAD { Body::empty() } else { Body::from(text) })
+            .unwrap());
+    }
+
+    let mut builder = Response::builder().status(status);
+    if !content_type.is_empty() {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    } else {
+        builder = builder.header(header::CONTENT_TYPE, "video/mp2t");
+    }
+    if let Some(len) = upstream.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()) {
+        builder = builder.header(header::CONTENT_LENGTH, len);
+    }
+    if method == Method::HEAD {
+        return Ok(builder.body(Body::empty()).unwrap());
+    }
+    let stream = upstream.bytes_stream().map(|res| {
+        res.map_err(|e| std::io::Error::other(format!("hls segment error: {e}")))
+    });
+    Ok(builder
+        .body(Body::from_stream(stream))
         .map_err(|e| AppError::Internal(e.to_string()))?)
 }
 

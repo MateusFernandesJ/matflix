@@ -4,6 +4,7 @@ mod catalog;
 mod config;
 mod db;
 mod error;
+mod providers;
 mod range;
 mod selection;
 mod telegram;
@@ -32,6 +33,9 @@ pub struct AppState {
     pub tg: Option<Arc<telegram::Telegram>>,
     pub tg_error: Option<String>,
     pub stream_sem: Arc<Semaphore>,
+    pub http: reqwest::Client,
+    pub ext_streams: providers::ExtStore,
+    pub hls_secret: [u8; 32],
 }
 
 /// CORS is intentionally opt-in. The API key is sent by browsers, so wildcard
@@ -142,17 +146,26 @@ async fn serve() -> anyhow::Result<()> {
 
     let db = Arc::new(Db::open(&cfg.db_path)?);
 
+    let mut hls_secret = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut hls_secret);
+    let http = providers::build_http_client()?;
+    let ext_streams = providers::ExtStore::default();
+
     let state = AppState {
         cfg: cfg.clone(),
         db: db.clone(),
         tg,
         tg_error,
         stream_sem: Arc::new(Semaphore::new(cfg.max_concurrent_streams)),
+        http,
+        ext_streams: ext_streams.clone(),
+        hls_secret,
     };
 
     // Periodic cleanup of expired stream selections.
     {
         let db = db.clone();
+        let ext = ext_streams.clone();
         let ttl = cfg.stream_token_ttl_secs;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(600));
@@ -163,6 +176,10 @@ async fn serve() -> anyhow::Result<()> {
                     if n > 0 {
                         tracing::info!("removed {n} expired stream selections");
                     }
+                }
+                let removed_ext = ext.cleanup(3600).await;
+                if removed_ext > 0 {
+                    tracing::info!("removed {removed_ext} expired external streams");
                 }
             }
         });
@@ -177,6 +194,13 @@ async fn serve() -> anyhow::Result<()> {
             "/series/{series_id}/streams/{season}/{episode}",
             get(api::episode_streams),
         )
+        .route("/anime/movies/{tmdb_id}/streams", get(api::anime_movie_streams))
+        .route(
+            "/anime/series/{series_id}/streams/{season}/{episode}",
+            get(api::anime_episode_streams),
+        )
+        .route("/anime/resolve", get(api::anime_resolve))
+        .route("/anime/skip-times/{mal_id}/{episode}", get(api::anime_skip_times))
         .route("/series/{series_id}/seasons", get(api::series_seasons))
         .route("/seasons/{season_id}/episodes", get(api::season_episodes))
         .route("/series/{series_id}/next", get(api::series_next))
@@ -188,6 +212,8 @@ async fn serve() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(api::health))
         .nest("/api", protected)
+        .route("/stream/ext/{token}", get(api::ext_stream_proxy).head(api::ext_stream_proxy))
+        .route("/stream/hls/{token}", get(api::hls_stream_proxy).head(api::hls_stream_proxy))
         .route("/stream/{token}", get(api::stream_proxy).head(api::stream_proxy))
         .fallback(api::not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), cors))
