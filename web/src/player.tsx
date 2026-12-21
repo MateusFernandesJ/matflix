@@ -1,3 +1,4 @@
+import Hls from "hls.js";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { bytes, streamUrl, type Settings, type Stream } from "./api";
 import type { UnifiedEpisode } from "./catalog";
@@ -59,6 +60,7 @@ export function Player(props: Props) {
   let trackEl!: HTMLDivElement;
   let volTrackEl!: HTMLDivElement;
   let barPlayBtn!: HTMLButtonElement;
+  let hlsInstance: Hls | null = null;
   let hideTimer: number | undefined;
   let retries = 0;
   let pendingResume: number | null = null;
@@ -320,6 +322,36 @@ export function Player(props: Props) {
     scheduleHide();
   };
 
+  const attachVideoSource = (source: string) => {
+    if (hlsInstance) {
+      hlsInstance.destroy();
+      hlsInstance = null;
+    }
+    const isHls =
+      source.includes("/stream/hls/") ||
+      props.stream.mime_type.toLowerCase().includes("mpegurl") ||
+      source.includes(".m3u8");
+    if (isHls && !video.canPlayType("application/vnd.apple.mpegurl") && Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+      hlsInstance = hls;
+      hls.loadSource(source);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          if (retries < 3) retryPlayback(false);
+          else {
+            setBuffering(false);
+            setPlaying(false);
+            setErrorMsg("Falha ao reproduzir stream HLS. Tente outra fonte.");
+          }
+        }
+      });
+      return;
+    }
+    video.src = source;
+    video.load();
+  };
+
   const retryPlayback = (manual = false) => {
     if (!video) return;
     if (manual) retries = 0;
@@ -328,8 +360,7 @@ export function Player(props: Props) {
     if (cur > 1) pendingResume = cur;
     setErrorMsg("");
     setBuffering(true);
-    video.src = streamUrl(props.settings, props.stream);
-    video.load();
+    attachVideoSource(streamUrl(props.settings, props.stream));
     video.play().catch(() => undefined);
   };
 
@@ -365,14 +396,13 @@ export function Player(props: Props) {
           }
         }
 
-        video.src = source;
+        attachVideoSource(source);
         untrack(() => {
           video.playbackRate = speed();
           video.defaultPlaybackRate = speed();
           video.volume = volume();
           video.muted = muted();
         });
-        video.load();
         video.play().catch(() => {
           setBuffering(false);
           setPlaying(false);
@@ -518,6 +548,10 @@ export function Player(props: Props) {
     window.addEventListener("pointermove", onPointerMove);
 
     onCleanup(() => {
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
       window.clearTimeout(hideTimer);
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("webkitfullscreenchange", onFsChange);

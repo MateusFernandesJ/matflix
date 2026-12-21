@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "solid-js": "^1.9.9"
   },
   "devDependencies": {
@@ -18,6 +19,8 @@
     "vite-plugin-solid": "^2.11.6"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

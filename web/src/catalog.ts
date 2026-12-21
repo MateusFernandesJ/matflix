@@ -1,6 +1,6 @@
 import { notifyUnauthorized, type MediaType, type Settings } from "./api";
 
-export type SearchFilter = "all" | "tv" | "movie";
+export type SearchFilter = "all" | "tv" | "movie" | "anime";
 
 export type ApiKeys = Pick<Settings, "tmdbToken" | "fanartKey" | "omdbKey" | "tvmazeKey">;
 
@@ -42,6 +42,7 @@ export type UnifiedTitle = {
   imdbRatingSource: "omdb" | "tmdb" | null;
   voteAverage: number | null;
   tagline?: string;
+  isAnime?: boolean;
   seasons: UnifiedSeason[];
   enriched: boolean;
   progress?: number;
@@ -67,6 +68,7 @@ export type WatchEntry = {
   year: string;
   progress: number;
   episodeLabel?: string;
+  isAnime?: boolean;
   at: number;
 };
 
@@ -78,6 +80,7 @@ export type ListEntry = {
   backdropUrl: string | null;
   logoUrl: string | null;
   year: string;
+  isAnime?: boolean;
   at: number;
 };
 
@@ -288,6 +291,7 @@ type TmdbSummaryRaw = {
   name?: string;
   original_title?: string;
   original_name?: string;
+  original_language?: string;
   overview?: string;
   release_date?: string;
   first_air_date?: string;
@@ -331,7 +335,13 @@ type TmdbSeasonRaw = {
   }[];
 };
 
-function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType): UnifiedTitle | null {
+function isAnimeRaw(raw: TmdbSummaryRaw | TmdbDetailRaw): boolean {
+  const lang = (raw.original_language || "").toLowerCase();
+  const gids = raw.genre_ids || ("genres" in raw && raw.genres ? raw.genres.map((g) => g.id) : []);
+  return lang === "ja" && gids.includes(16);
+}
+
+function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = false): UnifiedTitle | null {
   const mediaType = (raw.media_type === "movie" || raw.media_type === "tv" ? raw.media_type : fallbackType) || null;
   if (!mediaType) return null;
   const title = raw.title || raw.name || "Sem título";
@@ -356,6 +366,7 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType): UnifiedTitle
     imdbRating: vote ? normalizeRating(vote) : null,
     imdbRatingSource: vote ? "tmdb" : null,
     voteAverage: vote,
+    isAnime: forceAnime || isAnimeRaw(raw),
     seasons: [],
     enriched: false,
   };
@@ -405,6 +416,7 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
     imdbRatingSource: vote ? "tmdb" : null,
     voteAverage: vote,
     tagline: raw.tagline,
+    isAnime: isAnimeRaw(raw),
     seasons,
     enriched: true,
   };
@@ -693,21 +705,32 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
 
   let rows: UnifiedTitle[] = [];
   if (!q) {
-    const path = filter === "all" ? "/trending/all/week" : `/trending/${filter}/week`;
-    const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(path, {}, keys.tmdbToken);
-    rows = (data.results || [])
-      .map((raw) => mapSummary(raw, filter === "all" ? undefined : filter))
-      .filter((item): item is UnifiedTitle => Boolean(item));
+    if (filter === "anime") {
+      rows = await fetchDiscover(
+        "/discover/tv",
+        { with_genres: "16", with_original_language: "ja", sort_by: "popularity.desc", include_adult: "false" },
+        "tv",
+        keys.tmdbToken,
+        true,
+      );
+    } else {
+      const path = filter === "all" ? "/trending/all/week" : `/trending/${filter}/week`;
+      const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(path, {}, keys.tmdbToken);
+      rows = (data.results || [])
+        .map((raw) => mapSummary(raw, filter === "all" ? undefined : filter))
+        .filter((item): item is UnifiedTitle => Boolean(item));
+    }
   } else {
-    const path = filter === "all" ? "/search/multi" : `/search/${filter}`;
+    const path = filter === "all" || filter === "anime" ? "/search/multi" : `/search/${filter}`;
     const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(
       path,
       { query: q, include_adult: "false" },
       keys.tmdbToken,
     );
     rows = (data.results || [])
-      .map((raw) => mapSummary(raw, filter === "all" ? undefined : filter))
+      .map((raw) => mapSummary(raw, filter === "all" || filter === "anime" ? undefined : filter))
       .filter((item): item is UnifiedTitle => Boolean(item));
+    if (filter === "anime") rows = rows.filter((item) => item.isAnime);
   }
 
   writeCache(cacheKey, rows, TTL.search);
@@ -783,17 +806,84 @@ export async function resolveCatalogTitle(
   return unified;
 }
 
-async function fetchDiscover(path: string, params: Record<string, string>, mediaType: MediaType, token: string): Promise<UnifiedTitle[]> {
-  const key = `tmdb:discover:${path}:${JSON.stringify(params)}`;
+async function fetchDiscover(
+  path: string,
+  params: Record<string, string>,
+  mediaType: MediaType,
+  token: string,
+  forceAnime = false,
+): Promise<UnifiedTitle[]> {
+  const key = `tmdb:discover:${path}:${JSON.stringify(params)}:${forceAnime ? "a" : "n"}`;
   const cached = readCache<UnifiedTitle[]>(key);
   if (cached) return cached;
 
   const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(path, params, token);
   const rows = (data.results || [])
-    .map((raw) => mapSummary(raw, mediaType))
+    .map((raw) => mapSummary(raw, mediaType, forceAnime))
     .filter((item): item is UnifiedTitle => Boolean(item));
   writeCache(key, rows, TTL.discover);
   return rows;
+}
+
+export async function loadCatalogPage(
+  tab: "all" | "tv" | "movie" | "anime",
+  page: number,
+  keys: ApiKeys,
+): Promise<{ items: UnifiedTitle[]; hasMore: boolean }> {
+  const p = String(Math.max(1, page));
+  const base = { sort_by: "popularity.desc", include_adult: "false", page: p };
+
+  if (tab === "anime") {
+    const [tvAnimes, movieAnimes] = await Promise.all([
+      fetchDiscover("/discover/tv", { with_genres: "16", with_original_language: "ja", ...base }, "tv", keys.tmdbToken, true),
+      fetchDiscover("/discover/movie", { with_genres: "16", with_original_language: "ja", ...base }, "movie", keys.tmdbToken, true),
+    ]);
+    const items: UnifiedTitle[] = [];
+    const maxLen = Math.max(tvAnimes.length, movieAnimes.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (tvAnimes[i]) items.push(tvAnimes[i]);
+      if (movieAnimes[i]) items.push(movieAnimes[i]);
+    }
+    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
+    return { items, hasMore: items.length > 0 && page < 25 };
+  }
+
+  if (tab === "tv") {
+    const items = await fetchDiscover(
+      "/discover/tv",
+      { without_genres: "16", ...base },
+      "tv",
+      keys.tmdbToken,
+    );
+    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
+    return { items, hasMore: items.length > 0 && page < 25 };
+  }
+
+  if (tab === "movie") {
+    const items = await fetchDiscover(
+      "/discover/movie",
+      { without_genres: "16", ...base },
+      "movie",
+      keys.tmdbToken,
+    );
+    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
+    return { items, hasMore: items.length > 0 && page < 25 };
+  }
+
+  const [movies, series, animes] = await Promise.all([
+    fetchDiscover("/discover/movie", { without_genres: "16", ...base }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/tv", { without_genres: "16", ...base }, "tv", keys.tmdbToken),
+    fetchDiscover("/discover/tv", { with_genres: "16", with_original_language: "ja", ...base }, "tv", keys.tmdbToken, true),
+  ]);
+  const items: UnifiedTitle[] = [];
+  const maxLen = Math.max(movies.length, series.length, animes.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (movies[i]) items.push(movies[i]);
+    if (series[i]) items.push(series[i]);
+    if (animes[i] && i % 2 === 0) items.push(animes[i]);
+  }
+  for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
+  return { items, hasMore: items.length > 0 && page < 25 };
 }
 
 function hydrateLocalEntry(entry: WatchEntry | ListEntry, progress?: number, episodeLabel?: string): UnifiedTitle {
@@ -815,6 +905,7 @@ function hydrateLocalEntry(entry: WatchEntry | ListEntry, progress?: number, epi
     imdbRating: null,
     imdbRatingSource: null,
     voteAverage: null,
+    isAnime: entry.isAnime,
     seasons: [],
     enriched: false,
     progress,
@@ -839,6 +930,8 @@ export async function loadHomeCatalog(
     trendingAll,
     trendingMovies,
     trendingSeries,
+    animeSeries,
+    animeMovies,
     actionMovies,
     comedyMovies,
     dramaMovies,
@@ -849,12 +942,14 @@ export async function loadHomeCatalog(
     searchCatalog("", "all", keys),
     searchCatalog("", "movie", keys),
     searchCatalog("", "tv", keys),
-    fetchDiscover("/discover/movie", { with_genres: "28", ...genreParams }, "movie", keys.tmdbToken),
-    fetchDiscover("/discover/movie", { with_genres: "35", ...genreParams }, "movie", keys.tmdbToken),
-    fetchDiscover("/discover/movie", { with_genres: "18", ...genreParams }, "movie", keys.tmdbToken),
-    fetchDiscover("/discover/movie", { with_genres: "27", ...genreParams }, "movie", keys.tmdbToken),
-    fetchDiscover("/discover/movie", { with_genres: "878,12", ...genreParams }, "movie", keys.tmdbToken),
-    fetchDiscover("/discover/movie", { with_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/tv", { with_genres: "16", with_original_language: "ja", ...genreParams }, "tv", keys.tmdbToken, true),
+    fetchDiscover("/discover/movie", { with_genres: "16", with_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken, true),
+    fetchDiscover("/discover/movie", { with_genres: "28", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "35", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "18", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "27", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+    fetchDiscover("/discover/movie", { with_genres: "16", without_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken),
   ]);
 
   const continueWatching: UnifiedTitle[] = watchHistory.length
@@ -864,8 +959,10 @@ export async function loadHomeCatalog(
   const myList: UnifiedTitle[] = savedList.map((entry) => hydrateLocalEntry(entry));
 
   const rows: HomeCatalogRow[] = [
-    { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.slice(0, 18) },
-    { key: "trending-series", title: "Séries em alta", items: trendingSeries.slice(0, 18) },
+    { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+    { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+    { key: "anime-series", title: "Animes em alta", items: animeSeries.slice(0, 18) },
+    { key: "anime-movies", title: "Filmes de anime", items: animeMovies.slice(0, 18) },
     { key: "action", title: "Ação", items: actionMovies.slice(0, 18) },
     { key: "comedy", title: "Comédia", items: comedyMovies.slice(0, 18) },
     { key: "drama", title: "Drama", items: dramaMovies.slice(0, 18) },

@@ -6,6 +6,7 @@ import {
   fetchTitleExtras,
   getCacheStats,
   getSeasonEpisodes,
+  loadCatalogPage,
   loadHomeCatalog,
   preloadImage,
   resolveCatalogTitle,
@@ -42,7 +43,7 @@ import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
 
 type View = "home" | "search" | "detail" | "admin" | "notfound";
-type NavFilter = "all" | "tv" | "movie" | "mylist";
+type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
 type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
 
 const LEGACY_SETTINGS_KEY = "samflix:settings";
@@ -92,6 +93,10 @@ const pickPreferredStream = (streams: Stream[]) => {
 export function App() {
   const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
+  const [catalogReady, setCatalogReady] = createSignal(false);
+  const [splashExiting, setSplashExiting] = createSignal(false);
+  const [splashHidden, setSplashHidden] = createSignal(false);
+  let splashLogoRef: HTMLImageElement | undefined;
   const [settings] = createSignal<Settings>(loadSettings());
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
@@ -118,6 +123,14 @@ export function App() {
   const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
   const [homeLoading, setHomeLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
+
+  // Infinite catalog state per active tab
+  const [infiniteItems, setInfiniteItems] = createSignal<UnifiedTitle[]>([]);
+  const [infinitePage, setInfinitePage] = createSignal(0);
+  const [infiniteLoading, setInfiniteLoading] = createSignal(false);
+  const [infiniteHasMore, setInfiniteHasMore] = createSignal(true);
+  let infiniteSentinelEl: HTMLDivElement | undefined;
+  let infiniteRequestId = 0;
 
   // Search state
   const [query, setQuery] = createSignal("");
@@ -184,6 +197,7 @@ export function App() {
             backdropUrl: item.backdropUrl,
             logoUrl: item.logoUrl,
             year: item.year,
+            isAnime: item.isAnime,
             at: Date.now(),
           },
           ...myList(),
@@ -211,6 +225,7 @@ export function App() {
         imdbRating: null,
         imdbRatingSource: null,
         voteAverage: null,
+        isAnime: e.isAnime,
         seasons: [],
         enriched: false,
       })),
@@ -228,6 +243,7 @@ export function App() {
       year: item.year,
       progress,
       episodeLabel,
+      isAnime: item.isAnime,
       at: Date.now(),
     };
     const next = [row, ...watchHistory().filter((e) => !sameTitle(e, row))].slice(0, 12);
@@ -259,6 +275,7 @@ export function App() {
       setHomeError(error instanceof Error ? error.message : "Falha ao carregar catálogo.");
     } finally {
       setHomeLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
     }
   };
 
@@ -484,6 +501,14 @@ export function App() {
     }
   };
 
+  const streamQueryParams = (item: UnifiedTitle) => {
+    const qs = new URLSearchParams();
+    if (item.isAnime) qs.set("anime", "1");
+    if (item.imdbId) qs.set("imdb_id", item.imdbId);
+    const str = qs.toString();
+    return str ? `?${str}` : "";
+  };
+
   const handleWatch = async (target?: UnifiedTitle) => {
     const item = target || detail();
     if (!item) return;
@@ -496,17 +521,18 @@ export function App() {
     setStreamsLoading(true);
     setStreamMessage("");
     setStreams([]);
+    const suffix = streamQueryParams(item);
     try {
       if (item.mediaType === "movie") {
-        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams`);
+        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams${suffix}`);
         setStreams(data.streams);
         if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
-        else setStreamMessage("Nenhum arquivo disponível para este filme no servidor.");
+        else setStreamMessage("Nenhum arquivo disponível para este título no servidor.");
       } else {
         const seasonNum = selectedSeason();
         const epNum = ep?.episodeNumber || 1;
-        let data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${epNum}`);
-        if (!data.streams.length) {
+        let data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${epNum}${suffix}`);
+        if (!data.streams.length && !item.isAnime) {
           // Verify seasons/episodes exist on backend for a clearer message
           const sData = await api<{ seasons: ApiSeason[] }>(settings(), `/api/series/${item.id}/seasons`).catch(() => ({ seasons: [] }));
           const matchedSeason = sData.seasons.find((s) => s.season_number === seasonNum);
@@ -514,7 +540,7 @@ export function App() {
             const epData = await api<{ episodes: ApiEpisode[] }>(settings(), `/api/seasons/${matchedSeason.id}/episodes`).catch(() => ({ episodes: [] }));
             const foundEp = epData.episodes.find((e) => e.episode_number === epNum);
             if (foundEp) {
-              data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${foundEp.episode_number}`);
+              data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${foundEp.episode_number}${suffix}`);
             }
           }
         }
@@ -535,10 +561,11 @@ export function App() {
     setSelectedEpisode(ep);
     const epLabel = `T${selectedSeason()}:E${ep.episodeNumber}`;
     recordWatch(item, epLabel, 0.1);
+    const suffix = streamQueryParams(item);
     try {
       const data = await api<{ streams: Stream[] }>(
         settings(),
-        `/api/series/${item.id}/streams/${selectedSeason()}/${ep.episodeNumber}`,
+        `/api/series/${item.id}/streams/${selectedSeason()}/${ep.episodeNumber}${suffix}`,
       );
       if (data.streams.length) {
         setStreams(data.streams);
@@ -791,7 +818,96 @@ export function App() {
     });
   });
 
-  const featured = createMemo(() => home().featured);
+  const loadNextCatalogPage = async (reset = false) => {
+    const tab = navFilter();
+    if (tab === "mylist") return;
+    if (!reset && (infiniteLoading() || !infiniteHasMore())) return;
+
+    const reqId = ++infiniteRequestId;
+    const nextPage = reset ? 1 : infinitePage() + 1;
+    if (reset) {
+      setInfiniteItems([]);
+      setInfinitePage(0);
+      setInfiniteHasMore(true);
+    }
+    setInfiniteLoading(true);
+    try {
+      const res = await loadCatalogPage(tab, nextPage, apiKeys());
+      if (reqId !== infiniteRequestId) return;
+      setInfinitePage(nextPage);
+      setInfiniteHasMore(res.hasMore);
+      setInfiniteItems((prev) => {
+        const seen = new Set(prev.map((i) => `${i.mediaType}:${i.id}`));
+        const merged = [...prev];
+        for (const item of res.items) {
+          const k = `${item.mediaType}:${item.id}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    } catch {
+      if (reqId === infiniteRequestId) setInfiniteHasMore(false);
+    } finally {
+      if (reqId === infiniteRequestId) setInfiniteLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    const tab = navFilter();
+    if (authStatus() !== "authenticated" || view() !== "home") return;
+    if (tab === "mylist") {
+      setInfiniteItems([]);
+      return;
+    }
+    void loadNextCatalogPage(true);
+  });
+
+  createEffect(() => {
+    if (view() !== "home" || navFilter() === "mylist" || authStatus() !== "authenticated") return;
+    const el = infiniteSentinelEl;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadNextCatalogPage(false);
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    onCleanup(() => observer.disconnect());
+  });
+
+  const featured = createMemo(() => {
+    const allRows = home().rows || [];
+    const f = navFilter();
+    if (f === "anime") {
+      return (
+        allRows.find((r) => r.key === "anime-series")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    if (f === "tv") {
+      return (
+        allRows.find((r) => r.key === "trending-series")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    if (f === "movie") {
+      return (
+        allRows.find((r) => r.key === "trending-movies")?.items[0] ||
+        infiniteItems().find((i) => i.backdropUrl) ||
+        home().featured
+      );
+    }
+    return home().featured;
+  });
+
   const showRow = (group: "continue" | "mylist" | "scifi") => {
     const f = navFilter();
     if (f === "all") return true;
@@ -802,8 +918,9 @@ export function App() {
 
   const filterByNav = (items: UnifiedTitle[]) => {
     const f = navFilter();
-    if (f === "tv") return items.filter((i) => i.mediaType === "tv");
-    if (f === "movie") return items.filter((i) => i.mediaType === "movie");
+    if (f === "tv") return items.filter((i) => i.mediaType === "tv" && !i.isAnime);
+    if (f === "movie") return items.filter((i) => i.mediaType === "movie" && !i.isAnime);
+    if (f === "anime") return items.filter((i) => Boolean(i.isAnime));
     return items;
   };
 
@@ -811,6 +928,8 @@ export function App() {
     { key: "all", label: "Todas as categorias" },
     { key: "trending-movies", label: "Filmes em alta" },
     { key: "trending-series", label: "Séries em alta" },
+    { key: "anime-series", label: "Animes em alta" },
+    { key: "anime-movies", label: "Filmes de anime" },
     { key: "action", label: "Ação" },
     { key: "comedy", label: "Comédia" },
     { key: "drama", label: "Drama" },
@@ -821,23 +940,66 @@ export function App() {
 
   const visibleRows = createMemo(() => {
     const rows = home().rows || [];
-    const f = categoryFilter();
-    if (f === "all") return rows;
-    return rows.filter((r) => r.key === f);
+    const nav = navFilter();
+    const cat = categoryFilter();
+    const byNav = rows.filter((r) => {
+      if (nav === "mylist") return false;
+      if (nav === "tv") return r.key === "trending-series";
+      if (nav === "movie") return !["trending-series", "anime-series", "anime-movies"].includes(r.key);
+      if (nav === "anime") return r.key === "anime-series" || r.key === "anime-movies";
+      return true;
+    });
+    if (cat === "all") return byNav;
+    return byNav.filter((r) => r.key === cat);
+  });
+
+  const infiniteSectionTitle = createMemo(() => {
+    const f = navFilter();
+    if (f === "tv") return "Catálogo completo de Séries";
+    if (f === "movie") return "Catálogo completo de Filmes";
+    if (f === "anime") return "Catálogo completo de Animes";
+    return "Explorar catálogo completo";
+  });
+
+  // Hide splash immediately on logout / unauthenticated session.
+  createEffect(() => {
+    if (authStatus() === "unauthenticated") setSplashHidden(true);
+  });
+
+  // Mark catalog as ready once the first home load finishes.
+  createEffect(() => {
+    if (authStatus() === "authenticated" && !homeLoading() && !catalogReady() && !splashHidden()) {
+      setCatalogReady(true);
+    }
+  });
+
+  // Animate the splash logo into the topbar and fade the black background.
+  createEffect(() => {
+    if (!catalogReady() || splashExiting() || splashHidden()) return;
+    setSplashExiting(true);
+    requestAnimationFrame(() => {
+      const logo = splashLogoRef;
+      const target = document.querySelector(".brand-logo") as HTMLElement | null;
+      if (logo && target) {
+        const a = logo.getBoundingClientRect();
+        const b = target.getBoundingClientRect();
+        const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+        const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+        const scale = a.height ? b.height / a.height : 1;
+        logo.style.setProperty("--boot-dx", `${dx}px`);
+        logo.style.setProperty("--boot-dy", `${dy}px`);
+        logo.style.setProperty("--boot-scale", `${scale}`);
+      }
+    });
+    window.setTimeout(() => setSplashHidden(true), 320);
   });
 
   return (
+    <>
     <Show
       when={authStatus() === "authenticated"}
       fallback={
-        <Show
-          when={authStatus() === "unauthenticated"}
-          fallback={
-            <div class="auth-splash" aria-label="Verificando sessão">
-              <img src="/logo.svg" alt="SAMFLIX" class="auth-splash__logo" />
-            </div>
-          }
-        >
+        <Show when={authStatus() === "unauthenticated"}>
           <LoginScreen onSuccess={handleAuthSuccess} />
         </Show>
       }
@@ -896,6 +1058,7 @@ export function App() {
                     { id: "all" as NavFilter, label: "Início" },
                     { id: "tv" as NavFilter, label: "Séries" },
                     { id: "movie" as NavFilter, label: "Filmes" },
+                    { id: "anime" as NavFilter, label: "Animes" },
                     { id: "mylist" as NavFilter, label: "Minha lista" },
                   ]}
                 >
@@ -995,6 +1158,7 @@ export function App() {
                 { id: "all" as NavFilter, label: "Início" },
                 { id: "tv" as NavFilter, label: "Séries" },
                 { id: "movie" as NavFilter, label: "Filmes" },
+                { id: "anime" as NavFilter, label: "Animes" },
                 { id: "mylist" as NavFilter, label: "Minha lista" },
               ]}
             >
@@ -1255,6 +1419,48 @@ export function App() {
               </Show>
             )}
           </For>
+
+          {/* Infinite scroll catalog grid with skeleton loading */}
+          <Show when={navFilter() !== "mylist"}>
+            <section class="catalog-row catalog-row--infinite" aria-label={infiniteSectionTitle()}>
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">{infiniteSectionTitle()}</h2>
+              </div>
+
+              <div class="netflix-grid">
+                <For each={infiniteItems()}>
+                  {(item) => (
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
+                  )}
+                </For>
+
+                <Show when={infiniteLoading()}>
+                  <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}>
+                    {() => (
+                      <div class="card-slot" aria-hidden="true">
+                        <div class="nf-card nf-card--skeleton skeleton" />
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+
+              <div
+                ref={(el) => {
+                  infiniteSentinelEl = el;
+                }}
+                class="infinite-sentinel"
+                aria-hidden="true"
+              />
+            </section>
+          </Show>
         </main>
 
         <footer class="site-footer">
@@ -1356,6 +1562,7 @@ export function App() {
                   { id: "all" as SearchFilter, label: "Todos" },
                   { id: "tv" as SearchFilter, label: "Séries" },
                   { id: "movie" as SearchFilter, label: "Filmes" },
+                  { id: "anime" as SearchFilter, label: "Animes" },
                 ]}
               >
                 {(chip) => (
@@ -1837,6 +2044,29 @@ export function App() {
       </Show>
     </div>
     </Show>
+
+    <Show when={!splashHidden()}>
+      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""}`} aria-label="Carregando catálogo">
+        <div class="boot-splash__bg" />
+        <img
+          src="/logo.svg"
+          alt="SAMFLIX"
+          class="boot-splash__logo"
+          ref={(el) => (splashLogoRef = el)}
+        />
+        <svg class="boot-splash__spinner" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 4a8 8 0 1 1-5.66 2.34"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            fill="none"
+          />
+          <path d="M12 4l-2.6-1.8v3.6z" fill="currentColor" />
+        </svg>
+      </div>
+    </Show>
+    </>
   );
 }
 
