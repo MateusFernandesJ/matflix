@@ -244,13 +244,21 @@ struct WyzieItem {
     release: String,
     #[serde(default, rename = "fileName", deserialize_with = "null_to_default")]
     file_name: String,
-    #[serde(default, rename = "isHearingImpaired", deserialize_with = "null_to_default")]
+    #[serde(
+        default,
+        rename = "isHearingImpaired",
+        deserialize_with = "null_to_default"
+    )]
     is_hearing_impaired: bool,
     #[serde(default, deserialize_with = "null_to_default")]
     ai: bool,
     #[serde(default, deserialize_with = "null_to_default")]
     machine: bool,
-    #[serde(default, rename = "downloadCount", deserialize_with = "null_to_default")]
+    #[serde(
+        default,
+        rename = "downloadCount",
+        deserialize_with = "null_to_default"
+    )]
     download_count: u64,
     #[serde(default)]
     rank: Option<WyzieScore>,
@@ -342,7 +350,10 @@ pub fn normalize_wyzie_download_url(raw: &str) -> Option<String> {
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return None;
     }
-    if trimmed.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return None;
     }
     let (base_and_path, fragment) = match trimmed.split_once('#') {
@@ -526,9 +537,7 @@ pub fn normalize_to_webvtt(raw: &str) -> Option<String> {
     let lines: Vec<&str> = trimmed.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
         let line_trimmed = line.trim();
-        let next_is_timing = lines
-            .get(idx + 1)
-            .is_some_and(|next| next.contains("-->"));
+        let next_is_timing = lines.get(idx + 1).is_some_and(|next| next.contains("-->"));
         if !line_trimmed.is_empty()
             && line_trimmed.bytes().all(|b| b.is_ascii_digit())
             && next_is_timing
@@ -697,7 +706,12 @@ pub async fn resolve_subtitles(
             tmdb_id,
             imdb_id,
             video,
-        } => (*tmdb_id, None, normalize_imdb_id(imdb_id.as_deref()), sanitize_video_hint(video.as_deref())),
+        } => (
+            *tmdb_id,
+            None,
+            normalize_imdb_id(imdb_id.as_deref()),
+            sanitize_video_hint(video.as_deref()),
+        ),
         MediaTarget::Episode {
             series_id,
             season,
@@ -712,32 +726,16 @@ pub async fn resolve_subtitles(
         ),
     };
 
-    let primary_id = imdb_id
-        .clone()
-        .unwrap_or_else(|| tmdb_id.to_string());
+    let primary_id = imdb_id.clone().unwrap_or_else(|| tmdb_id.to_string());
 
-    let mut outcome = query_wyzie_once(
-        http,
-        cfg,
-        api_key,
-        &primary_id,
-        season_ep,
-        video.as_deref(),
-    )
-    .await;
+    let mut outcome =
+        query_wyzie_once(http, cfg, api_key, &primary_id, season_ep, video.as_deref()).await;
 
     // If IMDb lookup yielded no subtitles and we also have a numeric TMDB ID, try TMDB ID.
     if matches!(outcome, WyzieFetchOutcome::Empty) && imdb_id.is_some() && tmdb_id > 0 {
         let tmdb_str = tmdb_id.to_string();
-        outcome = query_wyzie_once(
-            http,
-            cfg,
-            api_key,
-            &tmdb_str,
-            season_ep,
-            video.as_deref(),
-        )
-        .await;
+        outcome =
+            query_wyzie_once(http, cfg, api_key, &tmdb_str, season_ep, video.as_deref()).await;
     }
 
     match outcome {
@@ -747,7 +745,12 @@ pub async fn resolve_subtitles(
         },
         WyzieFetchOutcome::Empty => {
             store
-                .put_cached_search(cache_key, "empty", Vec::new(), cfg.wyzie_cache_ttl_secs.min(900))
+                .put_cached_search(
+                    cache_key,
+                    "empty",
+                    Vec::new(),
+                    cfg.wyzie_cache_ttl_secs.min(900),
+                )
                 .await;
             SubtitlesResponse {
                 status: "empty",
@@ -758,7 +761,12 @@ pub async fn resolve_subtitles(
             let ranked = select_and_rank_candidates(items);
             if ranked.is_empty() {
                 store
-                    .put_cached_search(cache_key, "empty", Vec::new(), cfg.wyzie_cache_ttl_secs.min(900))
+                    .put_cached_search(
+                        cache_key,
+                        "empty",
+                        Vec::new(),
+                        cfg.wyzie_cache_ttl_secs.min(900),
+                    )
                     .await;
                 return SubtitlesResponse {
                     status: "empty",
@@ -825,7 +833,10 @@ pub async fn fetch_subtitle_vtt(
         }
     };
     if !resp.status().is_success() {
-        tracing::warn!(status = resp.status().as_u16(), "wyzie subtitle download HTTP error");
+        tracing::warn!(
+            status = resp.status().as_u16(),
+            "wyzie subtitle download HTTP error"
+        );
         return None;
     }
     let bytes = match resp.bytes().await {
@@ -871,6 +882,7 @@ mod tests {
             wyzie_base_url: base_url,
             wyzie_timeout_ms: 1000,
             wyzie_cache_ttl_secs: 3600,
+            r2: Default::default(),
             anime: Default::default(),
             log_capacity: 100,
         }
@@ -908,10 +920,9 @@ mod tests {
             "https://sub.wyzie.io/c/abc/id/123?format=srt&encoding=UTF-8&tok=xyz&to=vtt"
         );
 
-        let replaced = normalize_wyzie_download_url(
-            "https://sub.wyzie.io/c/abc/id/123?to=srt&tok=xyz",
-        )
-        .unwrap();
+        let replaced =
+            normalize_wyzie_download_url("https://sub.wyzie.io/c/abc/id/123?to=srt&tok=xyz")
+                .unwrap();
         assert_eq!(replaced, "https://sub.wyzie.io/c/abc/id/123?to=vtt&tok=xyz");
 
         assert!(normalize_wyzie_download_url("javascript:alert(1)").is_none());
@@ -921,7 +932,8 @@ mod tests {
 
     #[test]
     fn webvtt_normalization_preserves_vtt_and_converts_srt() {
-        let vtt = normalize_to_webvtt("\u{FEFF}WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nOlá").unwrap();
+        let vtt = normalize_to_webvtt("\u{FEFF}WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nOlá")
+            .unwrap();
         assert!(vtt.starts_with("WEBVTT\n\n"));
         assert!(!vtt.contains('\r'));
 
@@ -1124,7 +1136,9 @@ mod tests {
         let serialized = serde_json::to_string(&first).unwrap();
         assert!(!serialized.contains(&secret));
         assert!(!serialized.contains("secret_tok"));
-        assert!(first.subtitles[0].vtt_url.starts_with("/api/subtitles/file/"));
+        assert!(first.subtitles[0]
+            .vtt_url
+            .starts_with("/api/subtitles/file/"));
 
         // Second search must hit in-memory cache (still only 1 /search call).
         let second = resolve_subtitles(&http, &cfg, &store, target).await;
@@ -1133,12 +1147,16 @@ mod tests {
 
         // Fetch VTT file once (hits upstream /c/sub2 and converts SRT -> VTT), then cached.
         let token = &first.subtitles[0].id;
-        let vtt1 = fetch_subtitle_vtt(&http, &cfg, &store, token).await.unwrap();
+        let vtt1 = fetch_subtitle_vtt(&http, &cfg, &store, token)
+            .await
+            .unwrap();
         assert!(vtt1.starts_with("WEBVTT\n\n"));
         assert!(vtt1.contains("00:00:01.000 --> 00:00:03.000"));
         assert_eq!(hit_count.load(std::sync::atomic::Ordering::SeqCst), 2);
 
-        let vtt2 = fetch_subtitle_vtt(&http, &cfg, &store, token).await.unwrap();
+        let vtt2 = fetch_subtitle_vtt(&http, &cfg, &store, token)
+            .await
+            .unwrap();
         assert_eq!(vtt1, vtt2);
         assert_eq!(hit_count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }

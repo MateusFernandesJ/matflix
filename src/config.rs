@@ -24,8 +24,167 @@ pub struct Config {
     pub wyzie_base_url: String,
     pub wyzie_timeout_ms: u64,
     pub wyzie_cache_ttl_secs: u64,
+    pub r2: R2CacheConfig,
     pub anime: AnimeConfig,
     pub log_capacity: usize,
+}
+
+/// Private Cloudflare R2 (S3-compatible) cache configuration.
+/// Credentials stay strictly on the server and are redacted in Debug output.
+#[derive(Clone)]
+pub struct R2CacheConfig {
+    pub enabled: bool,
+    pub endpoint: Option<String>,
+    pub bucket: Option<String>,
+    pub region: String,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    pub key_prefix: String,
+    pub soft_limit_bytes: u64,
+    pub segment_bytes: u64,
+    pub ttl_secs: u64,
+    pub max_concurrent_fills: usize,
+    pub fill_on_miss: bool,
+    pub request_timeout_ms: u64,
+}
+
+impl std::fmt::Debug for R2CacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("R2CacheConfig")
+            .field("enabled", &self.enabled)
+            .field("endpoint", &self.endpoint.as_ref().map(|_| "[CONFIGURED]"))
+            .field("bucket", &self.bucket.as_ref().map(|_| "[CONFIGURED]"))
+            .field("region", &self.region)
+            .field(
+                "access_key_id",
+                &self.access_key_id.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "secret_access_key",
+                &self.secret_access_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("key_prefix", &self.key_prefix)
+            .field("soft_limit_bytes", &self.soft_limit_bytes)
+            .field("segment_bytes", &self.segment_bytes)
+            .field("ttl_secs", &self.ttl_secs)
+            .field("max_concurrent_fills", &self.max_concurrent_fills)
+            .field("fill_on_miss", &self.fill_on_miss)
+            .field("request_timeout_ms", &self.request_timeout_ms)
+            .finish()
+    }
+}
+
+impl Default for R2CacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: None,
+            bucket: None,
+            region: "auto".to_string(),
+            access_key_id: None,
+            secret_access_key: None,
+            key_prefix: "v1".to_string(),
+            soft_limit_bytes: 9_800_000_000,
+            segment_bytes: 4_194_304,
+            ttl_secs: 604_800,
+            max_concurrent_fills: 2,
+            fill_on_miss: true,
+            request_timeout_ms: 15_000,
+        }
+    }
+}
+
+impl R2CacheConfig {
+    pub fn from_env() -> Result<Self> {
+        let endpoint = env_opt("R2_ENDPOINT").map(|s| s.trim_end_matches('/').to_string());
+        if let Some(ref ep) = endpoint {
+            if !ep.starts_with("https://") && !ep.starts_with("http://") {
+                bail!("R2_ENDPOINT must start with https:// or http://");
+            }
+        }
+        let bucket = env_opt("R2_BUCKET");
+        let access_key_id = env_opt("R2_ACCESS_KEY_ID");
+        let secret_access_key = env_opt("R2_SECRET_ACCESS_KEY");
+        let creds_complete = endpoint.is_some()
+            && bucket.is_some()
+            && access_key_id.is_some()
+            && secret_access_key.is_some();
+
+        let explicit_enabled = env_opt("R2_CACHE_ENABLED")
+            .map(|v| parse_bool(&v))
+            .transpose()
+            .context("R2_CACHE_ENABLED must be true/false or 1/0")?;
+
+        let enabled = match explicit_enabled {
+            Some(true) => {
+                if !creds_complete {
+                    bail!("R2_CACHE_ENABLED=true requires R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY");
+                }
+                true
+            }
+            Some(false) => false,
+            None => creds_complete,
+        };
+
+        let key_prefix = env_or("R2_CACHE_KEY_PREFIX", "v1")
+            .trim()
+            .trim_matches('/')
+            .to_string();
+        let key_prefix = if key_prefix.is_empty() {
+            "v1".to_string()
+        } else {
+            key_prefix
+        };
+
+        let soft_limit_bytes = env_or("R2_CACHE_SOFT_LIMIT_BYTES", "9800000000")
+            .trim()
+            .parse::<u64>()
+            .context("R2_CACHE_SOFT_LIMIT_BYTES must be an integer")?
+            .max(1024);
+
+        let segment_bytes = env_or("R2_CACHE_SEGMENT_BYTES", "4194304")
+            .trim()
+            .parse::<u64>()
+            .context("R2_CACHE_SEGMENT_BYTES must be an integer")?
+            .clamp(65_536, 67_108_864);
+
+        let ttl_secs = env_or("R2_CACHE_TTL_SECS", "604800")
+            .trim()
+            .parse::<u64>()
+            .context("R2_CACHE_TTL_SECS must be an integer")?
+            .clamp(60, 2_592_000);
+
+        let max_concurrent_fills = env_or("R2_CACHE_MAX_CONCURRENT_FILLS", "2")
+            .trim()
+            .parse::<usize>()
+            .context("R2_CACHE_MAX_CONCURRENT_FILLS must be an integer")?
+            .clamp(1, 16);
+
+        let fill_on_miss = parse_bool(&env_or("R2_CACHE_FILL_ON_MISS", "true"))
+            .context("R2_CACHE_FILL_ON_MISS must be true/false or 1/0")?;
+
+        let request_timeout_ms = env_or("R2_CACHE_TIMEOUT_MS", "15000")
+            .trim()
+            .parse::<u64>()
+            .context("R2_CACHE_TIMEOUT_MS must be an integer")?
+            .clamp(500, 120_000);
+
+        Ok(Self {
+            enabled,
+            endpoint,
+            bucket,
+            region: env_or("R2_REGION", "auto").trim().to_string(),
+            access_key_id,
+            secret_access_key,
+            key_prefix,
+            soft_limit_bytes,
+            segment_bytes,
+            ttl_secs,
+            max_concurrent_fills,
+            fill_on_miss,
+            request_timeout_ms,
+        })
+    }
 }
 
 /// Anime provider configuration. All endpoints can be overridden on the VPS
@@ -115,11 +274,14 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|v| v.starts_with("https://"))
                 .collect(),
-            allowed_ips: env_or("ALLOWED_IP", "128.201.101.185,2804:3ed8:bab5:c501:76f9:4868:9240:c1a9")
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            allowed_ips: env_or(
+                "ALLOWED_IP",
+                "128.201.101.185,2804:3ed8:bab5:c501:76f9:4868:9240:c1a9",
+            )
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
             wyzie_api_key: std::env::var("WYZIE_API_KEY")
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -136,6 +298,7 @@ impl Config {
                 .parse::<u64>()
                 .context("WYZIE_CACHE_TTL_SECS must be an integer")?
                 .clamp(60, 86400),
+            r2: R2CacheConfig::from_env()?,
             anime: AnimeConfig {
                 hianime_base: trim_base(&env_or("HIANIME_BASE", "https://hianime.fm")),
                 allanime_api: env_or("ALLANIME_API", "https://api.allanime.day/api")
@@ -164,7 +327,6 @@ impl Config {
             log_capacity: env_or("FENIX_LOG_CAPACITY", "500")
                 .parse()
                 .context("FENIX_LOG_CAPACITY must be an integer")?,
-
         })
     }
 
@@ -175,6 +337,21 @@ impl Config {
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+fn env_opt(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_bool(raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => bail!("invalid boolean `{other}`"),
+    }
 }
 
 fn trim_base(value: &str) -> String {

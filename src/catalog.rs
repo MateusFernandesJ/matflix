@@ -12,7 +12,11 @@ pub const CATALOG_LEGACY: &str = "catalog=";
 
 /// Fetch catalog metadata from the bot inline query and store it in SQLite.
 /// The catalog is a small metadata JSON (TMDB ids + age ratings), not a movie file.
-pub async fn sync_catalog(tg: &Telegram, db: &Db, max_bytes: u64) -> Result<CatalogStats, AppError> {
+pub async fn sync_catalog(
+    tg: &Telegram,
+    db: &Db,
+    max_bytes: u64,
+) -> Result<CatalogStats, AppError> {
     let items = match tg.inline_query_retry(CATALOG_V2, "", 2).await {
         Ok(items) if !items.is_empty() => items,
         _ => tg.inline_query_retry(CATALOG_LEGACY, "", 2).await?,

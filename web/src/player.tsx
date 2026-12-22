@@ -12,6 +12,17 @@ import {
 } from "./api";
 import type { UnifiedEpisode } from "./catalog";
 import {
+  CACHE_FILL_COUNT,
+  CACHE_LOOKUP_TIMEOUT_MS,
+  cacheTokenFor,
+  debugCache,
+  fetchCacheAvailability,
+  isCacheEnabled,
+  requestCacheFill,
+  type CacheAvailability,
+  type CacheContext,
+} from "./cache-client";
+import {
   ArrowBackIcon,
   EpisodesIcon,
   Forward10Icon,
@@ -42,6 +53,7 @@ type Props = {
   currentEpisodeNumber?: number;
   seasonNumber?: number;
   malId?: number | null;
+  cacheContext?: CacheContext;
   onSelectStream?: (stream: Stream) => void;
   onSelectEpisode?: (episode: UnifiedEpisode) => void;
   onProgress?: (ratio: number) => void;
@@ -103,7 +115,28 @@ export function Player(props: Props) {
   const [skipOp, setSkipOp] = createSignal<{ startTime: number; endTime: number } | null>(null);
   const [wyzieSubs, setWyzieSubs] = createSignal<SubtitleTrack[]>([]);
   const [wyzieStatus, setWyzieStatus] = createSignal("");
+  const [cacheStatus, setCacheStatus] = createSignal<"off" | "checking" | "origin" | "partial" | "hit">("off");
   let subsController: AbortController | undefined;
+  let cacheAvailability: CacheAvailability | null = null;
+  let cacheLookupAbort: AbortController | undefined;
+  let cacheFillAbort: AbortController | undefined;
+  let lastFillSegment = -1;
+  let lastFillAt = 0;
+
+  const cacheLabel = createMemo(() => {
+    switch (cacheStatus()) {
+      case "checking":
+        return "cache: consultando";
+      case "hit":
+        return "cache: ativo";
+      case "partial":
+        return "cache: parcial";
+      case "origin":
+        return "cache: origem";
+      default:
+        return "";
+    }
+  });
 
   const allSubtitleTracks = createMemo(() => {
     const embedded = (props.stream.subtitles || []).map((t) => ({
@@ -434,6 +467,76 @@ export function Player(props: Props) {
     video.play().catch(() => undefined);
   };
 
+  const isHlsStream = (stream: Stream) =>
+    Boolean(stream.is_hls) ||
+    stream.playback_url.includes("/stream/hls/") ||
+    stream.mime_type.toLowerCase().includes("mpegurl");
+
+  const resetCacheState = () => {
+    cacheLookupAbort?.abort();
+    cacheFillAbort?.abort();
+    cacheLookupAbort = undefined;
+    cacheFillAbort = undefined;
+    cacheAvailability = null;
+    lastFillSegment = -1;
+    lastFillAt = 0;
+    setCacheStatus("off");
+  };
+
+  const maybeRequestFill = (force = false) => {
+    const stream = props.stream;
+    const avail = cacheAvailability;
+    if (!isCacheEnabled() || !cacheTokenFor(stream) || isHlsStream(stream) || !avail) return;
+    if (!avail.total_size || !avail.segment_bytes || !avail.total_segments) return;
+    const d = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration();
+    const t = video && Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : current();
+    if (!d || !Number.isFinite(d) || d <= 0 || !Number.isFinite(t) || t <= 0) return;
+    const bytePos = Math.min(avail.total_size - 1, Math.floor((t / d) * avail.total_size));
+    const segIndex = Math.max(
+      0,
+      Math.min(avail.total_segments - 1, Math.floor(bytePos / avail.segment_bytes)),
+    );
+    if (!Number.isFinite(segIndex)) return;
+    const now = Date.now();
+    if (!force && segIndex === lastFillSegment) return;
+    if (!force && now - lastFillAt < 15000) return;
+    lastFillSegment = segIndex;
+    lastFillAt = now;
+    cacheFillAbort?.abort();
+    const controller = new AbortController();
+    cacheFillAbort = controller;
+    void requestCacheFill(props.settings, stream, {
+      segment: segIndex,
+      count: CACHE_FILL_COUNT,
+      signal: controller.signal,
+    }).then((ok) => debugCache("fill", ok ? "queued" : "unavailable"));
+  };
+
+  const startCacheLookup = (stream: Stream) => {
+    resetCacheState();
+    const token = cacheTokenFor(stream);
+    if (!isCacheEnabled() || !token) return;
+    setCacheStatus("checking");
+    const controller = new AbortController();
+    cacheLookupAbort = controller;
+    const timer = window.setTimeout(() => controller.abort(), CACHE_LOOKUP_TIMEOUT_MS);
+    void fetchCacheAvailability(props.settings, stream, { signal: controller.signal }).then((avail) => {
+      window.clearTimeout(timer);
+      if (cacheLookupAbort !== controller) return;
+      if (!avail || !avail.enabled) {
+        cacheAvailability = null;
+        setCacheStatus("origin");
+        debugCache("lookup", "origin");
+        return;
+      }
+      cacheAvailability = avail;
+      const status = avail.fully_cached ? "hit" : avail.cached_segments > 0 ? "partial" : "origin";
+      setCacheStatus(status);
+      debugCache("lookup", status);
+      maybeRequestFill(true);
+    });
+  };
+
   const togglePopover = (id: PopoverId) => {
     setOpenPopover((prev) => (prev === id ? null : id));
     scheduleHide();
@@ -507,6 +610,7 @@ export function Player(props: Props) {
         }
 
         attachVideoSource(source);
+        startCacheLookup(props.stream);
         untrack(() => {
           video.playbackRate = speed();
           video.defaultPlaybackRate = speed();
@@ -664,6 +768,7 @@ export function Player(props: Props) {
 
     onCleanup(() => {
       subsController?.abort();
+      resetCacheState();
       if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
@@ -754,6 +859,7 @@ export function Player(props: Props) {
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
+            maybeRequestFill();
           }
         }}
         onProgress={updateBuffer}
@@ -768,6 +874,7 @@ export function Player(props: Props) {
           }
           pendingResume = null;
           updateBuffer();
+          maybeRequestFill(true);
         }}
         onError={() => {
           if (retries < 3) {
@@ -995,7 +1102,10 @@ export function Player(props: Props) {
           {/* Center Title */}
           <div class="player-now-playing">
             <span class="player-now-playing__title">{props.title}</span>
-            <span class="player-now-playing__sub">{episodeBadge()}</span>
+            <span class="player-now-playing__sub">
+              {episodeBadge()}
+              {cacheLabel() ? ` · ${cacheLabel()}` : ""}
+            </span>
           </div>
 
           {/* Right */}

@@ -45,6 +45,10 @@ pub struct StreamResponse {
     pub subtitles: Vec<SubtitleTrack>,
     #[serde(rename = "skipTimes", skip_serializing_if = "Option::is_none")]
     pub skip_times: Option<SkipTimes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_playback_url: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -138,7 +142,8 @@ async fn resolve_streams(
             token: token.clone(),
             created_at: now_secs() as i64,
             query: logical.to_string(),
-            file_json: serde_json::to_string(file).map_err(|e| AppError::Internal(e.to_string()))?,
+            file_json: serde_json::to_string(file)
+                .map_err(|e| AppError::Internal(e.to_string()))?,
             result_json,
         })?;
         out.push(StreamResponse {
@@ -155,6 +160,8 @@ async fn resolve_streams(
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     if out.is_empty() {
@@ -250,7 +257,11 @@ pub fn parse_episode_notation(desc: &str) -> Vec<i64> {
             .next()
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
-        return if count > 0 { (1..=count).collect() } else { Vec::new() };
+        return if count > 0 {
+            (1..=count).collect()
+        } else {
+            Vec::new()
+        };
     }
     let mut parts = bracket.split('!');
     let range_part = parts.next().unwrap_or("").trim();
@@ -287,7 +298,11 @@ pub fn parse_episode_notation(desc: &str) -> Vec<i64> {
             .next()
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
-        return if count > 0 { (1..=count).collect() } else { Vec::new() };
+        return if count > 0 {
+            (1..=count).collect()
+        } else {
+            Vec::new()
+        };
     }
     set.into_iter().collect()
 }
@@ -299,7 +314,11 @@ pub async fn get_episodes(
     offset: u32,
 ) -> Result<Vec<Episode>, AppError> {
     let items = tg
-        .inline_query_retry(&with_ts(&format!("{EPISODES}{season_id}")), &offset.to_string(), 2)
+        .inline_query_retry(
+            &with_ts(&format!("{EPISODES}{season_id}")),
+            &offset.to_string(),
+            2,
+        )
         .await?;
     Ok(items
         .iter()
@@ -368,16 +387,13 @@ pub async fn next_episodes(
 }
 
 pub fn load_selection_file(sel: &Selection) -> Result<FileInfo, AppError> {
-    serde_json::from_str(&sel.file_json).map_err(|_| AppError::Internal("bad selection file".into()))
+    serde_json::from_str(&sel.file_json)
+        .map_err(|_| AppError::Internal("bad selection file".into()))
 }
 
 /// Refresh file reference by re-running the same logical query and matching file id.
 /// Bot file references expire over time; this avoids re-downloading anything.
-pub async fn refresh_selection(
-    tg: &Telegram,
-    db: &Db,
-    token: &str,
-) -> Result<FileInfo, AppError> {
+pub async fn refresh_selection(tg: &Telegram, db: &Db, token: &str) -> Result<FileInfo, AppError> {
     let sel = db.get_selection(token)?.ok_or(AppError::NotFound)?;
     let old = load_selection_file(&sel)?;
     let items = tg.inline_query_retry(&with_ts(&sel.query), "", 4).await?;
@@ -390,7 +406,9 @@ pub async fn refresh_selection(
         None
     });
     let Some(new_file) = found else {
-        return Err(AppError::Upstream("file not found when refreshing reference".into()));
+        return Err(AppError::Upstream(
+            "file not found when refreshing reference".into(),
+        ));
     };
     let mut updated = sel.clone();
     updated.file_json =

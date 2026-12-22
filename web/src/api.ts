@@ -62,6 +62,8 @@ export type Stream = {
     outroStart?: number | null;
     outroEnd?: number | null;
   } | null;
+  cache_token?: string;
+  cache_playback_url?: string;
 };
 
 export type Season = { id: number; season_number: number; title: string; episode_count: number };
@@ -117,15 +119,17 @@ export const titleFor = (item: Pick<TmdbItem, "title" | "name">) => item.title |
 export const yearFor = (item: Pick<TmdbItem, "release_date" | "first_air_date">) =>
   (item.release_date || item.first_air_date || "").slice(0, 4);
 
-/** Same-origin stream URL served by the worker proxy (cookie-authenticated). */
-export const streamUrl = (_settings: Settings, stream: Stream) => {
-  const path = stream.playback_url.startsWith("/") ? stream.playback_url : `/${stream.playback_url}`;
-  return `/api/fenix${path}`;
+export const mediaUrl = (_settings: Settings, path: string) => {
+  if (!path) return "";
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `/api/fenix${normalized}`;
 };
 
-export const subtitleUrl = (_settings: Settings, url: string) => {
-  const path = url.startsWith("/") ? url : `/${url}`;
-  return `/api/fenix${path}`;
-};
+/** Same-origin stream URL served by the worker proxy (cookie-authenticated). */
+export const streamUrl = (settings: Settings, stream: Stream) =>
+  mediaUrl(settings, stream.playback_url);
+
+export const subtitleUrl = (settings: Settings, url: string) => mediaUrl(settings, url);
 
 export const bytes = (value: number) => `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;

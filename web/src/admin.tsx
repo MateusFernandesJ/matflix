@@ -12,6 +12,7 @@ type AdminLog = {
   duration_ms: number;
   ip: string | null;
   user: string | null;
+  cache?: string | null;
 };
 
 type VpsMetrics = {
@@ -115,6 +116,14 @@ const ratioPct = (used: number, total: number) => {
   if (!total || total <= 0) return 0;
   return Math.max(0, Math.min(1, used / total));
 };
+
+function cachePillClass(value: string | null | undefined): string {
+  const v = String(value || "").toUpperCase();
+  if (v === "HIT" || v === "FILL") return "admin-pill--ok";
+  if (v === "PARTIAL") return "admin-pill--warn";
+  if (v === "MISS" || v === "BYPASS") return "admin-pill--neutral";
+  return "admin-pill--neutral";
+}
 
 export function AdminDashboard(props: AdminDashboardProps) {
   const [tab, setTab] = createSignal<AdminTab>("vps");
@@ -833,6 +842,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
                         <th>Método</th>
                         <th>Caminho</th>
                         <th>Status</th>
+                        <th>Cache</th>
                         <th class="admin-table__num">ms</th>
                         <th>Usuário</th>
                         <th>IP</th>
@@ -856,6 +866,11 @@ export function AdminDashboard(props: AdminDashboardProps) {
                             <td>
                               <span class={`admin-pill ${l.status >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>
                                 {l.status}
+                              </span>
+                            </td>
+                            <td>
+                              <span class={`admin-pill ${cachePillClass(l.cache)}`}>
+                                {l.cache || "—"}
                               </span>
                             </td>
                             <td class="admin-table__num admin-mono">{l.duration_ms}</td>

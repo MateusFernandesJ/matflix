@@ -46,13 +46,7 @@ impl LogStore {
         self.capacity
     }
 
-    pub fn push(
-        &self,
-        level: &str,
-        event: &str,
-        provider: Option<&str>,
-        detail: Option<&str>,
-    ) {
+    pub fn push(&self, level: &str, event: &str, provider: Option<&str>, detail: Option<&str>) {
         let entry = LogEntry {
             ts: now_secs(),
             level: level.to_string(),
@@ -124,9 +118,7 @@ pub fn sanitize_detail(input: &str) -> String {
             continue;
         }
         if lower.starts_with("http://") || lower.starts_with("https://") {
-            let end = rest
-                .find(char::is_whitespace)
-                .unwrap_or(rest.len());
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
             let url = &rest[..end];
             let clean_url = url.split(['?', '#']).next().unwrap_or(url);
             out.push_str(clean_url);
@@ -157,7 +149,8 @@ fn looks_like_secret(token: &str) -> bool {
     if token.len() < 32 {
         return false;
     }
-    let hex = token.len() >= 32 && token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex =
+        token.len() >= 32 && token.len() % 2 == 0 && token.bytes().all(|b| b.is_ascii_hexdigit());
     let opaque = token.len() >= 40
         && token.bytes().any(|b| b.is_ascii_digit())
         && token.bytes().any(|b| b.is_ascii_uppercase())
