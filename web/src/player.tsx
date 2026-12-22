@@ -2,6 +2,7 @@ import Hls from "hls.js";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import {
   api,
+  fetchSkipTimes,
   fetchSubtitleVtt,
   streamUrl,
   subtitleUrl,
