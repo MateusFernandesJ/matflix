@@ -863,6 +863,8 @@ mod tests {
             wyzie_base_url: base_url,
             wyzie_timeout_ms: 1000,
             wyzie_cache_ttl_secs: 3600,
+            anime: Default::default(),
+            log_capacity: 100,
         }
     }
 

@@ -1643,6 +1643,7 @@ async fn resolve_hianime(
                     size_bytes: 0,
                     file_name: format!("hianime_{tmdb_id}_s{season_no}_e{episode}.{}", if embed.is_hls { "m3u8" } else { "mp4" }),
                     playback_url,
+                    subtitles_url: None,
                     provider: Some("hianime".into()),
                     is_hls: embed.is_hls,
                     subtitles,
@@ -2173,6 +2174,7 @@ async fn resolve_allanime(
                     if candidate.is_hls { "m3u8" } else { "mp4" }
                 ),
                 playback_url,
+                subtitles_url: None,
                 provider: Some("allanime".into()),
                 is_hls: candidate.is_hls,
                 subtitles,

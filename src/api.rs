@@ -898,6 +898,10 @@ mod tests {
             file_name: file_name.into(),
             playback_url: "/stream/aaa".into(),
             subtitles_url: None,
+            provider: None,
+            is_hls: false,
+            subtitles: Vec::new(),
+            skip_times: None,
         }
     }
 
