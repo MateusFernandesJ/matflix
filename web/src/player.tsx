@@ -54,9 +54,10 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
 type SubtitleBackground = "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
-type SubtitleStyle = { size: number; color: string; background: SubtitleBackground; shadow: boolean };
+type SubtitleStyle = { size: number; height: number; color: string; background: SubtitleBackground; shadow: boolean };
 const DEFAULT_SUB_STYLE: SubtitleStyle = {
   size: 100,
+  height: 28,
   color: "#ffffff",
   background: "transparent",
   shadow: false,
@@ -73,8 +74,10 @@ const loadSubStyle = (): SubtitleStyle => {
     if (!raw) return DEFAULT_SUB_STYLE;
     const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
     const backgrounds: SubtitleBackground[] = ["transparent", "rgba(0, 0, 0, 0.55)", "rgba(0, 0, 0, 0.9)"];
+    const height = Number(parsed.height);
     return {
       size: [85, 100, 130].includes(Number(parsed.size)) ? Number(parsed.size) : DEFAULT_SUB_STYLE.size,
+      height: Number.isFinite(height) ? Math.min(120, Math.max(0, height)) : DEFAULT_SUB_STYLE.height,
       color: /^#[0-9a-f]{6}$/i.test(String(parsed.color || "")) ? String(parsed.color) : DEFAULT_SUB_STYLE.color,
       background: backgrounds.includes(parsed.background as SubtitleBackground)
         ? (parsed.background as SubtitleBackground)
@@ -200,7 +203,7 @@ export function Player(props: Props) {
     const shadow = s.shadow
       ? "0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)"
       : "none";
-    return `video.cinema-player__video::cue { color: ${s.color} !important; background: ${s.background} !important; background-color: ${s.background} !important; font-size: ${s.size}% !important; text-shadow: ${shadow} !important; }`;
+    return `video.cinema-player__video::cue { color: ${s.color} !important; background: ${s.background} !important; background-color: ${s.background} !important; font-size: ${s.size}% !important; text-shadow: ${shadow} !important; }\nvideo.cinema-player__video::-webkit-media-text-track-display { overflow: visible !important; transform: translateY(-${s.height}px) !important; }`;
   });
 
   createEffect(() => {
@@ -1304,6 +1307,22 @@ export function Player(props: Props) {
                               </button>
                             )}
                           </For>
+                        </div>
+                      </div>
+                      <div class="subtitle-config__row">
+                        <span class="subtitle-config__label">Altura</span>
+                        <div class="subtitle-config__slider-wrap">
+                          <input
+                            type="range"
+                            class="subtitle-config__slider"
+                            min="0"
+                            max="120"
+                            step="4"
+                            value={subStyle().height}
+                            aria-label="Altura das legendas"
+                            onInput={(e) => setSubStyle({ ...subStyle(), height: Number(e.currentTarget.value) })}
+                          />
+                          <span class="subtitle-config__value">{subStyle().height}px</span>
                         </div>
                       </div>
                       <div class="subtitle-config__row">

@@ -1657,6 +1657,25 @@
   gap: 4px;
 }
 
+.subtitle-config__slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--gutter-sm);
+}
+
+.subtitle-config__slider {
+  width: 120px;
+  accent-color: var(--brand-red);
+  cursor: pointer;
+}
+
+.subtitle-config__value {
+  min-width: 38px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--dark-on-surface-variant);
+}
+
 .subtitle-config__btn {
   padding: 5px 9px;
   border-radius: var(--radius-sm);
