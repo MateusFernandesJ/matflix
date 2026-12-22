@@ -17,6 +17,9 @@ use crate::providers::{
     fetch_aniskip, normalize_vtt, resolve_anime_meta, resolve_anime_streams,
     resolve_external_streams, rewrite_m3u8, url_encode, verify_url_sig,
 };
+use crate::r2_cache::{
+    sha256_hex, CacheIdentity, FillRequest, MediaKind, OriginContext, StreamSource, UserScope,
+};
 use crate::range::{parse_range, RangeParse};
 use crate::selection::{
     get_episodes, get_seasons, load_selection_file, next_episodes, now_secs, refresh_selection,
@@ -45,6 +48,8 @@ pub async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "telegram_ready": state.tg.is_some(),
         "telegram_error": state.tg_error.as_deref(),
+        "r2_cache_enabled": state.r2_cache.is_enabled(),
+        "r2_cache_soft_limit_bytes": state.cfg.r2.soft_limit_bytes,
         "catalog": stats.map(|s| json!({
             "updated_at": s.updated_at,
             "movies": s.movies,
@@ -53,7 +58,9 @@ pub async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
-pub async fn catalog_sync(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+pub async fn catalog_sync(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
     let tg = require_tg(&state)?;
     let stats = sync_catalog(&tg, &state.db, state.cfg.catalog_max_bytes).await?;
     Ok(Json(json!({
@@ -63,7 +70,9 @@ pub async fn catalog_sync(State(state): State<AppState>) -> Result<Json<serde_js
     })))
 }
 
-pub async fn catalog_get(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+pub async fn catalog_get(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
     let stats = state.db.catalog_stats()?;
     Ok(Json(json!({
         "updated_at": stats.updated_at,
@@ -104,6 +113,80 @@ pub struct StreamQuery {
     imdb_id: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+}
+
+fn origin_ctx(state: &AppState) -> OriginContext {
+    OriginContext {
+        tg: state.tg.clone(),
+        stream_sem: state.stream_sem.clone(),
+        ext_streams: state.ext_streams.clone(),
+    }
+}
+
+async fn attach_r2_cache_bindings(
+    state: &AppState,
+    streams: &mut [StreamResponse],
+    user: &UserScope,
+    media_kind: MediaKind,
+    media_id: i64,
+    season: i32,
+    episode: i32,
+) {
+    if !state.r2_cache.is_enabled() {
+        return;
+    }
+    for s in streams.iter_mut() {
+        let is_hls = s.playback_url.starts_with("/stream/hls/");
+        let is_ext = is_hls || s.playback_url.starts_with("/stream/ext/");
+        let (source, stream_id) = if is_ext {
+            let ext_hash = match state.ext_streams.get(&s.token).await {
+                Some(ext) => sha256_hex(ext.url.as_bytes())[..24].to_string(),
+                None => sha256_hex(s.file_name.as_bytes())[..24].to_string(),
+            };
+            let prefix = if is_hls { "hls" } else { "ext" };
+            (
+                StreamSource::External {
+                    ext_token: s.token.clone(),
+                },
+                format!("{prefix}:{ext_hash}"),
+            )
+        } else {
+            let file_id = state
+                .db
+                .get_selection(&s.token)
+                .ok()
+                .flatten()
+                .and_then(|sel| load_selection_file(&sel).ok())
+                .map(|f| f.id.to_string())
+                .unwrap_or_else(|| s.token.clone());
+            (
+                StreamSource::Telegram {
+                    selection_token: s.token.clone(),
+                },
+                format!("tg:{file_id}"),
+            )
+        };
+        let identity = CacheIdentity {
+            user: user.clone(),
+            media_kind,
+            media_id,
+            season,
+            episode,
+            stream_id,
+        };
+        if let Ok(cache_token) =
+            state
+                .r2_cache
+                .register_stream(&identity, source, &s.token, &s.mime_type, s.size_bytes)
+        {
+            if !is_hls {
+                s.cache_playback_url = Some(format!("/api/cache/segment/{cache_token}"));
+            }
+            s.cache_token = Some(cache_token);
+        }
+    }
 }
 
 fn build_subtitles_query(imdb_id: Option<&str>, file_name: &str) -> String {
@@ -147,12 +230,14 @@ pub async fn movie_streams(
     State(state): State<AppState>,
     Path(tmdb_id): Path<i64>,
     Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     if tmdb_id <= 0 {
         return Err(AppError::BadRequest("invalid tmdb_id".into()));
     }
+    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
     if q.anime == Some(1) {
-        let result = resolve_anime_streams(
+        let mut result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
             &state.cfg.anime,
@@ -162,6 +247,16 @@ pub async fn movie_streams(
             q.imdb_id.as_deref(),
             None,
             1,
+        )
+        .await;
+        attach_r2_cache_bindings(
+            &state,
+            &mut result.streams,
+            &user,
+            MediaKind::AnimeMovie,
+            tmdb_id,
+            0,
+            0,
         )
         .await;
         return Ok(Json(json!({
@@ -184,11 +279,18 @@ pub async fn movie_streams(
     match fenix_result {
         Ok(mut streams) if !streams.is_empty() => {
             attach_movie_subtitles_url(&mut streams, tmdb_id, q.imdb_id.as_deref());
-            Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": streams })))
+            attach_r2_cache_bindings(&state, &mut streams, &user, MediaKind::Movie, tmdb_id, 0, 0)
+                .await;
+            Ok(Json(
+                json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": streams }),
+            ))
         }
         err_or_empty => {
             if let Err(ref e) = err_or_empty {
-                tracing::warn!(tmdb_id, "fenix movie failed, trying fallback providers: {e:?}");
+                tracing::warn!(
+                    tmdb_id,
+                    "fenix movie failed, trying fallback providers: {e:?}"
+                );
             }
             let mut fallback = resolve_external_streams(
                 &state.http,
@@ -201,10 +303,24 @@ pub async fn movie_streams(
             .await;
             if !fallback.is_empty() {
                 attach_movie_subtitles_url(&mut fallback, tmdb_id, q.imdb_id.as_deref());
-                return Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fallback", "streams": fallback })));
+                attach_r2_cache_bindings(
+                    &state,
+                    &mut fallback,
+                    &user,
+                    MediaKind::Movie,
+                    tmdb_id,
+                    0,
+                    0,
+                )
+                .await;
+                return Ok(Json(
+                    json!({ "tmdb_id": tmdb_id, "provider": "fallback", "streams": fallback }),
+                ));
             }
             match err_or_empty {
-                Ok(empty) => Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": empty }))),
+                Ok(empty) => Ok(Json(
+                    json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": empty }),
+                )),
                 Err(e) => Err(e),
             }
         }
@@ -215,12 +331,14 @@ pub async fn episode_streams(
     State(state): State<AppState>,
     Path((series_id, season, episode)): Path<(i64, i32, i32)>,
     Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     if series_id <= 0 || season < 0 || episode <= 0 {
         return Err(AppError::BadRequest("invalid series/season/episode".into()));
     }
+    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
     if q.anime == Some(1) {
-        let result = resolve_anime_streams(
+        let mut result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
             &state.cfg.anime,
@@ -229,6 +347,16 @@ pub async fn episode_streams(
             q.title.as_deref(),
             q.imdb_id.as_deref(),
             Some(season),
+            episode,
+        )
+        .await;
+        attach_r2_cache_bindings(
+            &state,
+            &mut result.streams,
+            &user,
+            MediaKind::AnimeSeries,
+            series_id,
+            season,
             episode,
         )
         .await;
@@ -260,6 +388,16 @@ pub async fn episode_streams(
                 episode,
                 q.imdb_id.as_deref(),
             );
+            attach_r2_cache_bindings(
+                &state,
+                &mut streams,
+                &user,
+                MediaKind::Series,
+                series_id,
+                season,
+                episode,
+            )
+            .await;
             Ok(Json(json!({
                 "series_id": series_id,
                 "season": season,
@@ -270,7 +408,12 @@ pub async fn episode_streams(
         }
         err_or_empty => {
             if let Err(ref e) = err_or_empty {
-                tracing::warn!(series_id, season, episode, "fenix episode failed, trying fallback providers: {e:?}");
+                tracing::warn!(
+                    series_id,
+                    season,
+                    episode,
+                    "fenix episode failed, trying fallback providers: {e:?}"
+                );
             }
             let mut fallback = resolve_external_streams(
                 &state.http,
@@ -289,6 +432,16 @@ pub async fn episode_streams(
                     episode,
                     q.imdb_id.as_deref(),
                 );
+                attach_r2_cache_bindings(
+                    &state,
+                    &mut fallback,
+                    &user,
+                    MediaKind::Series,
+                    series_id,
+                    season,
+                    episode,
+                )
+                .await;
                 return Ok(Json(json!({
                     "series_id": series_id,
                     "season": season,
@@ -383,7 +536,8 @@ pub async fn subtitle_file(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<Response, AppError> {
-    let Some(vtt) = fetch_subtitle_vtt(&state.http, &state.cfg, &state.subtitles, &token).await else {
+    let Some(vtt) = fetch_subtitle_vtt(&state.http, &state.cfg, &state.subtitles, &token).await
+    else {
         return Err(AppError::NotFound);
     };
     Ok(Response::builder()
@@ -398,18 +552,26 @@ pub async fn anime_movie_streams(
     State(state): State<AppState>,
     Path(tmdb_id): Path<i64>,
     Query(mut q): Query<StreamQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     q.anime = Some(1);
-    movie_streams(State(state), Path(tmdb_id), Query(q)).await
+    movie_streams(State(state), Path(tmdb_id), Query(q), headers).await
 }
 
 pub async fn anime_episode_streams(
     State(state): State<AppState>,
     Path((series_id, season, episode)): Path<(i64, i32, i32)>,
     Query(mut q): Query<StreamQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     q.anime = Some(1);
-    episode_streams(State(state), Path((series_id, season, episode)), Query(q)).await
+    episode_streams(
+        State(state),
+        Path((series_id, season, episode)),
+        Query(q),
+        headers,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -543,10 +705,17 @@ pub async fn stream_proxy(
     if token.len() < 16 || token.len() > 128 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
     }
-    let mut sel = state
-        .db
-        .get_selection(&token)?
-        .ok_or(AppError::NotFound)?;
+    let mut sel = state.db.get_selection(&token)?.ok_or(AppError::NotFound)?;
+
+    if state.r2_cache.is_enabled() {
+        if let Some(rec) = state.r2_cache.resolve_by_stream_token(&token)? {
+            let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+            return state
+                .r2_cache
+                .serve_stream(rec, method, range_header, None, origin_ctx(&state))
+                .await;
+        }
+    }
 
     // Refresh bot file reference before it expires (bot references are short lived).
     if now_secs().saturating_sub(sel.created_at as u64) > 1800 {
@@ -569,9 +738,7 @@ pub async fn stream_proxy(
         return Err(AppError::NotFound);
     }
 
-    let range_header = headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let parsed = parse_range(range_header, total);
 
     let (status, start, end, content_range) = match parsed {
@@ -601,7 +768,8 @@ pub async fn stream_proxy(
         .status(status)
         .header(
             header::CONTENT_TYPE,
-            header::HeaderValue::from_str(&mime).unwrap_or_else(|_| header::HeaderValue::from_static("video/mp4")),
+            header::HeaderValue::from_str(&mime)
+                .unwrap_or_else(|_| header::HeaderValue::from_static("video/mp4")),
         )
         .header(header::CONTENT_LENGTH, length.to_string())
         .header(header::ACCEPT_RANGES, "bytes");
@@ -649,9 +817,26 @@ pub async fn ext_stream_proxy(
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
     }
-    let ext = state.ext_streams.get(&token).await.ok_or(AppError::NotFound)?;
+    if state.r2_cache.is_enabled() {
+        if let Some(rec) = state.r2_cache.resolve_by_stream_token(&token)? {
+            let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+            return state
+                .r2_cache
+                .serve_stream(rec, method, range_header, None, origin_ctx(&state))
+                .await;
+        }
+    }
+    let ext = state
+        .ext_streams
+        .get(&token)
+        .await
+        .ok_or(AppError::NotFound)?;
     let mut req = state.http.request(
-        if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET },
+        if method == Method::HEAD {
+            reqwest::Method::HEAD
+        } else {
+            reqwest::Method::GET
+        },
         &ext.url,
     );
     if let Some(ref r) = ext.referer {
@@ -669,9 +854,16 @@ pub async fn ext_stream_proxy(
         .await
         .map_err(|e| AppError::Internal(format!("upstream stream error: {e}")))?;
 
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
-    for h in ["content-type", "content-length", "content-range", "accept-ranges", "etag"] {
+    for h in [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+        "etag",
+    ] {
         if let Some(val) = upstream.headers().get(h).and_then(|v| v.to_str().ok()) {
             builder = builder.header(h, val);
         }
@@ -679,9 +871,9 @@ pub async fn ext_stream_proxy(
     if method == Method::HEAD {
         return Ok(builder.body(Body::empty()).unwrap());
     }
-    let stream = upstream.bytes_stream().map(|res| {
-        res.map_err(|e| std::io::Error::other(format!("upstream read error: {e}")))
-    });
+    let stream = upstream
+        .bytes_stream()
+        .map(|res| res.map_err(|e| std::io::Error::other(format!("upstream read error: {e}"))));
     Ok(builder
         .body(Body::from_stream(stream))
         .map_err(|e| AppError::Internal(e.to_string()))?)
@@ -704,7 +896,12 @@ pub async fn hls_stream_proxy(
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
     }
-    let ext = state.ext_streams.get(&token).await.ok_or(AppError::NotFound)?;
+    let ext = state
+        .ext_streams
+        .get(&token)
+        .await
+        .ok_or(AppError::NotFound)?;
+    let is_signed_segment = q.u.is_some();
     let target_url = match (q.u, q.s) {
         (Some(u), Some(sig)) => {
             if !verify_url_sig(&state.hls_secret, &token, &u, &sig) {
@@ -715,6 +912,21 @@ pub async fn hls_stream_proxy(
         (None, None) => ext.url.clone(),
         _ => return Err(AppError::BadRequest("missing hls signature".into())),
     };
+
+    if is_signed_segment
+        && state.r2_cache.is_enabled()
+        && !target_url.contains(".m3u8")
+        && !target_url.contains("master.txt")
+        && !target_url.contains("hls.php")
+    {
+        if let Some(hit_resp) = state
+            .r2_cache
+            .try_serve_hls_hit(&token, &target_url, method.clone())
+            .await
+        {
+            return Ok(hit_resp);
+        }
+    }
 
     let mut attempt = 0u8;
     let upstream = loop {
@@ -745,14 +957,18 @@ pub async fn hls_stream_proxy(
         break resp;
     };
 
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if !upstream.status().is_success() {
         state.logs.warn(
             "hls_upstream_failed",
             None,
             Some(&format!("status={}", upstream.status().as_u16())),
         );
-        return Ok(Response::builder().status(status).body(Body::empty()).unwrap());
+        return Ok(Response::builder()
+            .status(status)
+            .body(Body::empty())
+            .unwrap());
     }
 
     let final_url = upstream.url().to_string();
@@ -774,7 +990,10 @@ pub async fn hls_stream_proxy(
             .await
             .map_err(|e| AppError::Internal(format!("hls playlist read error: {e}")))?;
         if text.trim().is_empty() {
-            return Ok(Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::empty()).unwrap());
+            return Ok(Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(Body::empty())
+                .unwrap());
         }
         if text.trim_start().starts_with("#EXTM3U") {
             let rewritten = rewrite_m3u8(&text, &final_url, &token, &state.hls_secret);
@@ -782,31 +1001,53 @@ pub async fn hls_stream_proxy(
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
                 .header(header::CACHE_CONTROL, "no-store")
-                .body(if method == Method::HEAD { Body::empty() } else { Body::from(rewritten) })
+                .body(if method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    Body::from(rewritten)
+                })
                 .unwrap());
         }
         return Ok(Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(if method == Method::HEAD { Body::empty() } else { Body::from(text) })
+            .body(if method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(text)
+            })
             .unwrap());
     }
 
     let mut builder = Response::builder().status(status);
-    if !content_type.is_empty() {
-        builder = builder.header(header::CONTENT_TYPE, content_type);
+    let effective_ct = if !content_type.is_empty() {
+        content_type.clone()
     } else {
-        builder = builder.header(header::CONTENT_TYPE, "video/mp2t");
-    }
-    if let Some(len) = upstream.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()) {
+        "video/mp2t".to_string()
+    };
+    builder = builder.header(header::CONTENT_TYPE, &effective_ct);
+    if let Some(len) = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+    {
         builder = builder.header(header::CONTENT_LENGTH, len);
     }
     if method == Method::HEAD {
         return Ok(builder.body(Body::empty()).unwrap());
     }
-    let stream = upstream.bytes_stream().map(|res| {
-        res.map_err(|e| std::io::Error::other(format!("hls segment error: {e}")))
-    });
+    if is_signed_segment && state.r2_cache.is_enabled() {
+        state.r2_cache.spawn_fill_hls_segment(
+            &token,
+            target_url.clone(),
+            ext.referer.clone(),
+            ext.origin.clone(),
+            effective_ct,
+        );
+    }
+    let stream = upstream
+        .bytes_stream()
+        .map(|res| res.map_err(|e| std::io::Error::other(format!("hls segment error: {e}"))));
     Ok(builder
         .body(Body::from_stream(stream))
         .map_err(|e| AppError::Internal(e.to_string()))?)
@@ -849,7 +1090,9 @@ pub async fn vtt_stream_proxy(
         state
             .logs
             .warn("vtt_upstream_failed", None, Some(&format!("status={code}")));
-        return Err(AppError::Upstream(format!("subtitle upstream status {code}")));
+        return Err(AppError::Upstream(format!(
+            "subtitle upstream status {code}"
+        )));
     }
     if method == Method::HEAD {
         return Ok(Response::builder()
@@ -874,6 +1117,73 @@ pub async fn vtt_stream_proxy(
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .body(Body::from(vtt))
         .unwrap())
+}
+
+#[derive(Deserialize, Default)]
+pub struct CacheQuery {
+    #[serde(default)]
+    segment: Option<u64>,
+    #[serde(default)]
+    user: Option<String>,
+}
+
+pub async fn cache_availability(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<CacheQuery>,
+    headers: HeaderMap,
+) -> Result<Json<crate::r2_cache::AvailabilityResponse>, AppError> {
+    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let avail = state.r2_cache.availability(&rec, range_header, q.segment)?;
+    Ok(Json(avail))
+}
+
+pub async fn cache_segment(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<CacheQuery>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    state
+        .r2_cache
+        .serve_stream(rec, method, range_header, q.segment, origin_ctx(&state))
+        .await
+}
+
+pub async fn cache_fill(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<CacheQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<crate::r2_cache::FillResponse>), AppError> {
+    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
+    let req: FillRequest = if body.is_empty() {
+        FillRequest {
+            segment: q.segment,
+            ..Default::default()
+        }
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| AppError::BadRequest(format!("invalid fill payload: {e}")))?
+    };
+    let resp = state
+        .r2_cache
+        .enqueue_fill(rec, req, origin_ctx(&state))
+        .await?;
+    let status = if resp.status == "accepted" {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(resp)))
 }
 
 pub async fn not_found() -> impl IntoResponse {
@@ -902,6 +1212,8 @@ mod tests {
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
         }
     }
 
@@ -920,5 +1232,274 @@ mod tests {
             ep[0].subtitles_url.as_deref(),
             Some("/api/series/1396/subtitles/1/2")
         );
+    }
+
+    #[tokio::test]
+    async fn cache_endpoints_enforce_user_isolation_and_hide_r2_credentials() {
+        use axum::routing::{get, post, put};
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        // Mock Origin
+        let payload: Vec<u8> = (0..4096).map(|i| (i % 173) as u8).collect();
+        let origin_payload = Arc::new(payload.clone());
+        let origin_app = axum::Router::new().route(
+            "/media.mp4",
+            get({
+                let p = origin_payload.clone();
+                move |headers: HeaderMap| {
+                    let p = p.clone();
+                    async move {
+                        let total = p.len() as u64;
+                        if let Some(rh) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                            if let RangeParse::Single(r) = parse_range(Some(rh), total) {
+                                let slice = p[r.start as usize..=r.end as usize].to_vec();
+                                return Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                                    .header(
+                                        header::CONTENT_RANGE,
+                                        format!("bytes {}-{}/{}", r.start, r.end, total),
+                                    )
+                                    .body(Body::from(slice))
+                                    .unwrap();
+                            }
+                        }
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, total.to_string())
+                            .body(Body::from((*p).clone()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(origin_listener, origin_app).await;
+        });
+
+        // Mock R2
+        let r2_objs: Arc<RwLock<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::new(RwLock::new(std::collections::HashMap::new()));
+        let r2_app = axum::Router::new().route(
+            "/{bucket}/{*key}",
+            put({
+                let objs = r2_objs.clone();
+                move |Path((b, k)): Path<(String, String)>, body: Bytes| {
+                    let objs = objs.clone();
+                    async move {
+                        objs.write().await.insert(format!("{b}/{k}"), body.to_vec());
+                        StatusCode::OK
+                    }
+                }
+            })
+            .get({
+                let objs = r2_objs.clone();
+                move |Path((b, k)): Path<(String, String)>, headers: HeaderMap| {
+                    let objs = objs.clone();
+                    async move {
+                        let map = objs.read().await;
+                        let Some(data) = map.get(&format!("{b}/{k}")) else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        let total = data.len() as u64;
+                        if let Some(rh) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                            if let RangeParse::Single(r) = parse_range(Some(rh), total) {
+                                let slice = data[r.start as usize..=r.end as usize].to_vec();
+                                return Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                                    .header(
+                                        header::CONTENT_RANGE,
+                                        format!("bytes {}-{}/{}", r.start, r.end, total),
+                                    )
+                                    .body(Body::from(slice))
+                                    .unwrap();
+                            }
+                        }
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, total.to_string())
+                            .body(Body::from(data.clone()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let r2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let r2_addr = r2_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(r2_listener, r2_app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "fenix_api_r2_test_{}",
+            crate::r2_cache::new_opaque_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(crate::db::Db::open(&dir.join("test.db")).unwrap());
+        let http = reqwest::Client::new();
+        let r2_cfg = crate::config::R2CacheConfig {
+            enabled: true,
+            endpoint: Some(format!("http://{r2_addr}")),
+            bucket: Some("secret-bucket-name".into()),
+            region: "auto".into(),
+            access_key_id: Some("super_secret_ak".into()),
+            secret_access_key: Some("super_secret_sk".into()),
+            key_prefix: "v1".into(),
+            soft_limit_bytes: 9_800_000_000,
+            segment_bytes: 2048,
+            ttl_secs: 3600,
+            max_concurrent_fills: 2,
+            fill_on_miss: true,
+            request_timeout_ms: 5000,
+        };
+        let cfg = Arc::new(crate::config::Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            api_key_hash: crate::config::sha256(b"0123456789abcdef0123456789abcdef"),
+            data_dir: dir.clone(),
+            db_path: dir.join("test.db"),
+            session_db_path: dir.join("session.db"),
+            api_id: None,
+            api_hash: None,
+            bot_username: "test".into(),
+            stream_token_ttl_secs: 3600,
+            catalog_max_bytes: 1024,
+            max_concurrent_streams: 2,
+            allowed_origin: None,
+            allowed_ips: vec![],
+            wyzie_api_key: None,
+            wyzie_base_url: "https://sub.wyzie.io".into(),
+            wyzie_timeout_ms: 1000,
+            wyzie_cache_ttl_secs: 3600,
+            r2: r2_cfg.clone(),
+            anime: crate::config::AnimeConfig::default(),
+            log_capacity: 100,
+        });
+        let ext_streams = crate::providers::ExtStore::default();
+        let ext_token = ext_streams
+            .insert(crate::providers::ExtStream {
+                url: format!("http://{origin_addr}/media.mp4"),
+                referer: None,
+                origin: None,
+                mime_type: "video/mp4".into(),
+                is_hls: false,
+                created_at: now_secs(),
+            })
+            .await;
+        let r2_cache = crate::r2_cache::R2Cache::new(r2_cfg, db.clone(), http.clone());
+        let state = AppState {
+            cfg,
+            db,
+            tg: None,
+            tg_error: None,
+            stream_sem: Arc::new(tokio::sync::Semaphore::new(4)),
+            http: http.clone(),
+            ext_streams,
+            subtitles: crate::subtitles::SubtitleStore::default(),
+            r2_cache,
+            hls_secret: [1u8; 32],
+            logs: crate::logs::LogStore::new(100),
+        };
+
+        let mut streams = vec![StreamResponse {
+            token: ext_token.clone(),
+            title: "Test Anime".into(),
+            description: "".into(),
+            quality: "1080p".into(),
+            mime_type: "video/mp4".into(),
+            size_bytes: 4096,
+            file_name: "ep1.mp4".into(),
+            playback_url: format!("/stream/ext/{ext_token}"),
+            subtitles_url: None,
+            provider: None,
+            is_hls: false,
+            subtitles: Vec::new(),
+            skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
+        }];
+        let alice = UserScope::from_raw(Some("alice"));
+        attach_r2_cache_bindings(
+            &state,
+            &mut streams,
+            &alice,
+            MediaKind::AnimeSeries,
+            101,
+            1,
+            1,
+        )
+        .await;
+        let cache_token = streams[0].cache_token.clone().unwrap();
+
+        let app = axum::Router::new()
+            .route("/api/cache/availability/{token}", get(cache_availability))
+            .route(
+                "/api/cache/segment/{token}",
+                get(cache_segment).head(cache_segment),
+            )
+            .route("/api/cache/fill/{token}", post(cache_fill))
+            .with_state(state);
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app).await;
+        });
+
+        // Bob cannot inspect Alice's token.
+        let bob_resp = http
+            .get(format!(
+                "http://{api_addr}/api/cache/availability/{cache_token}"
+            ))
+            .header("X-Fenix-User", "bob")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bob_resp.status(), StatusCode::NOT_FOUND);
+
+        // Alice triggers async fill (202 Accepted), response hides all R2 secrets.
+        let fill_resp = http
+            .post(format!("http://{api_addr}/api/cache/fill/{cache_token}"))
+            .header("X-Fenix-User", "alice")
+            .json(&json!({ "segment": 0, "count": 2 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fill_resp.status(), StatusCode::ACCEPTED);
+        let fill_text = fill_resp.text().await.unwrap();
+        assert!(!fill_text.contains("super_secret_ak"));
+        assert!(!fill_text.contains("super_secret_sk"));
+        assert!(!fill_text.contains("secret-bucket-name"));
+
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+        let avail_resp = http
+            .get(format!(
+                "http://{api_addr}/api/cache/availability/{cache_token}"
+            ))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(avail_resp.status(), StatusCode::OK);
+        let avail_json: serde_json::Value = avail_resp.json().await.unwrap();
+        assert_eq!(avail_json["fully_cached"], true);
+        assert_eq!(avail_json["cached_segments"], 2);
+
+        // Alice fetches segment 1 via Range -> X-Cache-Status: HIT.
+        let seg_resp = http
+            .get(format!(
+                "http://{api_addr}/api/cache/segment/{cache_token}?segment=1"
+            ))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(seg_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(seg_resp.headers().get("X-Cache-Status").unwrap(), "HIT");
+        let seg_bytes = seg_resp.bytes().await.unwrap();
+        assert_eq!(seg_bytes.as_ref(), &payload[2048..4096]);
     }
 }

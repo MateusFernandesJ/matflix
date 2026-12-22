@@ -60,6 +60,8 @@ export type Stream = {
   is_hls?: boolean;
   subtitles?: { url: string; lang: string; label: string; default?: boolean }[];
   skipTimes?: SkipTimes;
+  cache_token?: string;
+  cache_playback_url?: string;
 };
 
 export type Season = { id: number; season_number: number; title: string; episode_count: number };

@@ -71,6 +71,7 @@ export function App() {
   const [player, setPlayer] = createSignal<Stream>();
   const [animeMeta, setAnimeMeta] = createSignal<{ malId: number | null; episodeCount: number | null } | null>(null);
   const [animeEpisode, setAnimeEpisode] = createSignal<number | null>(null);
+  const [episodeNumber, setEpisodeNumber] = createSignal<number | null>(null);
   const [state, setState] = createSignal<"idle" | "loading" | "error">("idle");
   const [message, setMessage] = createSignal("Pronto para pesquisar.");
   const ready = createMemo(() => Boolean(settings().apiBase && settings().apiKey && settings().tmdbToken));
@@ -94,7 +95,7 @@ export function App() {
     setState("idle");
   };
   const select = async (item: TmdbItem) => {
-    setActive(item); setActiveImdbId(); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); setAnimeMeta(null); setAnimeEpisode(null); addHistory(item); setState("loading");
+    setActive(item); setActiveImdbId(); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); setAnimeMeta(null); setAnimeEpisode(null); setEpisodeNumber(null); addHistory(item); setState("loading");
     const titleQuery = originalTitleFor(item);
     try {
       const imdbPromise = findImdbId(item.media_type, item.id, settings().tmdbToken);
@@ -102,7 +103,7 @@ export function App() {
         if (isAnimeItem(item)) {
           const data = await api<AnimeStreamsPayload>(settings(), `/api/anime/movies/${item.id}/streams?title=${encodeURIComponent(titleQuery)}`);
           const normalized = normalizeAnimeStreams(data);
-          setStreams(normalized.streams); setAnimeMeta({ malId: normalized.malId, episodeCount: null }); setAnimeEpisode(1);
+          setStreams(normalized.streams); setAnimeMeta({ malId: normalized.malId, episodeCount: null }); setAnimeEpisode(1); setEpisodeNumber(1);
           setMessage(normalized.streams.length ? `Escolha arquivo (${normalized.providerUsed}).` : "Nenhum arquivo retornado.");
         } else {
           const imdb = await imdbPromise;
@@ -141,7 +142,7 @@ export function App() {
     setState("idle");
   };
   const selectSeason = async (value: Season) => {
-    setSeason(value); setEpisodes([]); setStreams([]); setAnimeEpisode(null); setState("loading");
+    setSeason(value); setEpisodes([]); setStreams([]); setAnimeEpisode(null); setEpisodeNumber(null); setState("loading");
     const item = active();
     try {
       if (item && isAnimeItem(item)) {
@@ -169,14 +170,14 @@ export function App() {
         const titleQuery = originalTitleFor(item);
         const data = await api<AnimeStreamsPayload>(settings(), `/api/anime/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}?title=${encodeURIComponent(titleQuery)}`);
         const normalized = normalizeAnimeStreams(data);
-        setStreams(normalized.streams); setAnimeEpisode(episode.episode_number);
+        setStreams(normalized.streams); setAnimeEpisode(episode.episode_number); setEpisodeNumber(episode.episode_number);
         if (normalized.malId) setAnimeMeta((prev) => ({ malId: normalized.malId, episodeCount: prev?.episodeCount ?? null }));
         setMessage(normalized.streams.length ? `Escolha arquivo (${normalized.providerUsed}).` : "Nenhum arquivo retornado.");
       } else {
         const imdb = activeImdbId();
         const query = imdb ? `?imdb_id=${encodeURIComponent(imdb)}` : "";
         const data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}${query}`);
-        setStreams(data.streams); setMessage("Escolha arquivo na qualidade desejada.");
+        setStreams(data.streams); setEpisodeNumber(episode.episode_number); setMessage("Escolha arquivo na qualidade desejada.");
       }
     } catch (error) { setMessage(error instanceof Error ? error.message : "Arquivos indisponíveis."); setState("error"); return; }
     setState("idle");
@@ -199,7 +200,7 @@ export function App() {
     <header class="topbar container"><a class="wordmark" href="#top" aria-label="FenixPlayer SPS">Fenix<span>Player</span> <small>SPS</small></a><nav><a href="#history">Histórico</a><a href="#settings">Configuração</a></nav></header>
     <section id="top" class="hero container"><div><p>Biblioteca pessoal</p><h1>Reprodução sem perda.</h1><p class="lead">Busca, seleção e vídeo original em uma interface local.</p></div><form class="search" onSubmit={search}><label for="title-search">Pesquise título</label><div><input id="title-search" type="search" value={query()} onInput={(event) => setQuery(event.currentTarget.value)} placeholder="Nome do filme ou série" autocomplete="off" /><button type="submit" class="button button--primary" disabled={!ready() || state() === "loading"}>Pesquisar</button></div></form></section>
     <section class="status-band"><div class="container"><p role="status">{message()}</p><Show when={state() === "loading"}><span>Carregando</span></Show></div></section>
-    <Show when={player()}>{(stream) => <div class="container"><Player settings={settings()} stream={stream()} malId={animeMeta()?.malId ?? null} episode={animeEpisode()} onClose={() => setPlayer()} /></div>}</Show>
+    <Show when={player()}>{(stream) => <div class="container"><Player settings={settings()} stream={stream()} malId={animeMeta()?.malId ?? null} episode={animeEpisode()} cacheContext={{ mediaType: activeAnime() ? "anime" : active()?.media_type === "movie" ? "movie" : "series", id: active()?.id, season: active()?.media_type === "tv" ? season()?.season_number : undefined, episode: episodeNumber() ?? undefined }} onClose={() => setPlayer()} /></div>}</Show>
     <section class="workspace container">
       <div class="results"><h2>Resultados</h2><Show when={results().length} fallback={<p class="empty">Pesquise no TMDB. O SPS consulta disponibilidade no backend ao abrir um título.</p>}><ol><For each={results()}>{(item) => <li><button type="button" class="title-row" onClick={() => select(item)}><h3>{titleFor(item)}</h3><small>{isAnimeItem(item) ? "Anime" : item.media_type === "movie" ? "Filme" : "Série"}{yearFor(item) ? `, ${yearFor(item)}` : ""}</small><p>{item.overview || "Sinopse não disponível."}</p></button></li>}</For></ol></Show></div>
       <aside class="selection"><h2>{active() ? titleFor(active()!) : "Seleção"}</h2><Switch fallback={<p class="empty">Escolha um título para consultar arquivos.</p>}><Match when={active()?.media_type === "tv" && seasons().length}><div class="picker"><h3>Temporada</h3><For each={seasons()}>{(entry) => <button type="button" classList={{ "picker__item": true, "is-selected": season()?.id === entry.id }} onClick={() => selectSeason(entry)}>{entry.title || `Temporada ${entry.season_number}`}<small>{entry.episode_count} episódios</small></button>}</For></div></Match><Match when={episodes().length}><div class="picker"><h3>Episódio</h3><For each={episodes()}>{(entry) => <button type="button" class="picker__item" onClick={() => selectEpisode(entry)}>Episódio {entry.episode_number}<small>{entry.title || "Sem título"}</small></button>}</For></div></Match><Match when={streams().length}><div class="picker"><h3>Arquivos</h3><For each={streams()}>{(entry) => <button type="button" class="stream-row" onClick={() => setPlayer(entry)}><strong>{entry.quality || "Original"}</strong><span>{entry.title || entry.file_name}</span><small>{[entry.provider, entry.size_bytes > 0 ? bytes(entry.size_bytes) : null, entry.mime_type, entry.subtitles?.length ? `${entry.subtitles.length} legenda(s)` : null, activeAnime() && entry.skipTimes?.introEnd != null ? "abertura detectada" : null].filter(Boolean).join(" · ")}</small></button>}</For></div></Match></Switch></aside>

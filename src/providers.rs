@@ -320,17 +320,31 @@ async fn resolve_mgeb(
         out.push(StreamResponse {
             token,
             title: label.clone(),
-            description: if is_hls { "HLS PT-BR".into() } else { "MP4 Direto".into() },
-            quality: if is_hls { "HLS PT-BR".into() } else { "HD".into() },
+            description: if is_hls {
+                "HLS PT-BR".into()
+            } else {
+                "MP4 Direto".into()
+            },
+            quality: if is_hls {
+                "HLS PT-BR".into()
+            } else {
+                "HD".into()
+            },
             mime_type,
             size_bytes: 0,
-            file_name: format!("mgeb_{tmdb_id}_{}.{}", idx + 1, if is_hls { "m3u8" } else { "mp4" }),
+            file_name: format!(
+                "mgeb_{tmdb_id}_{}.{}",
+                idx + 1,
+                if is_hls { "m3u8" } else { "mp4" }
+            ),
             playback_url,
             subtitles_url: None,
             provider: Some("mgeb".into()),
             is_hls,
             subtitles: Vec::new(),
             skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     out
@@ -367,7 +381,12 @@ async fn resolve_cotonet(
         ),
         None => format!("https://cotonetnet-cotonet.hf.space/stream/movie/cotonet:{imdb_id}.json"),
     };
-    let Ok(resp) = http.get(&endpoint).timeout(Duration::from_secs(7)).send().await else {
+    let Ok(resp) = http
+        .get(&endpoint)
+        .timeout(Duration::from_secs(7))
+        .send()
+        .await
+    else {
         return Vec::new();
     };
     if !resp.status().is_success() {
@@ -426,6 +445,8 @@ async fn resolve_cotonet(
             is_hls,
             subtitles: Vec::new(),
             skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     out
@@ -469,7 +490,10 @@ async fn resolve_anilist_fallback(http: &Client, query: &str) -> Option<(i64, i6
     let media = val.get("data")?.get("Media")?;
     let id = media.get("id")?.as_i64()?;
     let mal_id = media.get("idMal").and_then(|v| v.as_i64())?;
-    let eps = media.get("episodes").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let eps = media
+        .get("episodes")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32);
     Some((id, mal_id, eps))
 }
 
@@ -480,11 +504,7 @@ pub async fn resolve_anime_meta(
     tmdb_id: Option<i64>,
 ) -> AnimeMeta {
     let clean_q = query.trim();
-    let cache_key = format!(
-        "{}:{}",
-        tmdb_id.unwrap_or(0),
-        clean_q.to_lowercase()
-    );
+    let cache_key = format!("{}:{}", tmdb_id.unwrap_or(0), clean_q.to_lowercase());
     if let Some(cached) = store.get_meta(&cache_key).await {
         return cached;
     }
@@ -496,12 +516,19 @@ pub async fn resolve_anime_meta(
 
     if !clean_q.is_empty() {
         let search_url = format!("https://miruro.cx/search?q={}", url_encode(clean_q));
-        if let Ok(resp) = http.get(&search_url).timeout(Duration::from_secs(7)).send().await {
+        if let Ok(resp) = http
+            .get(&search_url)
+            .timeout(Duration::from_secs(7))
+            .send()
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(html) = resp.text().await {
                     if let Some(pos) = html.find("items:[") {
                         let slice = &html[pos + "items:[".len()..];
-                        let end = slice.find(",entityItems:").unwrap_or(slice.len().min(32000));
+                        let end = slice
+                            .find(",entityItems:")
+                            .unwrap_or(slice.len().min(32000));
                         let items_chunk = &slice[..end];
                         let chunks: Vec<&str> = items_chunk.split("},{id:\"").collect();
 
@@ -561,7 +588,12 @@ async fn resolve_miruro_streams(
         return Vec::new();
     };
     let watch_url = format!("https://miruro.cx/watch/{show_id}/x?ep={ep}");
-    let Ok(resp) = http.get(&watch_url).timeout(Duration::from_secs(8)).send().await else {
+    let Ok(resp) = http
+        .get(&watch_url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    else {
         return Vec::new();
     };
     if !resp.status().is_success() {
@@ -594,7 +626,9 @@ async fn resolve_miruro_streams(
                 continue;
             };
             let streams_slice = &srv_part[streams_idx + "streams:[".len()..];
-            let streams_end = streams_slice.find(']').unwrap_or(streams_slice.len().min(4096));
+            let streams_end = streams_slice
+                .find(']')
+                .unwrap_or(streams_slice.len().min(4096));
             for s_part in streams_slice[..streams_end].split("url:\"").skip(1) {
                 let Some(url_end) = s_part.find('"') else {
                     continue;
@@ -638,13 +672,18 @@ async fn resolve_miruro_streams(
                         quality: format!("HLS {tag}"),
                         mime_type,
                         size_bytes: 0,
-                        file_name: format!("miruro_{tmdb_id}_ep{ep}.{}", if is_hls { "m3u8" } else { "mp4" }),
+                        file_name: format!(
+                            "miruro_{tmdb_id}_ep{ep}.{}",
+                            if is_hls { "m3u8" } else { "mp4" }
+                        ),
                         playback_url,
                         subtitles_url: None,
                         provider: Some("miruro".into()),
                         is_hls,
                         subtitles: Vec::new(),
                         skip_times: None,
+                        cache_token: None,
+                        cache_playback_url: None,
                     },
                 ));
                 if collected.len() >= 6 {
@@ -671,7 +710,9 @@ pub async fn resolve_external_streams(
     let mgeb_fut = resolve_mgeb(http, store, tmdb_id, season_ep);
     let cotonet_fut = async {
         match imdb_id {
-            Some(id) if !id.trim().is_empty() => resolve_cotonet(http, store, id.trim(), season_ep).await,
+            Some(id) if !id.trim().is_empty() => {
+                resolve_cotonet(http, store, id.trim(), season_ep).await
+            }
             _ => Vec::new(),
         }
     };
@@ -827,7 +868,12 @@ fn rewrite_uri_attr(line: &str, base_url: &str, token: &str, secret: &[u8; 32]) 
     let abs = resolve_relative_url(base_url, raw_uri);
     let sig = sign_url(secret, token, &abs);
     let proxied = format!("{token}?u={}&s={sig}", url_encode(&abs));
-    Some(format!("{}{}{}", &line[..start + marker.len()], proxied, &after[end..]))
+    Some(format!(
+        "{}{}{}",
+        &line[..start + marker.len()],
+        proxied,
+        &after[end..]
+    ))
 }
 
 fn resolve_relative_url(base_url: &str, raw: &str) -> String {
@@ -860,7 +906,10 @@ fn url_origin(url: &str) -> String {
     let trimmed = url.trim();
     if let Some(pos) = trimmed.find("://") {
         let rest = &trimmed[pos + 3..];
-        let end = rest.find(['/', '?', '#']).map(|i| pos + 3 + i).unwrap_or(trimmed.len());
+        let end = rest
+            .find(['/', '?', '#'])
+            .map(|i| pos + 3 + i)
+            .unwrap_or(trimmed.len());
         return trimmed[..end].to_string();
     }
     String::new()
@@ -916,7 +965,10 @@ fn html_attr(tag: &str, name: &str) -> Option<String> {
 
 fn first_html_attr(doc: &str, name: &str) -> Option<String> {
     for chunk in doc.split('<').skip(1) {
-        let end = chunk.find('>').map(|i| i + 1).unwrap_or(chunk.len().min(4096));
+        let end = chunk
+            .find('>')
+            .map(|i| i + 1)
+            .unwrap_or(chunk.len().min(4096));
         if let Some(value) = html_attr(&chunk[..end], name) {
             return Some(value);
         }
@@ -1192,7 +1244,10 @@ fn parse_hianime_search(html: &str) -> Vec<(String, String)> {
             continue;
         };
         let anchor = &window[a_pos..];
-        let tag_end = anchor.find('>').map(|i| i + 1).unwrap_or(anchor.len().min(600));
+        let tag_end = anchor
+            .find('>')
+            .map(|i| i + 1)
+            .unwrap_or(anchor.len().min(600));
         let tag = &anchor[..tag_end];
         let Some(href) = html_attr(tag, "href") else {
             continue;
@@ -1367,7 +1422,10 @@ fn parse_subtitle_array(value: Option<&serde_json::Value>) -> Vec<RawSubtitle> {
             .find_map(|key| obj.get(*key).and_then(|v| v.as_str()))
             .unwrap_or("")
             .to_string();
-        let default = obj.get("default").and_then(|v| v.as_bool()).unwrap_or(false);
+        let default = obj
+            .get("default")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         out.push(RawSubtitle {
             url,
             lang,
@@ -1395,12 +1453,17 @@ async fn http_get_text(
     if xhr {
         req = req.header("X-Requested-With", "XMLHttpRequest");
     }
-    let resp = req.send().await.map_err(|e| format!("http request failed: {}", e.without_url()))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("http request failed: {}", e.without_url()))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("http status {}", status.as_u16()));
     }
-    resp.text().await.map_err(|_| "http body read failed".to_string())
+    resp.text()
+        .await
+        .map_err(|_| "http body read failed".to_string())
 }
 
 async fn http_get_json(
@@ -1450,8 +1513,12 @@ async fn resolve_hianime_embed(
             || stream_url.contains("hls.php");
         let subtitles = parse_subtitle_array(cfg.get("subtitles"));
         let skip = cfg.get("skip");
-        let intro = skip.and_then(|s| s.get("intro")).and_then(parse_number_pair);
-        let outro = skip.and_then(|s| s.get("outro")).and_then(parse_number_pair);
+        let intro = skip
+            .and_then(|s| s.get("intro"))
+            .and_then(parse_number_pair);
+        let outro = skip
+            .and_then(|s| s.get("outro"))
+            .and_then(parse_number_pair);
         let _ = (stream_referer, stream_origin);
         return Ok(EmbedResult {
             stream_url,
@@ -1501,9 +1568,12 @@ async fn resolve_hianime_embed(
     let stream_url = val
         .get("sources")
         .and_then(|s| {
-            s.get("file")
-                .and_then(|v| v.as_str())
-                .or_else(|| s.as_array().and_then(|arr| arr.first()).and_then(|f| f.get("file")).and_then(|v| v.as_str()))
+            s.get("file").and_then(|v| v.as_str()).or_else(|| {
+                s.as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|f| f.get("file"))
+                    .and_then(|v| v.as_str())
+            })
         })
         .ok_or_else(|| "sources file missing".to_string())?
         .trim()
@@ -1558,7 +1628,9 @@ async fn resolve_hianime(
                 }
                 last_error = "hianime search returned no match".into();
             }
-            Err(e) => { last_error = format!("hianime search: {e}"); }
+            Err(e) => {
+                last_error = format!("hianime search: {e}");
+            }
         }
     }
     let slug = slug.ok_or(last_error)?;
@@ -1572,11 +1644,11 @@ async fn resolve_hianime(
     let list_url = format!("{base}/api/theme/episode/list/{numeric_id}");
     let list_json = http_get_text(http, &list_url, Some(&watch_referer), None, true)
         .await
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|_| "episode list json invalid".to_string()))?;
-    let list_html = list_json
-        .get("html")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .map_err(|_| "episode list json invalid".to_string())
+        })?;
+    let list_html = list_json.get("html").and_then(|v| v.as_str()).unwrap_or("");
     let episodes = parse_hianime_episodes(list_html);
     if episodes.is_empty() {
         return Err("hianime returned no episodes".into());
@@ -1591,7 +1663,10 @@ async fn resolve_hianime(
     let servers_url = format!("{base}/api/theme/episode/servers?episodeId={episode_id}");
     let servers_json = http_get_text(http, &servers_url, Some(&watch_referer), None, true)
         .await
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|_| "servers json invalid".to_string()))?;
+        .and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .map_err(|_| "servers json invalid".to_string())
+        })?;
     let servers_html = servers_json
         .get("html")
         .and_then(|v| v.as_str())
@@ -1622,13 +1697,8 @@ async fn resolve_hianime(
                         created_at: now_secs(),
                     })
                     .await;
-                let subtitles = proxy_subtitles(
-                    store,
-                    Some(&referer),
-                    Some(&origin),
-                    embed.subtitles,
-                )
-                .await;
+                let subtitles =
+                    proxy_subtitles(store, Some(&referer), Some(&origin), embed.subtitles).await;
                 let playback_url = if embed.is_hls {
                     format!("/stream/hls/{token}")
                 } else {
@@ -1638,16 +1708,25 @@ async fn resolve_hianime(
                     token,
                     title: format!("HiAnime · {} (SUB)", server.name),
                     description: "HLS via HiAnime".into(),
-                    quality: if embed.is_hls { "HLS".into() } else { "MP4".into() },
+                    quality: if embed.is_hls {
+                        "HLS".into()
+                    } else {
+                        "MP4".into()
+                    },
                     mime_type,
                     size_bytes: 0,
-                    file_name: format!("hianime_{tmdb_id}_s{season_no}_e{episode}.{}", if embed.is_hls { "m3u8" } else { "mp4" }),
+                    file_name: format!(
+                        "hianime_{tmdb_id}_s{season_no}_e{episode}.{}",
+                        if embed.is_hls { "m3u8" } else { "mp4" }
+                    ),
                     playback_url,
                     subtitles_url: None,
                     provider: Some("hianime".into()),
                     is_hls: embed.is_hls,
                     subtitles,
                     skip_times: None,
+                    cache_token: None,
+                    cache_playback_url: None,
                 };
                 return Ok(ProviderResolve {
                     provider: "hianime".into(),
@@ -1684,7 +1763,11 @@ async fn allanime_get_json(
         http,
         url,
         Some(&cfg.allanime_referer),
-        if origin.is_empty() { None } else { Some(&origin) },
+        if origin.is_empty() {
+            None
+        } else {
+            Some(&origin)
+        },
     )
     .await
 }
@@ -1696,7 +1779,10 @@ pub fn decode_allanime_source(raw: &str) -> Option<String> {
         let bytes = hex_decode(hex_part)?;
         let decoded: Vec<u8> = bytes.into_iter().map(|b| b ^ 0x38).collect();
         String::from_utf8(decoded).ok()
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with('/') {
+    } else if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with('/')
+    {
         Some(trimmed.to_string())
     } else {
         None
@@ -1711,7 +1797,11 @@ fn build_allanime_clock_url(cfg: &AnimeConfig, path: &str) -> Option<String> {
         return None;
     }
     let fixed = if let Some(pos) = path.find("/clock?") {
-        format!("{}{}", &path[..pos], path[pos..].replacen("/clock?", "/clock.json?", 1))
+        format!(
+            "{}{}",
+            &path[..pos],
+            path[pos..].replacen("/clock?", "/clock.json?", 1)
+        )
     } else {
         path.to_string()
     };
@@ -1762,7 +1852,12 @@ fn aes_sbox(x: u8) -> u8 {
 }
 
 fn aes_sub_word(word: [u8; 4]) -> [u8; 4] {
-    [aes_sbox(word[0]), aes_sbox(word[1]), aes_sbox(word[2]), aes_sbox(word[3])]
+    [
+        aes_sbox(word[0]),
+        aes_sbox(word[1]),
+        aes_sbox(word[2]),
+        aes_sbox(word[3]),
+    ]
 }
 
 fn aes_rot_word(word: [u8; 4]) -> [u8; 4] {
@@ -1772,7 +1867,11 @@ fn aes_rot_word(word: [u8; 4]) -> [u8; 4] {
 fn aes_xtime(x: u8) -> u8 {
     let hi = x & 0x80;
     let shifted = x << 1;
-    if hi != 0 { shifted ^ 0x1b } else { shifted }
+    if hi != 0 {
+        shifted ^ 0x1b
+    } else {
+        shifted
+    }
 }
 
 fn aes256_expand_key(key: &[u8; 32]) -> [[u8; 4]; 60] {
@@ -1908,7 +2007,11 @@ fn parse_allanime_source_array(value: &serde_json::Value) -> Vec<AllAnimeSource>
             .trim()
             .to_string();
         let priority = obj.get("priority").and_then(|v| v.as_i64()).unwrap_or(0);
-        out.push(AllAnimeSource { url, name, priority });
+        out.push(AllAnimeSource {
+            url,
+            name,
+            priority,
+        });
     }
     out
 }
@@ -1963,7 +2066,8 @@ async fn resolve_allanime_source(
     cfg: &AnimeConfig,
     source: &AllAnimeSource,
 ) -> Result<Vec<AllAnimeCandidate>, String> {
-    let decoded = decode_allanime_source(&source.url).ok_or_else(|| "invalid source url".to_string())?;
+    let decoded =
+        decode_allanime_source(&source.url).ok_or_else(|| "invalid source url".to_string())?;
     if decoded.starts_with("http://") || decoded.starts_with("https://") {
         let is_hls = decoded.contains(".m3u8");
         return Ok(vec![AllAnimeCandidate {
@@ -1973,22 +2077,30 @@ async fn resolve_allanime_source(
             subtitles: Vec::new(),
         }]);
     }
-    let clock_url = build_allanime_clock_url(cfg, &decoded).ok_or_else(|| "unsupported source path".to_string())?;
+    let clock_url = build_allanime_clock_url(cfg, &decoded)
+        .ok_or_else(|| "unsupported source path".to_string())?;
     let origin = allanime_origin(&cfg.allanime_referer);
     let clock_text = http_get_text(
         http,
         &clock_url,
         Some(&cfg.allanime_referer),
-        if origin.is_empty() { None } else { Some(&origin) },
+        if origin.is_empty() {
+            None
+        } else {
+            Some(&origin)
+        },
         false,
     )
     .await?;
-    let val: serde_json::Value = serde_json::from_str(&clock_text).map_err(|_| "clock json invalid".to_string())?;
+    let val: serde_json::Value =
+        serde_json::from_str(&clock_text).map_err(|_| "clock json invalid".to_string())?;
     let top_subs = parse_subtitle_array(val.get("subtitles"));
     let mut out = Vec::new();
     if let Some(links) = val.get("links").and_then(|v| v.as_array()) {
         for link in links {
-            let Some(obj) = link.as_object() else { continue };
+            let Some(obj) = link.as_object() else {
+                continue;
+            };
             let raw_url = ["link", "src", "url"]
                 .iter()
                 .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
@@ -1998,8 +2110,8 @@ async fn resolve_allanime_source(
                 continue;
             }
             let abs = resolve_relative_url(&clock_url, raw_url);
-            let is_hls = obj.get("hls").and_then(|v| v.as_bool()).unwrap_or(false)
-                || abs.contains(".m3u8");
+            let is_hls =
+                obj.get("hls").and_then(|v| v.as_bool()).unwrap_or(false) || abs.contains(".m3u8");
             let quality = obj
                 .get("resolutionStr")
                 .or_else(|| obj.get("quality"))
@@ -2091,7 +2203,9 @@ async fn resolve_allanime(
                 }
                 last_error = "allanime search returned no match".into();
             }
-            Err(e) => { last_error = format!("allanime search: {e}"); }
+            Err(e) => {
+                last_error = format!("allanime search: {e}");
+            }
         }
     }
     let show_id = show.ok_or(last_error)?;
@@ -2144,7 +2258,11 @@ async fn resolve_allanime(
                 .insert(ExtStream {
                     url: candidate.url.clone(),
                     referer: Some(referer.clone()),
-                    origin: if origin.is_empty() { None } else { Some(origin.clone()) },
+                    origin: if origin.is_empty() {
+                        None
+                    } else {
+                        Some(origin.clone())
+                    },
                     mime_type: mime_type.clone(),
                     is_hls: candidate.is_hls,
                     created_at: now_secs(),
@@ -2153,7 +2271,11 @@ async fn resolve_allanime(
             let subtitles = proxy_subtitles(
                 store,
                 Some(&referer),
-                if origin.is_empty() { None } else { Some(&origin) },
+                if origin.is_empty() {
+                    None
+                } else {
+                    Some(&origin)
+                },
                 candidate.subtitles,
             )
             .await;
@@ -2179,6 +2301,8 @@ async fn resolve_allanime(
                 is_hls: candidate.is_hls,
                 subtitles,
                 skip_times: None,
+                cache_token: None,
+                cache_playback_url: None,
             });
             if streams.len() >= 4 {
                 break;
@@ -2261,21 +2385,25 @@ pub async fn resolve_anime_streams(
                     if clean_title.is_empty() {
                         Err("missing title".to_string())
                     } else {
-                        resolve_hianime(http, store, cfg, &clean_title, tmdb_id, season, episode).await
+                        resolve_hianime(http, store, cfg, &clean_title, tmdb_id, season, episode)
+                            .await
                     }
                 }
                 "allanime" => {
                     if clean_title.is_empty() {
                         Err("missing title".to_string())
                     } else {
-                        resolve_allanime(http, store, cfg, &clean_title, tmdb_id, season, episode).await
+                        resolve_allanime(http, store, cfg, &clean_title, tmdb_id, season, episode)
+                            .await
                     }
                 }
                 "miruro" => {
                     if clean_title.is_empty() {
                         Err("missing title".to_string())
                     } else {
-                        let streams = resolve_miruro_streams(http, store, &clean_title, tmdb_id, episode).await;
+                        let streams =
+                            resolve_miruro_streams(http, store, &clean_title, tmdb_id, episode)
+                                .await;
                         if streams.is_empty() {
                             Err("miruro returned no streams".into())
                         } else {
@@ -2307,27 +2435,29 @@ pub async fn resolve_anime_streams(
                 Ok(_) => logs.warn(
                     "anime_provider_empty",
                     Some(name),
-                    Some(&format!("tmdb_id={tmdb_id} season={season_no} episode={episode}")),
+                    Some(&format!(
+                        "tmdb_id={tmdb_id} season={season_no} episode={episode}"
+                    )),
                 ),
                 Err(e) => logs.warn(
                     "anime_provider_failed",
                     Some(name),
-                    Some(&format!("tmdb_id={tmdb_id} season={season_no} episode={episode}: {e}")),
+                    Some(&format!(
+                        "tmdb_id={tmdb_id} season={season_no} episode={episode}: {e}"
+                    )),
                 ),
             }
         }
         if selected.is_none() {
-            let (mgeb, cotonet) = tokio::join!(
-                resolve_mgeb(http, store, tmdb_id, season_ep),
-                async {
+            let (mgeb, cotonet) =
+                tokio::join!(resolve_mgeb(http, store, tmdb_id, season_ep), async {
                     match imdb_id {
                         Some(id) if !id.trim().is_empty() => {
                             resolve_cotonet(http, store, id.trim(), season_ep).await
                         }
                         _ => Vec::new(),
                     }
-                }
-            );
+                });
             let mut streams = Vec::new();
             let mut provider = String::new();
             if !mgeb.is_empty() {
@@ -2365,7 +2495,9 @@ pub async fn resolve_anime_streams(
         logs.warn(
             "anime_all_providers_failed",
             None,
-            Some(&format!("tmdb_id={tmdb_id} season={season_no} episode={episode}")),
+            Some(&format!(
+                "tmdb_id={tmdb_id} season={season_no} episode={episode}"
+            )),
         );
         return AnimeStreamsResult {
             provider_used: "none".into(),
@@ -2429,10 +2561,16 @@ mod tests {
 
     #[test]
     fn subtitle_language_normalization_prefers_pt_br() {
-        assert_eq!(normalize_subtitle_lang("pt-br", "Português (Brasil)"), "pt-BR");
+        assert_eq!(
+            normalize_subtitle_lang("pt-br", "Português (Brasil)"),
+            "pt-BR"
+        );
         assert_eq!(normalize_subtitle_lang("", "Brazilian Portuguese"), "pt-BR");
         assert_eq!(normalize_subtitle_lang("pt", "Portuguese"), "pt-BR");
-        assert_eq!(normalize_subtitle_lang("pt-PT", "Português (Portugal)"), "pt-PT");
+        assert_eq!(
+            normalize_subtitle_lang("pt-PT", "Português (Portugal)"),
+            "pt-PT"
+        );
         assert_eq!(normalize_subtitle_lang("en", "English"), "en");
         assert_eq!(normalize_subtitle_lang("es", "Español"), "es");
         assert_eq!(normalize_subtitle_lang("", ""), "und");
@@ -2441,10 +2579,30 @@ mod tests {
     #[test]
     fn subtitles_sort_pt_br_first_and_mark_default() {
         let tracks = vec![
-            SubtitleTrack { url: "/stream/vtt/e".into(), lang: "en".into(), label: "English".into(), default: true },
-            SubtitleTrack { url: "/stream/vtt/s".into(), lang: "es".into(), label: "Español".into(), default: false },
-            SubtitleTrack { url: "/stream/vtt/pp".into(), lang: "pt-PT".into(), label: "Português (Portugal)".into(), default: false },
-            SubtitleTrack { url: "/stream/vtt/pb".into(), lang: "pt-BR".into(), label: "Português".into(), default: false },
+            SubtitleTrack {
+                url: "/stream/vtt/e".into(),
+                lang: "en".into(),
+                label: "English".into(),
+                default: true,
+            },
+            SubtitleTrack {
+                url: "/stream/vtt/s".into(),
+                lang: "es".into(),
+                label: "Español".into(),
+                default: false,
+            },
+            SubtitleTrack {
+                url: "/stream/vtt/pp".into(),
+                lang: "pt-PT".into(),
+                label: "Português (Portugal)".into(),
+                default: false,
+            },
+            SubtitleTrack {
+                url: "/stream/vtt/pb".into(),
+                lang: "pt-BR".into(),
+                label: "Português".into(),
+                default: false,
+            },
         ];
         let sorted = sort_subtitles(tracks);
         assert_eq!(sorted[0].lang, "pt-BR");
@@ -2459,8 +2617,14 @@ mod tests {
     fn aniskip_maps_op_ed_to_intro_outro() {
         let resp = SkipTimesResponse {
             found: true,
-            op: Some(SkipInterval { start_time: 1.0, end_time: 102.0 }),
-            ed: Some(SkipInterval { start_time: 1280.0, end_time: 1370.0 }),
+            op: Some(SkipInterval {
+                start_time: 1.0,
+                end_time: 102.0,
+            }),
+            ed: Some(SkipInterval {
+                start_time: 1280.0,
+                end_time: 1370.0,
+            }),
             normalized: SkipTimes::default(),
         };
         let skip = resp.skip_times();
@@ -2489,9 +2653,15 @@ mod tests {
         assert_eq!(cfg["src"], "https://hls.example/master.m3u8?v=1");
         let subs = parse_subtitle_array(cfg.get("subtitles"));
         assert_eq!(subs.len(), 2);
-        let intro = cfg.get("skip").and_then(|s| s.get("intro")).and_then(parse_number_pair);
+        let intro = cfg
+            .get("skip")
+            .and_then(|s| s.get("intro"))
+            .and_then(parse_number_pair);
         assert_eq!(intro, Some((12.0, 102.0)));
-        let outro = cfg.get("skip").and_then(|s| s.get("outro")).and_then(parse_number_pair);
+        let outro = cfg
+            .get("skip")
+            .and_then(|s| s.get("outro"))
+            .and_then(parse_number_pair);
         assert_eq!(outro, None);
         let tracks: Vec<SubtitleTrack> = subs
             .into_iter()
@@ -2515,7 +2685,10 @@ mod tests {
         assert_eq!(items[0].0, "naruto-1335");
         assert_eq!(items[0].1, "Naruto");
         assert_eq!(items[1].0, "boruto-naruto-next-generations-650");
-        assert_eq!(choose_best_match(&items, "Naruto").as_deref(), Some("naruto-1335"));
+        assert_eq!(
+            choose_best_match(&items, "Naruto").as_deref(),
+            Some("naruto-1335")
+        );
         assert_eq!(
             choose_best_match(&items, "Boruto Naruto Next Generations").as_deref(),
             Some("boruto-naruto-next-generations-650")
@@ -2526,7 +2699,10 @@ mod tests {
     fn hianime_episode_and_server_parsers() {
         let ep_html = r#"<div class="seasons-block"><a title="Episode 1" class="ssl-item ep-item" data-number="1" data-id="22676" href="/watch/naruto-1335?ep=22676"></a><a class="ssl-item ep-item" data-number="2" data-id="22677" href="/watch/naruto-1335?ep=22677"></a></div>"#;
         let eps = parse_hianime_episodes(ep_html);
-        assert_eq!(eps, vec![(1, "22676".to_string()), (2, "22677".to_string())]);
+        assert_eq!(
+            eps,
+            vec![(1, "22676".to_string()), (2, "22677".to_string())]
+        );
         let zoko = "https://zokoanime.video/stream/mal/20/1/sub";
         let hash = {
             // base64 of zoko URL (standard alphabet)
@@ -2534,11 +2710,23 @@ mod tests {
             let bytes = zoko.as_bytes();
             let mut out = String::new();
             for chunk in bytes.chunks(3) {
-                let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+                let b = [
+                    chunk[0],
+                    *chunk.get(1).unwrap_or(&0),
+                    *chunk.get(2).unwrap_or(&0),
+                ];
                 out.push(table[(b[0] >> 2) as usize] as char);
                 out.push(table[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
-                if chunk.len() > 1 { out.push(table[(((b[1] & 0x0f) << 2) | (b[2] >> 6)) as usize] as char); } else { out.push('='); }
-                if chunk.len() > 2 { out.push(table[(b[2] & 0x3f) as usize] as char); } else { out.push('='); }
+                if chunk.len() > 1 {
+                    out.push(table[(((b[1] & 0x0f) << 2) | (b[2] >> 6)) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+                if chunk.len() > 2 {
+                    out.push(table[(b[2] & 0x3f) as usize] as char);
+                } else {
+                    out.push('=');
+                }
             }
             out
         };
@@ -2564,10 +2752,7 @@ mod tests {
             0xee, 0xff,
         ];
         let out = aes256_encrypt_block(&key, &plain);
-        assert_eq!(
-            hex::encode(out),
-            "8ea2b7ca516745bfeafc49904b496089"
-        );
+        assert_eq!(hex::encode(out), "8ea2b7ca516745bfeafc49904b496089");
     }
 
     #[test]
@@ -2585,7 +2770,10 @@ mod tests {
 
     #[test]
     fn allanime_source_decode_and_clock_url() {
-        assert_eq!(decode_allanime_source("--79557a59").as_deref(), Some("AmBa"));
+        assert_eq!(
+            decode_allanime_source("--79557a59").as_deref(),
+            Some("AmBa")
+        );
         assert_eq!(decode_allanime_source("-79557a59").as_deref(), Some("AmBa"));
         assert_eq!(decode_allanime_source("-zz"), None);
         let cfg = AnimeConfig::default();
@@ -2603,7 +2791,10 @@ mod tests {
     #[test]
     fn vtt_normalizer_passes_vtt_and_converts_srt() {
         let vtt = "\u{feff}WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n";
-        assert_eq!(normalize_vtt(vtt), "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n");
+        assert_eq!(
+            normalize_vtt(vtt),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n"
+        );
         let srt = "1\n00:00:01,000 --> 00:00:02,000\nOlá\n";
         let out = normalize_vtt(srt);
         assert!(out.starts_with("WEBVTT"));
@@ -2619,21 +2810,41 @@ mod tests {
         let base = "https://cdn.example/path/master.m3u8?x=1";
         let rewritten = rewrite_m3u8(body, base, token, &secret);
         assert!(rewritten.contains("URI=\"0123456789abcdef?u="));
-        assert!(rewritten.contains("0123456789abcdef?u=https%3A%2F%2Fcdn.example%2Fpath%2Fseg-1.ts&s="));
-        assert!(rewritten.contains("0123456789abcdef?u=https%3A%2F%2Fcdn.example%2Fpath%2F360%2Findex.m3u8&s="));
+        assert!(
+            rewritten.contains("0123456789abcdef?u=https%3A%2F%2Fcdn.example%2Fpath%2Fseg-1.ts&s=")
+        );
+        assert!(rewritten
+            .contains("0123456789abcdef?u=https%3A%2F%2Fcdn.example%2Fpath%2F360%2Findex.m3u8&s="));
         let seg_url = "https://cdn.example/path/seg-1.ts";
         let sig = sign_url(&secret, token, seg_url);
         assert!(verify_url_sig(&secret, token, seg_url, &sig));
-        assert!(!verify_url_sig(&secret, token, "https://cdn.example/path/other.ts", &sig));
+        assert!(!verify_url_sig(
+            &secret,
+            token,
+            "https://cdn.example/path/other.ts",
+            &sig
+        ));
     }
 
     #[test]
     fn relative_url_resolution_and_origin_helpers() {
         let base = "https://cdn.example/a/b/master.m3u8?x=1";
-        assert_eq!(resolve_relative_url(base, "seg.ts"), "https://cdn.example/a/b/seg.ts");
-        assert_eq!(resolve_relative_url(base, "/abs/key.bin"), "https://cdn.example/abs/key.bin");
-        assert_eq!(resolve_relative_url(base, "//other.example/x.ts"), "https://other.example/x.ts");
-        assert_eq!(url_origin("https://zokoanime.video/stream/mal/20/1/sub?x=1"), "https://zokoanime.video");
+        assert_eq!(
+            resolve_relative_url(base, "seg.ts"),
+            "https://cdn.example/a/b/seg.ts"
+        );
+        assert_eq!(
+            resolve_relative_url(base, "/abs/key.bin"),
+            "https://cdn.example/abs/key.bin"
+        );
+        assert_eq!(
+            resolve_relative_url(base, "//other.example/x.ts"),
+            "https://other.example/x.ts"
+        );
+        assert_eq!(
+            url_origin("https://zokoanime.video/stream/mal/20/1/sub?x=1"),
+            "https://zokoanime.video"
+        );
     }
 
     #[test]
@@ -2675,7 +2886,10 @@ mod tests {
         };
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["providerUsed"], "hianime");
-        assert!(json["streamUrl"].as_str().unwrap().starts_with("/stream/hls/"));
+        assert!(json["streamUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("/stream/hls/"));
         assert_eq!(json["type"], "hls");
         assert_eq!(json["subtitles"][0]["lang"], "pt-BR");
         assert_eq!(json["subtitles"][0]["default"], true);
