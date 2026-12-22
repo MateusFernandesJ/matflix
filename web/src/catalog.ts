@@ -67,7 +67,13 @@ export type WatchEntry = {
   logoUrl: string | null;
   year: string;
   progress: number;
+  positionSeconds?: number;
+  durationSeconds?: number;
+  season?: number;
+  episode?: number;
   episodeLabel?: string;
+  streamId?: string;
+  user?: string;
   isAnime?: boolean;
   at: number;
 };

@@ -40,6 +40,7 @@ import {
   VolumeUpIcon,
 } from "./icons";
 import { AdminDashboard } from "./admin";
+import { continueStorageKey, myListStorageKey, streamKeyFor } from "./cache-client";
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
@@ -63,8 +64,6 @@ type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
 
 const LEGACY_SETTINGS_KEY = "samflix:settings";
 const LEGACY_SETTINGS_VERSION_KEY = "samflix:settings-version";
-const WATCH_KEY = "samflix:continue";
-const LIST_KEY = "samflix:mylist";
 
 // All API keys live on the backend worker (Worker secrets). The frontend never handles keys.
 const SERVER_SETTINGS: Settings = {
@@ -99,8 +98,12 @@ function loadSettings(): Settings {
 const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
   a.id === b.id && a.mediaType === b.mediaType;
 
-const pickPreferredStream = (streams: Stream[]) => {
+const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
   if (!streams.length) return streams[0];
+  if (preferredStreamId) {
+    const matched = streams.find((s) => streamKeyFor(s) === preferredStreamId);
+    if (matched) return matched;
+  }
   const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
   return dubbed || streams[0];
 };
@@ -122,8 +125,8 @@ export function App() {
   const [autoplay, setAutoplay] = createSignal(true);
   const [subtitlesPt, setSubtitlesPt] = createSignal(true);
 
-  const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>(readStorage(WATCH_KEY, []));
-  const [myList, setMyList] = createSignal<ListEntry[]>(readStorage(LIST_KEY, []));
+  const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>([]);
+  const [myList, setMyList] = createSignal<ListEntry[]>([]);
 
   // Home state
   const [home, setHome] = createSignal<HomeCatalog>({
@@ -220,7 +223,8 @@ export function App() {
           ...myList(),
         ].slice(0, 48);
     setMyList(next);
-    localStorage.setItem(LIST_KEY, JSON.stringify(next));
+    const listKey = myListStorageKey(authUser()?.user);
+    localStorage.setItem(listKey, JSON.stringify(next));
     // Sync Home view row immediately
     setHome((prev) => ({
       ...prev,
@@ -249,7 +253,19 @@ export function App() {
     }));
   };
 
-  const recordWatch = (item: UnifiedTitle, episodeLabel?: string, progress = 0.4) => {
+  const recordWatch = (
+    item: UnifiedTitle,
+    opts?: {
+      episodeLabel?: string;
+      progress?: number;
+      positionSeconds?: number;
+      durationSeconds?: number;
+      season?: number;
+      episode?: number;
+      stream?: Stream;
+    },
+  ) => {
+    const currentUser = authUser()?.user || "anon";
     const row: WatchEntry = {
       id: item.id,
       mediaType: item.mediaType,
@@ -258,14 +274,28 @@ export function App() {
       backdropUrl: item.backdropUrl,
       logoUrl: item.logoUrl,
       year: item.year,
-      progress,
-      episodeLabel,
+      progress: opts?.progress ?? 0,
+      positionSeconds: opts?.positionSeconds,
+      durationSeconds: opts?.durationSeconds,
+      season: opts?.season,
+      episode: opts?.episode,
+      episodeLabel: opts?.episodeLabel,
+      streamId: opts?.stream ? streamKeyFor(opts.stream) : undefined,
+      user: currentUser,
       isAnime: item.isAnime,
       at: Date.now(),
     };
     const next = [row, ...watchHistory().filter((e) => !sameTitle(e, row))].slice(0, 12);
     setWatchHistory(next);
-    localStorage.setItem(WATCH_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(continueStorageKey(currentUser), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setHome((prev) => ({
+      ...prev,
+      continueWatching: next.map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel)),
+    }));
   };
 
   const refreshHome = async () => {
@@ -756,17 +786,24 @@ export function App() {
         );
       }
 
+      const savedEntry = watchHistory().find((w) => sameTitle(w, resolved));
+      const resolvedUnit: PlaybackUnit | undefined =
+        opts?.preferredUnit ??
+        (resolved.mediaType === "tv" && savedEntry?.season != null && savedEntry?.episode != null
+          ? { mode: "episodic", season: savedEntry.season, episode: savedEntry.episode }
+          : undefined);
+
       if (resolved.mediaType === "tv") {
         const targetSeason =
-          opts?.preferredUnit?.mode === "episodic"
-            ? opts.preferredUnit.season
+          resolvedUnit?.mode === "episodic"
+            ? resolvedUnit.season
             : resolved.seasons[0]?.seasonNumber ?? 1;
         const targetEpisode =
-          opts?.preferredUnit?.mode === "episodic" ? opts.preferredUnit.episode : undefined;
+          resolvedUnit?.mode === "episodic" ? resolvedUnit.episode : undefined;
         await loadSeason(resolved, targetSeason, targetEpisode);
       }
       if (autoWatch) {
-        await handleWatch(resolved, opts?.preferredUnit);
+        await handleWatch(resolved, resolvedUnit);
       }
       return resolved;
     } catch (error) {
@@ -839,9 +876,7 @@ export function App() {
     }
     const kind = contentKindFromMedia(item.mediaType, item.isAnime);
     const unit = explicitUnit ?? currentUnitForItem(item, kind);
-    const epLabel =
-      unit.mode === "episodic" ? `T${unit.season}:E${unit.episode}` : undefined;
-    recordWatch(item, epLabel, 0.35);
+    const savedWatch = watchHistory().find((w) => sameTitle(w, item));
 
     setStreamsLoading(true);
     setStreamMessage("");
@@ -850,7 +885,7 @@ export function App() {
       const found = await fetchContentStreams(item, unit);
       setStreams(found);
       if (found.length) {
-        openPlayer(pickPreferredStream(found), {
+        openPlayer(pickPreferredStream(found, savedWatch?.streamId), {
           skipPush: opts?.skipPush,
           unit,
           fromDetail: opts?.fromDetail ?? true,
@@ -880,7 +915,12 @@ export function App() {
       episode: ep.episodeNumber,
     };
     const epLabel = `T${unit.season}:E${unit.episode}`;
-    recordWatch(item, epLabel, 0.1);
+    recordWatch(item, {
+      episodeLabel: epLabel,
+      progress: 0.1,
+      season: unit.season,
+      episode: ep.episodeNumber,
+    });
     const currentSt = window.history.state as HistoryState | null;
     historyPort().replaceState(
       historyStateForWatch(kind, item.id, unit, Boolean(currentSt?.fromDetail)),
@@ -1067,6 +1107,8 @@ export function App() {
     };
     setAuthUser(normalized);
     setAuthStatus("authenticated");
+    setWatchHistory(readStorage<WatchEntry[]>(continueStorageKey(normalized.user), []));
+    setMyList(readStorage<ListEntry[]>(myListStorageKey(normalized.user), []));
     const route = parseAppRoute(window.location.pathname, window.location.search);
     void refreshHome();
     if (route.view !== "home") {
@@ -1085,6 +1127,8 @@ export function App() {
     setDetailExtras(null);
     setQuery("");
     setSearchResults([]);
+    setWatchHistory([]);
+    setMyList([]);
     setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
     setView("home");
     setNavStack(["home"]);
@@ -2449,6 +2493,7 @@ export function App() {
               return (
                 <Player
                   settings={settings()}
+                  user={authUser()?.user || ""}
                   stream={stream}
                   streams={streams()}
                   title={item.title}
@@ -2466,9 +2511,20 @@ export function App() {
                   }}
                   onSelectStream={(nextStream) => setActivePlayer(nextStream)}
                   onSelectEpisode={playEpisodeFromPlayer}
-                  onProgress={(ratio) => {
-                    const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
-                    recordWatch(item, epLabel, ratio);
+                  onExitSave={(info) => {
+                    const epLabel =
+                      item.mediaType === "tv" && ep
+                        ? `T${info.season || selectedSeason()}:E${info.episode || ep.episodeNumber}`
+                        : undefined;
+                    recordWatch(item, {
+                      episodeLabel: epLabel,
+                      progress: info.progress,
+                      positionSeconds: info.positionSeconds,
+                      durationSeconds: info.durationSeconds,
+                      season: item.mediaType === "tv" ? (info.season || selectedSeason()) : undefined,
+                      episode: item.mediaType === "tv" ? (info.episode || ep?.episodeNumber) : undefined,
+                      stream: info.stream,
+                    });
                   }}
                   onClose={closePlayer}
                   onGoHome={goHome}

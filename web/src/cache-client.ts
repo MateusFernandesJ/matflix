@@ -1,4 +1,4 @@
-import { mediaUrl, notifyUnauthorized, type Settings, type Stream } from "./api";
+import { mediaUrl, notifyUnauthorized, streamUrl, type Settings, type Stream } from "./api.ts";
 
 export type CacheContext = {
   mediaType?: "movie" | "series" | "anime";
@@ -19,6 +19,10 @@ export type CacheAvailability = {
   fully_cached: boolean;
   segments: number[];
   requested_range_cached?: boolean | null;
+  clip_id?: string;
+  clip_start_seconds?: number;
+  clip_end_seconds?: number;
+  total_clip_bytes?: number;
 };
 
 export type CacheLookupOptions = {
@@ -28,16 +32,45 @@ export type CacheLookupOptions = {
 };
 
 export type CacheFillOptions = {
+  positionSeconds?: number;
+  durationSeconds?: number;
+  clipDurationSeconds?: number;
   segment?: number;
   count?: number;
   signal?: AbortSignal;
 };
 
+export type ResumeStorageKeyParams = {
+  user?: string | null;
+  mediaType?: string | null;
+  id?: number | string | null;
+  season?: number | null;
+  episode?: number | null;
+  streamId?: string | null;
+};
+
+export type ExitClipPlan = {
+  clipStartSeconds: number;
+  clipEndSeconds: number;
+  estimatedBitrateBps: number;
+  byteStart: number;
+  byteEnd: number;
+  estimatedClipBytes: number;
+};
+
+export const DEFAULT_CLIP_DURATION_SECONDS = 12;
 export const CACHE_FILL_COUNT = 6;
-const DEFAULT_LOOKUP_TIMEOUT_MS = 3000;
+const DEFAULT_LOOKUP_TIMEOUT_MS = 1500;
+const MIN_CLIP_BYTES = 65_536;
+const MAX_CLIP_BYTES = 67_108_864;
+
+function readEnv(key: string): string | undefined {
+  const meta = import.meta as ImportMeta & { env?: Record<string, string | undefined> };
+  return meta?.env?.[key];
+}
 
 function parseLookupTimeout(): number {
-  const raw = Number(import.meta.env.VITE_CACHE_LOOKUP_TIMEOUT_MS);
+  const raw = Number(readEnv("VITE_CACHE_LOOKUP_TIMEOUT_MS"));
   if (Number.isFinite(raw) && raw >= 150 && raw <= 5000) return Math.floor(raw);
   return DEFAULT_LOOKUP_TIMEOUT_MS;
 }
@@ -45,12 +78,60 @@ function parseLookupTimeout(): number {
 export const CACHE_LOOKUP_TIMEOUT_MS = parseLookupTimeout();
 
 function cacheBasePath(): string {
-  const raw = (import.meta.env.VITE_CACHE_BASE_PATH || "/api/cache").trim().replace(/\/+$/, "");
+  const raw = (readEnv("VITE_CACHE_BASE_PATH") || "/api/cache").trim().replace(/\/+$/, "");
   return raw.startsWith("/") ? raw : `/${raw}`;
 }
 
 export function isCacheEnabled(): boolean {
-  return import.meta.env.VITE_CACHE_ENABLED !== "false";
+  return readEnv("VITE_CACHE_ENABLED") !== "false";
+}
+
+function normalizeUserPart(user?: string | null): string {
+  const clean = (user || "").trim().toLowerCase();
+  return clean || "anon";
+}
+
+export function continueStorageKey(user?: string | null): string {
+  return `samflix:continue:u:${encodeURIComponent(normalizeUserPart(user))}`;
+}
+
+export function myListStorageKey(user?: string | null): string {
+  return `samflix:mylist:u:${encodeURIComponent(normalizeUserPart(user))}`;
+}
+
+export function streamKeyFor(
+  stream: Pick<Stream, "file_name" | "quality" | "title" | "provider"> | null | undefined,
+): string {
+  if (!stream) return "default";
+  const provider = (stream.provider || "").trim().toLowerCase();
+  const quality = (stream.quality || "").trim().toLowerCase();
+  const file = (stream.file_name || stream.title || "").trim();
+  const combined = [provider, quality, file].filter(Boolean).join("|");
+  return combined || "default";
+}
+
+export function buildResumeStorageKey(params: ResumeStorageKeyParams): string {
+  const user = encodeURIComponent(normalizeUserPart(params.user));
+  const media = encodeURIComponent(((params.mediaType || "movie").trim().toLowerCase()) || "movie");
+  const id = encodeURIComponent(String(params.id ?? 0));
+  const season =
+    params.season != null && Number.isFinite(Number(params.season))
+      ? Math.max(0, Math.floor(Number(params.season)))
+      : 0;
+  const episode =
+    params.episode != null && Number.isFinite(Number(params.episode))
+      ? Math.max(0, Math.floor(Number(params.episode)))
+      : 0;
+  const streamId = encodeURIComponent((params.streamId || "default").trim() || "default");
+  return `samflix:resume:u:${user}:m:${media}:id:${id}:s:${season}:e:${episode}:st:${streamId}`;
+}
+
+export function isHlsStream(stream: Pick<Stream, "is_hls" | "playback_url" | "mime_type">): boolean {
+  return (
+    Boolean(stream.is_hls) ||
+    stream.playback_url.includes("/stream/hls/") ||
+    stream.mime_type.toLowerCase().includes("mpegurl")
+  );
 }
 
 export function cacheTokenFor(stream: Stream | null | undefined): string | null {
@@ -59,13 +140,77 @@ export function cacheTokenFor(stream: Stream | null | undefined): string | null 
   return /^[a-fA-F0-9]{16,128}$/.test(token) ? token : null;
 }
 
+export function selectPlaybackSource(
+  settings: Settings,
+  stream: Stream,
+  availability: CacheAvailability | null | undefined,
+  cacheFailed = false,
+): { url: string; mode: "cache" | "origin" } {
+  if (
+    !isHlsStream(stream) &&
+    !cacheFailed &&
+    Boolean(stream.cache_playback_url) &&
+    Boolean(availability?.enabled) &&
+    (availability?.cached_segments ?? 0) > 0
+  ) {
+    return { url: streamUrl(settings, stream, true), mode: "cache" };
+  }
+  return { url: streamUrl(settings, stream, false), mode: "origin" };
+}
+
+export function computeExitClipPlan(
+  positionSeconds: number,
+  durationSeconds: number,
+  totalSizeBytes: number,
+  clipDurationSeconds = DEFAULT_CLIP_DURATION_SECONDS,
+): ExitClipPlan | null {
+  if (
+    !Number.isFinite(positionSeconds) ||
+    !Number.isFinite(durationSeconds) ||
+    !Number.isFinite(totalSizeBytes) ||
+    durationSeconds <= 0 ||
+    totalSizeBytes <= 0
+  ) {
+    return null;
+  }
+  const pos = Math.max(0, Math.min(durationSeconds, positionSeconds));
+  const remaining = Math.max(0, durationSeconds - pos);
+  if (remaining < 0.5) return null;
+
+  const targetSecs = Math.max(10, Math.min(15, clipDurationSeconds));
+  const effectiveSecs = Math.min(targetSecs, remaining);
+  const clipEndSeconds = Math.min(durationSeconds, pos + effectiveSecs);
+  const estimatedBitrateBps = totalSizeBytes / durationSeconds;
+  const byteStart = Math.min(
+    totalSizeBytes - 1,
+    Math.max(0, Math.floor((pos / durationSeconds) * totalSizeBytes)),
+  );
+  const availBytes = totalSizeBytes - byteStart;
+  const rawClipBytes = Math.max(1, Math.ceil(estimatedBitrateBps * effectiveSecs));
+  const minBytes = Math.min(MIN_CLIP_BYTES, availBytes);
+  const estimatedClipBytes = Math.min(
+    availBytes,
+    Math.max(minBytes, Math.min(MAX_CLIP_BYTES, rawClipBytes)),
+  );
+  if (estimatedClipBytes <= 0) return null;
+  const byteEnd = byteStart + estimatedClipBytes - 1;
+  return {
+    clipStartSeconds: pos,
+    clipEndSeconds,
+    estimatedBitrateBps,
+    byteStart,
+    byteEnd,
+    estimatedClipBytes,
+  };
+}
+
 export function resolveCacheMediaUrl(settings: Settings, path: string): string {
   return mediaUrl(settings, path);
 }
 
 /** Discreet debug log: fixed event/outcome codes only, never URLs, tokens or ids. */
 export function debugCache(event: string, outcome: string): void {
-  if (import.meta.env.DEV || import.meta.env.VITE_CACHE_DEBUG === "true") {
+  if (readEnv("DEV") || readEnv("VITE_CACHE_DEBUG") === "true") {
     console.debug(`[cache] ${event}: ${outcome}`);
   }
 }
@@ -95,6 +240,13 @@ function normalizeAvailability(raw: unknown): CacheAvailability | null {
     segments,
     requested_range_cached:
       typeof data.requested_range_cached === "boolean" ? data.requested_range_cached : null,
+    clip_id: typeof data.clip_id === "string" ? data.clip_id : undefined,
+    clip_start_seconds:
+      typeof data.clip_start_seconds === "number" ? data.clip_start_seconds : undefined,
+    clip_end_seconds:
+      typeof data.clip_end_seconds === "number" ? data.clip_end_seconds : undefined,
+    total_clip_bytes:
+      typeof data.total_clip_bytes === "number" ? data.total_clip_bytes : undefined,
   };
 }
 
@@ -136,7 +288,7 @@ export async function fetchCacheAvailability(
   return normalizeAvailability(result.data);
 }
 
-/** Fire-and-forget request so the backend caches upcoming segments in R2. */
+/** Fire-and-forget request so the backend caches a 10–15s clip in R2 on player exit. */
 export async function requestCacheFill(
   settings: Settings,
   stream: Stream,
@@ -144,9 +296,24 @@ export async function requestCacheFill(
 ): Promise<boolean> {
   const token = cacheTokenFor(stream);
   if (!isCacheEnabled() || !token) return false;
-  const count = Math.max(1, Math.min(8, Math.floor(options.count ?? CACHE_FILL_COUNT)));
-  const body: Record<string, number> = { count };
-  if (options.segment != null) body.segment = Math.max(0, Math.floor(options.segment));
+  const body: Record<string, number> = {};
+  if (
+    options.positionSeconds != null &&
+    options.durationSeconds != null &&
+    Number.isFinite(options.positionSeconds) &&
+    Number.isFinite(options.durationSeconds) &&
+    options.durationSeconds > 0
+  ) {
+    body.position_seconds = Math.max(0, options.positionSeconds);
+    body.duration_seconds = options.durationSeconds;
+    body.clip_duration_seconds = Math.max(
+      10,
+      Math.min(15, options.clipDurationSeconds ?? DEFAULT_CLIP_DURATION_SECONDS),
+    );
+  } else {
+    body.count = Math.max(1, Math.min(8, Math.floor(options.count ?? CACHE_FILL_COUNT)));
+    if (options.segment != null) body.segment = Math.max(0, Math.floor(options.segment));
+  }
   const url = mediaUrl(settings, `${cacheBasePath()}/fill/${encodeURIComponent(token)}`);
   const result = await fetchJson(url, {
     method: "POST",

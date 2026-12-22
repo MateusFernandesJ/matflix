@@ -135,8 +135,8 @@ export const mediaUrl = (_settings: Settings, path: string) => {
 };
 
 /** Same-origin stream URL served by the worker proxy (cookie-authenticated). */
-export const streamUrl = (settings: Settings, stream: Stream) =>
-  mediaUrl(settings, stream.playback_url);
+export const streamUrl = (settings: Settings, stream: Stream, preferCache = false) =>
+  mediaUrl(settings, preferCache && stream.cache_playback_url ? stream.cache_playback_url : stream.playback_url);
 
 export const subtitleUrl = (settings: Settings, url: string) => mediaUrl(settings, url);
 
