@@ -8,6 +8,12 @@ const MAX_LOGIN_FAILURES = 8;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const MAX_ADMIN_REQUESTS = 60;
 const ADMIN_WINDOW_MS = 60 * 1000;
+// Persist only relevant access logs and at most once per interval so the
+// per-request logging never burns the KV daily write quota (1000/day free).
+const LOG_FLUSH_INTERVAL_MS = 5 * 60 * 1000;
+let pendingLogs = [];
+let lastLogFlushAt = 0;
+let logFlushInFlight = false;
 const SESSION_TTL_SHORT = 12 * 60 * 60;
 const SESSION_TTL_LONG = 30 * 24 * 60 * 60;
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,40}$/;
@@ -1441,39 +1447,74 @@ export async function handleRequest(request, env, ctx) {
       user: null,
       cache: cacheStatus || null,
     };
-    const writeLog = async () => {
-      try {
-        const session = await readSession(request, env);
-        if (session?.user) entry.user = session.user;
-      } catch {
-        // Ignore session lookup failures in logging
-      }
-      try {
-        const raw = await env.AUTH_KV.get("admin:logs");
-        let logs = [];
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) logs = parsed;
-          } catch {
-            // Ignore malformed log store
+    if (shouldPersistLog(entry)) {
+      const persistLog = async () => {
+        try {
+          const flushNow = !logFlushInFlight && Date.now() - lastLogFlushAt >= LOG_FLUSH_INTERVAL_MS;
+          if (flushNow) {
+            logFlushInFlight = true;
+            lastLogFlushAt = Date.now();
           }
+          try {
+            const session = await readSession(request, env);
+            if (session?.user) entry.user = session.user;
+          } catch {
+            // Ignore session lookup failures in logging
+          }
+          pendingLogs.push(entry);
+          if (pendingLogs.length > 500) pendingLogs = pendingLogs.slice(-500);
+          if (flushNow) {
+            try {
+              await flushPendingLogs(env);
+            } finally {
+              logFlushInFlight = false;
+            }
+          }
+        } catch {
+          logFlushInFlight = false;
         }
-        logs.push(entry);
-        if (logs.length > 500) logs = logs.slice(-500);
-        await env.AUTH_KV.put("admin:logs", JSON.stringify(logs));
-      } catch {
-        // Ignore log write failures
+      };
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(persistLog());
+      } else {
+        void persistLog();
       }
-    };
-    if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(writeLog());
-    } else {
-      void writeLog();
     }
   }
 
   return response;
+}
+
+function shouldPersistLog(entry) {
+  const path = entry.path.split("?")[0];
+  if (path === "/api/admin" || path.startsWith("/api/admin/")) return true;
+  if (entry.status >= 500 || entry.status === 403 || entry.status === 429) return true;
+  if (path === "/api/auth/login" && entry.status === 200) return true;
+  if (path === "/api/auth/logout") return true;
+  return false;
+}
+
+async function flushPendingLogs(env) {
+  if (pendingLogs.length === 0) return;
+  const batch = pendingLogs;
+  pendingLogs = [];
+  try {
+    const raw = await env.AUTH_KV.get("admin:logs");
+    let logs = [];
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) logs = parsed;
+      } catch {
+        // Ignore malformed log store
+      }
+    }
+    logs.push(...batch);
+    if (logs.length > 500) logs = logs.slice(-500);
+    await env.AUTH_KV.put("admin:logs", JSON.stringify(logs));
+  } catch {
+    // Ignore log write failures; never let logging break API responses
+  }
 }
 
 export default {
