@@ -20,6 +20,10 @@ pub struct Config {
     pub max_concurrent_streams: usize,
     pub allowed_origin: Option<String>,
     pub allowed_ips: Vec<String>,
+    pub wyzie_api_key: Option<String>,
+    pub wyzie_base_url: String,
+    pub wyzie_timeout_ms: u64,
+    pub wyzie_cache_ttl_secs: u64,
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -82,6 +86,22 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            wyzie_api_key: std::env::var("WYZIE_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            wyzie_base_url: env_or("WYZIE_BASE_URL", "https://sub.wyzie.io")
+                .trim()
+                .trim_end_matches('/')
+                .to_string(),
+            wyzie_timeout_ms: env_or("WYZIE_TIMEOUT_MS", "4000")
+                .parse::<u64>()
+                .context("WYZIE_TIMEOUT_MS must be an integer")?
+                .clamp(500, 30000),
+            wyzie_cache_ttl_secs: env_or("WYZIE_CACHE_TTL_SECS", "21600")
+                .parse::<u64>()
+                .context("WYZIE_CACHE_TTL_SECS must be an integer")?
+                .clamp(60, 86400),
         })
     }
 

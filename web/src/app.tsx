@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onMount } from "solid-js";
-import { api, bytes, findTitles, titleFor, type Episode, type Season, type Settings, type Stream, type TmdbItem, yearFor } from "./api";
+import { api, bytes, findImdbId, findTitles, titleFor, type Episode, type Season, type Settings, type Stream, type TmdbItem, yearFor } from "./api";
 import { Player } from "./player";
 
 type HistoryItem = { title: string; mediaType: "movie" | "tv"; id: number; at: number };
@@ -42,6 +42,7 @@ export function App() {
   const [seasons, setSeasons] = createSignal<Season[]>([]);
   const [episodes, setEpisodes] = createSignal<Episode[]>([]);
   const [season, setSeason] = createSignal<Season>();
+  const [activeImdbId, setActiveImdbId] = createSignal<string>();
   const [player, setPlayer] = createSignal<Stream>();
   const [state, setState] = createSignal<"idle" | "loading" | "error">("idle");
   const [message, setMessage] = createSignal("Pronto para pesquisar.");
@@ -62,13 +63,21 @@ export function App() {
     setState("idle");
   };
   const select = async (item: TmdbItem) => {
-    setActive(item); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); addHistory(item); setState("loading");
+    setActive(item); setActiveImdbId(); setStreams([]); setSeasons([]); setEpisodes([]); setSeason(); setPlayer(); addHistory(item); setState("loading");
     try {
+      const imdbPromise = findImdbId(item.media_type, item.id, settings().tmdbToken);
       if (item.media_type === "movie") {
-        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams`);
+        const imdb = await imdbPromise;
+        setActiveImdbId(imdb);
+        const query = imdb ? `?imdb_id=${encodeURIComponent(imdb)}` : "";
+        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams${query}`);
         setStreams(data.streams); setMessage(data.streams.length ? "Escolha arquivo." : "Nenhum arquivo retornado.");
       } else {
-        const data = await api<{ seasons: Season[] }>(settings(), `/api/series/${item.id}/seasons`);
+        const [data, imdb] = await Promise.all([
+          api<{ seasons: Season[] }>(settings(), `/api/series/${item.id}/seasons`),
+          imdbPromise,
+        ]);
+        setActiveImdbId(imdb);
         setSeasons(data.seasons); setMessage("Escolha temporada.");
       }
     } catch (error) { setMessage(error instanceof Error ? error.message : "Título indisponível."); setState("error"); return; }
@@ -83,7 +92,12 @@ export function App() {
   const selectEpisode = async (episode: Episode) => {
     const item = active(), selected = season(); if (!item || !selected) return;
     setState("loading");
-    try { const data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}`); setStreams(data.streams); setMessage("Escolha arquivo na qualidade desejada."); }
+    try {
+      const imdb = activeImdbId();
+      const query = imdb ? `?imdb_id=${encodeURIComponent(imdb)}` : "";
+      const data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${selected.season_number}/${episode.episode_number}${query}`);
+      setStreams(data.streams); setMessage("Escolha arquivo na qualidade desejada.");
+    }
     catch (error) { setMessage(error instanceof Error ? error.message : "Arquivos indisponíveis."); setState("error"); return; }
     setState("idle");
   };

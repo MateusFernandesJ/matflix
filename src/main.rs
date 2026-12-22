@@ -7,6 +7,7 @@ mod error;
 mod providers;
 mod range;
 mod selection;
+mod subtitles;
 mod telegram;
 
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ pub struct AppState {
     pub stream_sem: Arc<Semaphore>,
     pub http: reqwest::Client,
     pub ext_streams: providers::ExtStore,
+    pub subtitles: subtitles::SubtitleStore,
     pub hls_secret: [u8; 32],
 }
 
@@ -150,6 +152,7 @@ async fn serve() -> anyhow::Result<()> {
     rand::RngCore::fill_bytes(&mut rand::rng(), &mut hls_secret);
     let http = providers::build_http_client()?;
     let ext_streams = providers::ExtStore::default();
+    let subtitles = subtitles::SubtitleStore::default();
 
     let state = AppState {
         cfg: cfg.clone(),
@@ -159,6 +162,7 @@ async fn serve() -> anyhow::Result<()> {
         stream_sem: Arc::new(Semaphore::new(cfg.max_concurrent_streams)),
         http,
         ext_streams: ext_streams.clone(),
+        subtitles: subtitles.clone(),
         hls_secret,
     };
 
@@ -166,7 +170,9 @@ async fn serve() -> anyhow::Result<()> {
     {
         let db = db.clone();
         let ext = ext_streams.clone();
+        let subs = subtitles.clone();
         let ttl = cfg.stream_token_ttl_secs;
+        let sub_ttl = cfg.wyzie_cache_ttl_secs;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(600));
             loop {
@@ -181,6 +187,10 @@ async fn serve() -> anyhow::Result<()> {
                 if removed_ext > 0 {
                     tracing::info!("removed {removed_ext} expired external streams");
                 }
+                let removed_subs = subs.cleanup(sub_ttl).await;
+                if removed_subs > 0 {
+                    tracing::info!("removed {removed_subs} expired subtitle tracks");
+                }
             }
         });
     }
@@ -190,10 +200,16 @@ async fn serve() -> anyhow::Result<()> {
         .route("/catalog/sync", post(api::catalog_sync))
         .route("/search", get(api::search))
         .route("/movies/{tmdb_id}/streams", get(api::movie_streams))
+        .route("/movies/{tmdb_id}/subtitles", get(api::movie_subtitles))
         .route(
             "/series/{series_id}/streams/{season}/{episode}",
             get(api::episode_streams),
         )
+        .route(
+            "/series/{series_id}/subtitles/{season}/{episode}",
+            get(api::episode_subtitles),
+        )
+        .route("/subtitles/file/{token}", get(api::subtitle_file))
         .route("/anime/movies/{tmdb_id}/streams", get(api::anime_movie_streams))
         .route(
             "/anime/series/{series_id}/streams/{season}/{episode}",
