@@ -37,6 +37,10 @@ pub struct StreamResponse {
     pub playback_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitles_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_playback_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +143,8 @@ async fn resolve_streams(
             file_name: file.file_name.clone(),
             playback_url: format!("/stream/{token}"),
             subtitles_url: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     if out.is_empty() {

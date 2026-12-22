@@ -258,6 +258,8 @@ async fn resolve_mgeb(
             file_name: format!("mgeb_{tmdb_id}_{}.{}", idx + 1, if is_hls { "m3u8" } else { "mp4" }),
             playback_url,
             subtitles_url: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     out
@@ -349,6 +351,8 @@ async fn resolve_cotonet(
             file_name: format!("cotonet_{imdb_id}_{}.mp4", idx + 1),
             playback_url,
             subtitles_url: None,
+            cache_token: None,
+            cache_playback_url: None,
         });
     }
     out
@@ -564,6 +568,8 @@ async fn resolve_miruro_streams(
                         file_name: format!("miruro_{tmdb_id}_ep{ep}.{}", if is_hls { "m3u8" } else { "mp4" }),
                         playback_url,
                         subtitles_url: None,
+                        cache_token: None,
+                        cache_playback_url: None,
                     },
                 ));
                 if collected.len() >= 6 {

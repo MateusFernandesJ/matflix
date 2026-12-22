@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod error;
 mod providers;
+mod r2_cache;
 mod range;
 mod selection;
 mod subtitles;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub ext_streams: providers::ExtStore,
     pub subtitles: subtitles::SubtitleStore,
+    pub r2_cache: r2_cache::R2Cache,
     pub hls_secret: [u8; 32],
 }
 
@@ -60,7 +62,8 @@ async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Re
         let headers = response.headers_mut();
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.unwrap().parse().unwrap());
         headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, HEAD".parse().unwrap());
-        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type, ngrok-skip-browser-warning".parse().unwrap());
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type, range, x-fenix-user, ngrok-skip-browser-warning".parse().unwrap());
+        headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-range, accept-ranges, content-length, x-cache-status".parse().unwrap());
         headers.insert(header::ACCESS_CONTROL_MAX_AGE, "3600".parse().unwrap());
         headers.insert(header::VARY, "Origin".parse().unwrap());
     }
@@ -153,6 +156,7 @@ async fn serve() -> anyhow::Result<()> {
     let http = providers::build_http_client()?;
     let ext_streams = providers::ExtStore::default();
     let subtitles = subtitles::SubtitleStore::default();
+    let r2_cache = r2_cache::R2Cache::new(cfg.r2.clone(), db.clone(), http.clone());
 
     let state = AppState {
         cfg: cfg.clone(),
@@ -163,14 +167,16 @@ async fn serve() -> anyhow::Result<()> {
         http,
         ext_streams: ext_streams.clone(),
         subtitles: subtitles.clone(),
+        r2_cache: r2_cache.clone(),
         hls_secret,
     };
 
-    // Periodic cleanup of expired stream selections.
+    // Periodic cleanup of expired stream selections and R2 cache entries.
     {
         let db = db.clone();
         let ext = ext_streams.clone();
         let subs = subtitles.clone();
+        let r2 = r2_cache.clone();
         let ttl = cfg.stream_token_ttl_secs;
         let sub_ttl = cfg.wyzie_cache_ttl_secs;
         tokio::spawn(async move {
@@ -190,6 +196,10 @@ async fn serve() -> anyhow::Result<()> {
                 let removed_subs = subs.cleanup(sub_ttl).await;
                 if removed_subs > 0 {
                     tracing::info!("removed {removed_subs} expired subtitle tracks");
+                }
+                if r2.is_enabled() {
+                    let _ = r2.cleanup_expired().await;
+                    let _ = r2.enforce_soft_limit(None).await;
                 }
             }
         });
@@ -220,6 +230,9 @@ async fn serve() -> anyhow::Result<()> {
         .route("/series/{series_id}/seasons", get(api::series_seasons))
         .route("/seasons/{season_id}/episodes", get(api::season_episodes))
         .route("/series/{series_id}/next", get(api::series_next))
+        .route("/cache/availability/{token}", get(api::cache_availability))
+        .route("/cache/segment/{token}", get(api::cache_segment).head(api::cache_segment))
+        .route("/cache/fill/{token}", post(api::cache_fill))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
