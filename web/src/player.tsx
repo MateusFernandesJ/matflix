@@ -538,6 +538,12 @@ export function Player(props: Props) {
       hlsInstance = hls;
       hls.loadSource(source);
       hls.attachMedia(video);
+      // hls.js finishes attaching the media asynchronously. Calling play only
+      // immediately after attachMedia can be rejected before the manifest is
+      // ready, leaving anime playback stuck on the player screen.
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        video.play().catch(() => undefined);
+      });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           if (retries < 3) retryPlayback(false);
