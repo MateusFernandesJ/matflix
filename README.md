@@ -32,6 +32,7 @@ alinhadas, usando `iter_download` do grammers em blocos de 256 KiB.
 - `src/telegram.rs` — sessão MTProto, login, inline query, download parcial/full.
 - `src/catalog.rs` — sincronização e parse do catálogo (`catalog_v2=`).
 - `src/selection.rs` — seleção de arquivos (streams, temporadas, episódios, próximo).
+- `src/subtitles.rs` — cliente Wyzie Subs (`sub.wyzie.io`), cache em memória, priorização `pt-BR`/`pt` e normalização WebVTT.
 - `src/streaming.rs` (handler em `src/api.rs`) — proxy HTTP com Range e HEAD.
 - `src/db.rs` — SQLite (catálogo + tokens de stream), WAL.
 - `src/auth.rs` — Bearer com comparação em tempo constante.
@@ -49,7 +50,10 @@ de 48 hex (capacidade) porque players costumam não enviar headers customizados.
 - `POST /api/catalog/sync`
 - `GET /api/search?tmdb_id=123&type=movie|series` — disponibilidade/classificação no catálogo
 - `GET /api/movies/{tmdb_id}/streams`
+- `GET /api/movies/{tmdb_id}/subtitles` — legendas Wyzie Subs (`pt-BR`, `pt`, `en`, `es`, `de`, `fr`) para filmes
 - `GET /api/series/{series_id}/streams/{season}/{episode}`
+- `GET /api/series/{series_id}/subtitles/{season}/{episode}` — legendas Wyzie Subs para episódios de séries
+- `GET /api/subtitles/file/{token}` — entrega da legenda normalizada em `text/vtt` com cache em memória
 - `GET /api/series/{series_id}/seasons`
 - `GET /api/seasons/{season_id}/episodes?offset=0`
 - `GET /api/series/{series_id}/next?season=1&episode=1`

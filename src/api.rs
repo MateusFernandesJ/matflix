@@ -14,12 +14,17 @@ use serde_json::json;
 use crate::catalog::sync_catalog;
 use crate::error::AppError;
 use crate::providers::{
-    fetch_aniskip, resolve_anime_meta, resolve_external_streams, rewrite_m3u8, verify_url_sig,
+    fetch_aniskip, resolve_anime_meta, resolve_external_streams, rewrite_m3u8, url_encode,
+    verify_url_sig,
 };
 use crate::range::{parse_range, RangeParse};
 use crate::selection::{
-    get_episodes, get_seasons, load_selection_file, next_episodes, refresh_selection,
-    resolve_episode_streams, resolve_movie_streams, now_secs,
+    get_episodes, get_seasons, load_selection_file, next_episodes, now_secs, refresh_selection,
+    resolve_episode_streams, resolve_movie_streams, StreamResponse,
+};
+use crate::subtitles::{
+    fetch_subtitle_vtt, normalize_imdb_id, resolve_subtitles, sanitize_video_hint, MediaTarget,
+    SubtitlesResponse,
 };
 use crate::AppState;
 
@@ -101,6 +106,43 @@ pub struct StreamQuery {
     title: Option<String>,
 }
 
+fn build_subtitles_query(imdb_id: Option<&str>, file_name: &str) -> String {
+    let mut params = Vec::new();
+    if let Some(imdb) = normalize_imdb_id(imdb_id) {
+        params.push(format!("imdb_id={}", url_encode(&imdb)));
+    }
+    if let Some(video) = sanitize_video_hint(Some(file_name)) {
+        params.push(format!("video={}", url_encode(&video)));
+    }
+    if params.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", params.join("&"))
+    }
+}
+
+fn attach_movie_subtitles_url(streams: &mut [StreamResponse], tmdb_id: i64, imdb_id: Option<&str>) {
+    for s in streams {
+        let query = build_subtitles_query(imdb_id, &s.file_name);
+        s.subtitles_url = Some(format!("/api/movies/{tmdb_id}/subtitles{query}"));
+    }
+}
+
+fn attach_episode_subtitles_url(
+    streams: &mut [StreamResponse],
+    series_id: i64,
+    season: i32,
+    episode: i32,
+    imdb_id: Option<&str>,
+) {
+    for s in streams {
+        let query = build_subtitles_query(imdb_id, &s.file_name);
+        s.subtitles_url = Some(format!(
+            "/api/series/{series_id}/subtitles/{season}/{episode}{query}"
+        ));
+    }
+}
+
 pub async fn movie_streams(
     State(state): State<AppState>,
     Path(tmdb_id): Path<i64>,
@@ -127,14 +169,15 @@ pub async fn movie_streams(
         None => Err(AppError::NotImplemented("telegram unavailable".into())),
     };
     match fenix_result {
-        Ok(streams) if !streams.is_empty() => {
+        Ok(mut streams) if !streams.is_empty() => {
+            attach_movie_subtitles_url(&mut streams, tmdb_id, q.imdb_id.as_deref());
             Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": streams })))
         }
         err_or_empty => {
             if let Err(ref e) = err_or_empty {
                 tracing::warn!(tmdb_id, "fenix movie failed, trying fallback providers: {e:?}");
             }
-            let fallback = resolve_external_streams(
+            let mut fallback = resolve_external_streams(
                 &state.http,
                 &state.ext_streams,
                 tmdb_id,
@@ -144,6 +187,7 @@ pub async fn movie_streams(
             )
             .await;
             if !fallback.is_empty() {
+                attach_movie_subtitles_url(&mut fallback, tmdb_id, q.imdb_id.as_deref());
                 return Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "fallback", "streams": fallback })));
             }
             match err_or_empty {
@@ -186,18 +230,27 @@ pub async fn episode_streams(
         None => Err(AppError::NotImplemented("telegram unavailable".into())),
     };
     match fenix_result {
-        Ok(streams) if !streams.is_empty() => Ok(Json(json!({
-            "series_id": series_id,
-            "season": season,
-            "episode": episode,
-            "provider": "fenix",
-            "streams": streams,
-        }))),
+        Ok(mut streams) if !streams.is_empty() => {
+            attach_episode_subtitles_url(
+                &mut streams,
+                series_id,
+                season,
+                episode,
+                q.imdb_id.as_deref(),
+            );
+            Ok(Json(json!({
+                "series_id": series_id,
+                "season": season,
+                "episode": episode,
+                "provider": "fenix",
+                "streams": streams,
+            })))
+        }
         err_or_empty => {
             if let Err(ref e) = err_or_empty {
                 tracing::warn!(series_id, season, episode, "fenix episode failed, trying fallback providers: {e:?}");
             }
-            let fallback = resolve_external_streams(
+            let mut fallback = resolve_external_streams(
                 &state.http,
                 &state.ext_streams,
                 series_id,
@@ -207,6 +260,13 @@ pub async fn episode_streams(
             )
             .await;
             if !fallback.is_empty() {
+                attach_episode_subtitles_url(
+                    &mut fallback,
+                    series_id,
+                    season,
+                    episode,
+                    q.imdb_id.as_deref(),
+                );
                 return Ok(Json(json!({
                     "series_id": series_id,
                     "season": season,
@@ -227,6 +287,89 @@ pub async fn episode_streams(
             }
         }
     }
+}
+
+#[derive(Deserialize, Default)]
+pub struct SubtitleQuery {
+    #[serde(default)]
+    imdb_id: Option<String>,
+    #[serde(default)]
+    video: Option<String>,
+    #[serde(default)]
+    anime: Option<u8>,
+}
+
+pub async fn movie_subtitles(
+    State(state): State<AppState>,
+    Path(tmdb_id): Path<i64>,
+    Query(q): Query<SubtitleQuery>,
+) -> Result<Json<SubtitlesResponse>, AppError> {
+    if tmdb_id <= 0 {
+        return Err(AppError::BadRequest("invalid tmdb_id".into()));
+    }
+    if q.anime == Some(1) {
+        return Ok(Json(SubtitlesResponse {
+            status: "disabled",
+            subtitles: Vec::new(),
+        }));
+    }
+    let resp = resolve_subtitles(
+        &state.http,
+        &state.cfg,
+        &state.subtitles,
+        MediaTarget::Movie {
+            tmdb_id,
+            imdb_id: q.imdb_id,
+            video: q.video,
+        },
+    )
+    .await;
+    Ok(Json(resp))
+}
+
+pub async fn episode_subtitles(
+    State(state): State<AppState>,
+    Path((series_id, season, episode)): Path<(i64, i32, i32)>,
+    Query(q): Query<SubtitleQuery>,
+) -> Result<Json<SubtitlesResponse>, AppError> {
+    if series_id <= 0 || season < 0 || episode <= 0 {
+        return Err(AppError::BadRequest("invalid series/season/episode".into()));
+    }
+    if q.anime == Some(1) {
+        return Ok(Json(SubtitlesResponse {
+            status: "disabled",
+            subtitles: Vec::new(),
+        }));
+    }
+    let resp = resolve_subtitles(
+        &state.http,
+        &state.cfg,
+        &state.subtitles,
+        MediaTarget::Episode {
+            series_id,
+            season,
+            episode,
+            imdb_id: q.imdb_id,
+            video: q.video,
+        },
+    )
+    .await;
+    Ok(Json(resp))
+}
+
+pub async fn subtitle_file(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Response, AppError> {
+    let Some(vtt) = fetch_subtitle_vtt(&state.http, &state.cfg, &state.subtitles, &token).await else {
+        return Err(AppError::NotFound);
+    };
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .body(Body::from(vtt))
+        .map_err(|e| AppError::Internal(e.to_string()))?)
 }
 
 pub async fn anime_movie_streams(
@@ -617,4 +760,40 @@ pub async fn not_found() -> impl IntoResponse {
         StatusCode::NOT_FOUND,
         Json(json!({ "error": "not_found", "message": "not found" })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_stream(file_name: &str) -> StreamResponse {
+        StreamResponse {
+            token: "a".repeat(48),
+            title: "Sample".into(),
+            description: "".into(),
+            quality: "FHD".into(),
+            mime_type: "video/mp4".into(),
+            size_bytes: 1024,
+            file_name: file_name.into(),
+            playback_url: "/stream/aaa".into(),
+            subtitles_url: None,
+        }
+    }
+
+    #[test]
+    fn attaches_subtitles_url_for_movies_and_episodes_with_sanitized_hints() {
+        let mut mv = vec![sample_stream("The.Martian.2015.1080p.WEB-DL.mkv")];
+        attach_movie_subtitles_url(&mut mv, 286217, Some("tt3659388"));
+        assert_eq!(
+            mv[0].subtitles_url.as_deref(),
+            Some("/api/movies/286217/subtitles?imdb_id=tt3659388&video=The.Martian.2015.1080p.WEB-DL.mkv")
+        );
+
+        let mut ep = vec![sample_stream("mgeb_1396_1.mp4")];
+        attach_episode_subtitles_url(&mut ep, 1396, 1, 2, Some("invalid_imdb"));
+        assert_eq!(
+            ep[0].subtitles_url.as_deref(),
+            Some("/api/series/1396/subtitles/1/2")
+        );
+    }
 }

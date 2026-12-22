@@ -44,6 +44,20 @@ Achados que guiaram a implementação:
   para `/opt/fenixplayer`; fontes arquivadas no mesmo diretório.
 - **systemd**: unit com usuário dedicado `fenixplayer`, `ProtectSystem=strict`,
   `StateDirectory=fenixplayer`, `MemoryMax=256M`, `Restart=on-failure`.
+- **Legendas Wyzie Subs (filmes e séries)**:
+  - O backend consulta `https://sub.wyzie.io/search` com `WYZIE_API_KEY` (somente no servidor,
+    nunca exposta ao browser nem aos logs), usando IMDb (`tt...`) quando disponível e fallback
+    para TMDB ID, solicitando `pt-BR,pt,en,es,de,fr` em `srt,vtt`.
+  - Priorização e normalização server-side: ordena `pt-BR` > `pt` > `en` > `es` > `de` > `fr`,
+    prefere legendas não-machine/não-SDH, força `to=vtt` na URL de download e entrega um token
+    opaco `/api/subtitles/file/{token}` com cache em memória (busca e VTT), limite de 2 MiB e
+    timeout configurável (`WYZIE_TIMEOUT_MS`, padrão 4000 ms). Se a Wyzie falhar ou a chave não
+    estiver configurada, a API retorna lista vazia com status `unavailable`/`disabled` sem
+    bloquear a reprodução do vídeo.
+  - O player SolidJS carrega a legenda VTT sob demanda via `fetch` autenticado + `Blob` URL
+    (`text/vtt`) em `<track>` nativo do `<video>`, mantendo sincronia nativa com `currentTime`
+    e sem exigir `crossorigin="anonymous"` nos streams existentes. Anime permanece fora do
+    escopo (`subtitles_url` omitido quando `anime=1`).
 
 ## Dependências
 
