@@ -32,6 +32,7 @@ alinhadas, usando `iter_download` do grammers em blocos de 256 KiB.
 - `src/telegram.rs` — sessão MTProto, login, inline query, download parcial/full.
 - `src/catalog.rs` — sincronização e parse do catálogo (`catalog_v2=`).
 - `src/selection.rs` — seleção de arquivos (streams, temporadas, episódios, próximo).
+- `src/subtitles.rs` — cliente Wyzie Subs (`sub.wyzie.io`), cache em memória, priorização `pt-BR`/`pt` e normalização WebVTT.
 - `src/streaming.rs` (handler em `src/api.rs`) — proxy HTTP com Range e HEAD.
 - `src/db.rs` — SQLite (catálogo + tokens de stream), WAL.
 - `src/auth.rs` — Bearer com comparação em tempo constante.
@@ -49,11 +50,29 @@ de 48 hex (capacidade) porque players costumam não enviar headers customizados.
 - `POST /api/catalog/sync`
 - `GET /api/search?tmdb_id=123&type=movie|series` — disponibilidade/classificação no catálogo
 - `GET /api/movies/{tmdb_id}/streams`
+- `GET /api/movies/{tmdb_id}/subtitles` — legendas Wyzie Subs (`pt-BR`, `pt`, `en`, `es`, `de`, `fr`) para filmes
 - `GET /api/series/{series_id}/streams/{season}/{episode}`
+- `GET /api/series/{series_id}/subtitles/{season}/{episode}` — legendas Wyzie Subs para episódios de séries
+- `GET /api/subtitles/file/{token}` — entrega da legenda normalizada em `text/vtt` com cache em memória
 - `GET /api/series/{series_id}/seasons`
 - `GET /api/seasons/{season_id}/episodes?offset=0`
 - `GET /api/series/{series_id}/next?season=1&episode=1`
 - `GET|HEAD /stream/{token}` — Range `bytes=start-end`, `bytes=start-`, `bytes=-n`; 206/416
+- `GET /api/anime/movies/{tmdb_id}/streams?title=...` — HiAnime → AllAnime/Miruro fallback, normalizado
+- `GET /api/anime/series/{series_id}/streams/{season}/{episode}?title=...`
+- `GET /api/anime/resolve?q=...&tmdb_id=...` — metadados (mal_id, ids de provedor)
+- `GET /api/anime/skip-times/{mal_id}/{episode}` — AniSkip (`introStart`/`introEnd` + `op`/`ed`)
+- `GET /api/admin/logs?limit=100` — logs estruturados autenticados, sem segredos
+- `GET|HEAD /stream/hls/{token}` — proxy HLS com reescrita/assinatura e headers upstream
+- `GET|HEAD /stream/vtt/{token}` — proxy de legendas VTT/SRT (prioridade pt-BR)
+
+## Anime
+
+O frontend SolidJS é publicado como assets estáticos no Cloudflare Worker; o
+backend Rust na VPS kora resolve HiAnime (primário), AllAnime/ani-cli e Miruro
+(fallback automático), AniSkip, proxy HLS/VTT e logs. Detalhes de arquitetura,
+alternativas, configuração e limitações em [docs/ANIME.md](docs/ANIME.md) e
+[deploy/CLOUDFLARE.md](deploy/CLOUDFLARE.md).
 
 ## Rodar
 

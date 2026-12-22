@@ -77,6 +77,16 @@ sudo journalctl -u trailer-api.service -g "EXTRACT ERROR|FALLBACK|YT-DLP"
 | INFO | `removed {n} expired stream selections` | `n` |
 | WARN | `selection refresh failed` | erro |
 | WARN | `stream interrupted` | erro |
+| INFO | `server_started` | `bind` |
+| INFO | `anime_provider_success` | provedor, ids, contagem de streams |
+| WARN | `anime_provider_failed` / `anime_provider_empty` | provedor, motivo curto |
+| WARN | `anime_all_providers_failed` | ids |
+| INFO | `aniskip_resolved` | `mal_id`, episódio, `found`, `intro` |
+| WARN | `hls_upstream_failed` / `vtt_upstream_failed` | status HTTP |
+
+Esses eventos também ficam no ring buffer sanitizado de `GET /api/admin/logs`
+(Bearer obrigatório). Nenhum detalhe inclui query string de URL, token de stream,
+legenda, API key ou header de autorização.
 
 ### Consulta
 

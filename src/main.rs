@@ -4,9 +4,11 @@ mod catalog;
 mod config;
 mod db;
 mod error;
+mod logs;
 mod providers;
 mod range;
 mod selection;
+mod subtitles;
 mod telegram;
 
 use std::path::PathBuf;
@@ -35,7 +37,9 @@ pub struct AppState {
     pub stream_sem: Arc<Semaphore>,
     pub http: reqwest::Client,
     pub ext_streams: providers::ExtStore,
+    pub subtitles: subtitles::SubtitleStore,
     pub hls_secret: [u8; 32],
+    pub logs: logs::LogStore,
 }
 
 /// CORS is intentionally opt-in. The API key is sent by browsers, so wildcard
@@ -150,6 +154,9 @@ async fn serve() -> anyhow::Result<()> {
     rand::RngCore::fill_bytes(&mut rand::rng(), &mut hls_secret);
     let http = providers::build_http_client()?;
     let ext_streams = providers::ExtStore::default();
+    let subtitles = subtitles::SubtitleStore::default();
+    let logs = logs::LogStore::new(cfg.log_capacity);
+    logs.info("server_started", None, Some(&format!("bind={}", cfg.bind)));
 
     let state = AppState {
         cfg: cfg.clone(),
@@ -159,14 +166,18 @@ async fn serve() -> anyhow::Result<()> {
         stream_sem: Arc::new(Semaphore::new(cfg.max_concurrent_streams)),
         http,
         ext_streams: ext_streams.clone(),
+        subtitles: subtitles.clone(),
         hls_secret,
+        logs,
     };
 
     // Periodic cleanup of expired stream selections.
     {
         let db = db.clone();
         let ext = ext_streams.clone();
+        let subs = subtitles.clone();
         let ttl = cfg.stream_token_ttl_secs;
+        let sub_ttl = cfg.wyzie_cache_ttl_secs;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(600));
             loop {
@@ -181,6 +192,10 @@ async fn serve() -> anyhow::Result<()> {
                 if removed_ext > 0 {
                     tracing::info!("removed {removed_ext} expired external streams");
                 }
+                let removed_subs = subs.cleanup(sub_ttl).await;
+                if removed_subs > 0 {
+                    tracing::info!("removed {removed_subs} expired subtitle tracks");
+                }
             }
         });
     }
@@ -190,10 +205,16 @@ async fn serve() -> anyhow::Result<()> {
         .route("/catalog/sync", post(api::catalog_sync))
         .route("/search", get(api::search))
         .route("/movies/{tmdb_id}/streams", get(api::movie_streams))
+        .route("/movies/{tmdb_id}/subtitles", get(api::movie_subtitles))
         .route(
             "/series/{series_id}/streams/{season}/{episode}",
             get(api::episode_streams),
         )
+        .route(
+            "/series/{series_id}/subtitles/{season}/{episode}",
+            get(api::episode_subtitles),
+        )
+        .route("/subtitles/file/{token}", get(api::subtitle_file))
         .route("/anime/movies/{tmdb_id}/streams", get(api::anime_movie_streams))
         .route(
             "/anime/series/{series_id}/streams/{season}/{episode}",
@@ -201,6 +222,7 @@ async fn serve() -> anyhow::Result<()> {
         )
         .route("/anime/resolve", get(api::anime_resolve))
         .route("/anime/skip-times/{mal_id}/{episode}", get(api::anime_skip_times))
+        .route("/admin/logs", get(api::admin_logs))
         .route("/series/{series_id}/seasons", get(api::series_seasons))
         .route("/seasons/{season_id}/episodes", get(api::season_episodes))
         .route("/series/{series_id}/next", get(api::series_next))
@@ -214,6 +236,7 @@ async fn serve() -> anyhow::Result<()> {
         .nest("/api", protected)
         .route("/stream/ext/{token}", get(api::ext_stream_proxy).head(api::ext_stream_proxy))
         .route("/stream/hls/{token}", get(api::hls_stream_proxy).head(api::hls_stream_proxy))
+        .route("/stream/vtt/{token}", get(api::vtt_stream_proxy).head(api::vtt_stream_proxy))
         .route("/stream/{token}", get(api::stream_proxy).head(api::stream_proxy))
         .fallback(api::not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), cors))
