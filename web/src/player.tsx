@@ -414,11 +414,16 @@ export function Player(props: Props) {
     setPlaying(false);
   };
 
+  const resetPlaybackIntent = () => {
+    userPaused = false;
+    playIntent += 1;
+  };
+
   const togglePlay = () => {
     if (!video) return;
     scheduleHide();
     if (video.paused || video.ended) {
-      userPaused = false;
+      resetPlaybackIntent();
       setErrorMsg("");
       playVideo();
     } else {
@@ -591,7 +596,7 @@ export function Player(props: Props) {
     setErrorMsg("");
     setBuffering(true);
     attachVideoSource(streamUrl(props.settings, props.stream));
-    userPaused = false;
+    resetPlaybackIntent();
     playVideo();
   };
 
@@ -602,9 +607,7 @@ export function Player(props: Props) {
 
   const resetCacheState = () => {
     cacheLookupAbort?.abort();
-    cacheFillAbort?.abort();
     cacheLookupAbort = undefined;
-    cacheFillAbort = undefined;
     cacheAvailability = null;
     lastFillSegment = -1;
     lastFillAt = 0;
@@ -722,7 +725,7 @@ export function Player(props: Props) {
         const preserveTime = isQualitySwitch ? current() : null;
         loadedSource = source;
         retries = 0;
-        userPaused = false;
+        resetPlaybackIntent();
         setErrorMsg("");
         setBuffering(true);
 
@@ -741,6 +744,7 @@ export function Player(props: Props) {
         }
 
         attachVideoSource(source);
+        resetPlaybackIntent();
         startCacheLookup(props.stream);
         untrack(() => {
           video.playbackRate = speed();
@@ -957,6 +961,7 @@ export function Player(props: Props) {
       aria-label={`Player: ${props.title}`}
       onMouseMove={scheduleHide}
       onClick={(e) => {
+        if ((e.target as HTMLElement).closest("button")) return;
         if ((e.target as HTMLElement).closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) return;
         if (openPopover() !== null) {
           setOpenPopover(null);

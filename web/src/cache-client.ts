@@ -34,7 +34,7 @@ export type CacheFillOptions = {
 };
 
 export const CACHE_FILL_COUNT = 6;
-const DEFAULT_LOOKUP_TIMEOUT_MS = 1500;
+const DEFAULT_LOOKUP_TIMEOUT_MS = 3000;
 
 function parseLookupTimeout(): number {
   const raw = Number(import.meta.env.VITE_CACHE_LOOKUP_TIMEOUT_MS);
