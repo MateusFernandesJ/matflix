@@ -2186,7 +2186,7 @@ export function App() {
                     const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
                     recordWatch(item(), epLabel, ratio);
                   }}
-                  onClose={goBack}
+                  onClose={() => setActivePlayer(null)}
                   onGoHome={goHome}
                 />
               );

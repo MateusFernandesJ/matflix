@@ -178,6 +178,7 @@ export function Player(props: Props) {
   let lastFillAt = 0;
   let lastFillTime = 0;
   let lastSaveAt = 0;
+  let isClosing = false;
 
   const cacheLabel = createMemo(() => {
     switch (cacheStatus()) {
@@ -880,6 +881,7 @@ export function Player(props: Props) {
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     onCleanup(() => {
+      isClosing = true;
       subsController?.abort();
       resetCacheState();
       if (hlsInstance) {
@@ -970,6 +972,10 @@ export function Player(props: Props) {
         }}
         onPause={() => {
           setPlaying(false);
+          if (isClosing) {
+            savePosition();
+            return;
+          }
           if (video && Number.isFinite(video.currentTime) && Math.abs(video.currentTime - lastFillTime) >= 10) {
             maybeRequestFill(true);
           }
@@ -983,6 +989,7 @@ export function Player(props: Props) {
           if (next && props.onSelectEpisode) props.onSelectEpisode(next);
         }}
         onTimeUpdate={() => {
+          if (isClosing) return;
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
@@ -1007,6 +1014,7 @@ export function Player(props: Props) {
           maybeRequestFill(true);
         }}
         onError={() => {
+          if (isClosing) return;
           if (retries < 3) {
             retryPlayback(false);
           } else {
@@ -1039,7 +1047,10 @@ export function Player(props: Props) {
           <button
             type="button"
             class="btn btn--secondary btn--sm nav-item focusable"
-            onClick={() => props.onClose()}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onClose();
+            }}
           >
             <ArrowBackIcon size={18} />
             <span>VOLTAR</span>
