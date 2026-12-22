@@ -52,6 +52,54 @@ type Props = {
 const resumeKey = (stream: Stream) => `samflix:resume:${stream.file_name}`;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
+const SUB_STYLE_KEY = "samflix:subtitle-style";
+type SubtitleBackground = "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
+type SubtitleStyle = { size: number; color: string; background: SubtitleBackground; shadow: boolean };
+const DEFAULT_SUB_STYLE: SubtitleStyle = {
+  size: 100,
+  color: "#ffffff",
+  background: "transparent",
+  shadow: false,
+};
+const SUB_COLORS = [
+  { value: "#ffffff", name: "Branco" },
+  { value: "#ffeb3b", name: "Amarelo" },
+  { value: "#7dd3fc", name: "Azul claro" },
+  { value: "#86efac", name: "Verde claro" },
+];
+const loadSubStyle = (): SubtitleStyle => {
+  try {
+    const raw = localStorage.getItem(SUB_STYLE_KEY);
+    if (!raw) return DEFAULT_SUB_STYLE;
+    const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
+    const backgrounds: SubtitleBackground[] = ["transparent", "rgba(0, 0, 0, 0.55)", "rgba(0, 0, 0, 0.9)"];
+    return {
+      size: [85, 100, 130].includes(Number(parsed.size)) ? Number(parsed.size) : DEFAULT_SUB_STYLE.size,
+      color: /^#[0-9a-f]{6}$/i.test(String(parsed.color || "")) ? String(parsed.color) : DEFAULT_SUB_STYLE.color,
+      background: backgrounds.includes(parsed.background as SubtitleBackground)
+        ? (parsed.background as SubtitleBackground)
+        : DEFAULT_SUB_STYLE.background,
+      shadow: typeof parsed.shadow === "boolean" ? parsed.shadow : DEFAULT_SUB_STYLE.shadow,
+    };
+  } catch {
+    return DEFAULT_SUB_STYLE;
+  }
+};
+
+const subtitleLanguageLabel = (raw: string) => {
+  const l = raw.trim().toLowerCase().replace(/_/g, "-");
+  if (!l) return "Legenda";
+  if (l === "pt-br" || l === "pb" || l === "pt-pt-br" || l.includes("brasil") || (l.includes("portug") && l.includes("br")) || l.includes("brazilian")) {
+    return "Português (Brasil)";
+  }
+  if (l === "pt" || l.startsWith("pt-") || l.includes("portug")) return "Português";
+  if (l === "en" || l.startsWith("en-") || l.includes("english") || l.includes("ingl")) return "Inglês";
+  if (l === "es" || l.startsWith("es-") || l.includes("spanish") || l.includes("espanh")) return "Espanhol";
+  if (l === "de" || l.startsWith("de-") || l.includes("german") || l.includes("alem")) return "Alemão";
+  if (l === "fr" || l.startsWith("fr-") || l.includes("french") || l.includes("franc")) return "Francês";
+  return raw.trim();
+};
+
 const formatTime = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
   const total = Math.floor(seconds);
@@ -66,6 +114,7 @@ type NativeTrack = { enabled?: boolean; mode?: TextTrackMode; language?: string;
 
 export function Player(props: Props) {
   let rootEl!: HTMLDivElement;
+  let cueStyleEl!: HTMLStyleElement;
   let video!: HTMLVideoElement;
   let trackEl!: HTMLDivElement;
   let volTrackEl!: HTMLDivElement;
@@ -103,6 +152,8 @@ export function Player(props: Props) {
   const [skipOp, setSkipOp] = createSignal<{ startTime: number; endTime: number } | null>(null);
   const [wyzieSubs, setWyzieSubs] = createSignal<SubtitleTrack[]>([]);
   const [wyzieStatus, setWyzieStatus] = createSignal("");
+  const [subConfigOpen, setSubConfigOpen] = createSignal(false);
+  const [subStyle, setSubStyle] = createSignal<SubtitleStyle>(loadSubStyle());
   let subsController: AbortController | undefined;
 
   const allSubtitleTracks = createMemo(() => {
@@ -122,6 +173,47 @@ export function Player(props: Props) {
       seen.add(t.vtt_url);
       return true;
     });
+  });
+
+  const subtitleItems = createMemo(() => {
+    const tracks = allSubtitleTracks();
+    const totals = new Map<string, number>();
+    for (const t of tracks) {
+      const key = t.language.trim().toLowerCase();
+      totals.set(key, (totals.get(key) || 0) + 1);
+    }
+    const seen = new Map<string, number>();
+    return tracks.map((t) => {
+      const key = t.language.trim().toLowerCase();
+      const index = (seen.get(key) || 0) + 1;
+      seen.set(key, index);
+      const language = subtitleLanguageLabel(t.language);
+      return {
+        ...t,
+        label: (totals.get(key) || 0) > 1 ? `${index} · ${language}` : language,
+      };
+    });
+  });
+
+  const cueCss = createMemo(() => {
+    const s = subStyle();
+    const shadow = s.shadow
+      ? "0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)"
+      : "none";
+    return `video.cinema-player__video::cue { color: ${s.color} !important; background: ${s.background} !important; background-color: ${s.background} !important; font-size: ${s.size}% !important; text-shadow: ${shadow} !important; }`;
+  });
+
+  createEffect(() => {
+    const css = cueCss();
+    if (cueStyleEl) cueStyleEl.textContent = css;
+  });
+
+  createEffect(() => {
+    try {
+      localStorage.setItem(SUB_STYLE_KEY, JSON.stringify(subStyle()));
+    } catch {
+      // Ignore storage failures
+    }
   });
 
   const showSkipOp = createMemo(() => {
@@ -715,6 +807,7 @@ export function Player(props: Props) {
         togglePlay();
       }}
     >
+      <style ref={cueStyleEl} />
       {/* Full-bleed Video Surface */}
       <video
         ref={video}
@@ -1134,7 +1227,7 @@ export function Player(props: Props) {
               </button>
 
               <Show when={openPopover() === "subtitles"}>
-                <div class="player-popover player-popover--two-col" role="dialog" aria-label="Áudio e legendas">
+                <div class="player-popover player-popover--two-col player-popover--subs" role="dialog" aria-label="Áudio e legendas">
                   <div class="player-popover__col">
                     <span class="player-popover__title">Áudio</span>
                     <Show
@@ -1158,21 +1251,23 @@ export function Player(props: Props) {
                   <div class="player-popover__col">
                     <span class="player-popover__title">Legendas</span>
                     <Show
-                      when={subTracksList().length > 0}
-                      fallback={<span class="popover-note">{wyzieStatus() || "Nenhuma legenda embutida"}</span>}
+                      when={subtitleItems().length > 0}
+                      fallback={<span class="popover-note">{wyzieStatus() || "Nenhuma legenda disponível"}</span>}
                     >
-                      <For each={subTracksList()}>
-                        {(name, idx) => (
-                          <button
-                            type="button"
-                            class="popover-item nav-item focusable"
-                            classList={{ "is-active": subIndex() === idx() }}
-                            onClick={() => selectSubtitle(idx())}
-                          >
-                            <span>{name}</span>
-                          </button>
-                        )}
-                      </For>
+                      <div class="player-popover__list player-popover__list--subs">
+                        <For each={subtitleItems()}>
+                          {(item, idx) => (
+                            <button
+                              type="button"
+                              class="popover-item nav-item focusable"
+                              classList={{ "is-active": subIndex() === idx() }}
+                              onClick={() => selectSubtitle(idx())}
+                            >
+                              <span>{item.label}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
                       <button
                         type="button"
                         class="popover-item nav-item focusable"
@@ -1183,6 +1278,98 @@ export function Player(props: Props) {
                       </button>
                     </Show>
                   </div>
+                  <button
+                    type="button"
+                    class="popover-item subtitle-config__toggle nav-item focusable"
+                    aria-expanded={subConfigOpen()}
+                    onClick={() => setSubConfigOpen((v) => !v)}
+                  >
+                    <span>Configurar legendas</span>
+                    <span>{subConfigOpen() ? "▲" : "▼"}</span>
+                  </button>
+                  <Show when={subConfigOpen()}>
+                    <div class="subtitle-config">
+                      <div class="subtitle-config__row">
+                        <span class="subtitle-config__label">Tamanho</span>
+                        <div class="subtitle-config__options">
+                          <For each={[{ value: 85, label: "Pequena" }, { value: 100, label: "Média" }, { value: 130, label: "Grande" }]}>
+                            {(opt) => (
+                              <button
+                                type="button"
+                                class="subtitle-config__btn nav-item focusable"
+                                classList={{ "is-active": subStyle().size === opt.value }}
+                                onClick={() => setSubStyle({ ...subStyle(), size: opt.value })}
+                              >
+                                {opt.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                      <div class="subtitle-config__row">
+                        <span class="subtitle-config__label">Cor</span>
+                        <div class="subtitle-config__options">
+                          <For each={SUB_COLORS}>
+                            {(c) => (
+                              <button
+                                type="button"
+                                class="subtitle-config__btn subtitle-config__color nav-item focusable"
+                                classList={{ "is-active": subStyle().color.toLowerCase() === c.value }}
+                                title={c.name}
+                                aria-label={c.name}
+                                onClick={() => setSubStyle({ ...subStyle(), color: c.value })}
+                              >
+                                <span class="subtitle-config__swatch" style={{ background: c.value }} />
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                      <div class="subtitle-config__row">
+                        <span class="subtitle-config__label">Fundo</span>
+                        <div class="subtitle-config__options">
+                          <For
+                            each={[
+                              { value: "transparent" as const, label: "Sem fundo" },
+                              { value: "rgba(0, 0, 0, 0.55)" as const, label: "Escuro" },
+                              { value: "rgba(0, 0, 0, 0.9)" as const, label: "Preto" },
+                            ]}
+                          >
+                            {(opt) => (
+                              <button
+                                type="button"
+                                class="subtitle-config__btn nav-item focusable"
+                                classList={{ "is-active": subStyle().background === opt.value }}
+                                onClick={() => setSubStyle({ ...subStyle(), background: opt.value })}
+                              >
+                                {opt.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                      <div class="subtitle-config__row">
+                        <span class="subtitle-config__label">Contorno</span>
+                        <div class="subtitle-config__options">
+                          <button
+                            type="button"
+                            class="subtitle-config__btn nav-item focusable"
+                            classList={{ "is-active": subStyle().shadow }}
+                            onClick={() => setSubStyle({ ...subStyle(), shadow: !subStyle().shadow })}
+                          >
+                            {subStyle().shadow ? "Ativado" : "Desativado"}
+                          </button>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="subtitle-config__reset"
+                        onClick={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
+                      >
+                        Restaurar padrão
+                      </button>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </div>

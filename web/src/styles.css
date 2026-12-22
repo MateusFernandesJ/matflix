@@ -1603,6 +1603,102 @@
   overflow-y: auto;
 }
 
+.player-popover--subs {
+  width: min(400px, calc(100vw - 24px));
+}
+
+.player-popover__list--subs {
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dark-outline-variant) transparent;
+}
+
+.player-popover__list--subs::-webkit-scrollbar {
+  width: 6px;
+}
+
+.player-popover__list--subs::-webkit-scrollbar-thumb {
+  background: var(--dark-outline-variant);
+  border-radius: var(--radius-full);
+}
+
+.subtitle-config__toggle {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--dark-outline-variant);
+  border-radius: 0;
+  padding-top: 10px;
+}
+
+.subtitle-config {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-sm);
+}
+
+.subtitle-config__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gutter-sm);
+}
+
+.subtitle-config__label {
+  font-size: 12px;
+  color: var(--dark-on-surface-variant);
+}
+
+.subtitle-config__options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.subtitle-config__btn {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--dark-outline-variant);
+  background: transparent;
+  color: var(--dark-on-surface-variant);
+  font-size: 11px;
+  transition: background var(--dur-state) var(--ease-state), color var(--dur-state) var(--ease-state), border-color var(--dur-state) var(--ease-state);
+}
+
+.subtitle-config__btn:hover,
+.subtitle-config__btn.is-active {
+  background: var(--dark-surface-high);
+  color: var(--dark-on-surface);
+  border-color: var(--brand-red);
+}
+
+.subtitle-config__color {
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.subtitle-config__swatch {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.subtitle-config__reset {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--dark-on-surface-variant);
+  font-size: 11px;
+  text-decoration: underline;
+}
+
 .popover-item {
   display: flex;
   align-items: center;
