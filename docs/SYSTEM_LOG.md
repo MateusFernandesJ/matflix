@@ -117,9 +117,10 @@ RUST_LOG=debug sudo systemctl restart fenixplayer.service
 
 ### Rotas Admin (`#/admin`)
 
-- Usuários em KV sob o prefixo `user:<username>` (fallback `AUTH_USER`/`AUTH_PASSWORD_HASH` para admin inicial).
-- Sessões incluem `role`, `ip` e `created_at` (sem expor hashes ou senhas em nenhum response).
-- Métricas da VPS coletadas em `GET /api/metrics` no trailer API Go (`tmdb/main.go`), protegidas por `X-Metrics-Key` / `Bearer`.
+- Usuários e sessões armazenados no Cloudflare D1 (`DB`, tabelas `users` e `sessions` em `web/migrations/0001_init_auth.sql`), com `session_version` e apenas `token_hash` (SHA-256) + `public_id` opaco persistidos.
+- `AUTH_KV` permanece apenas para `admin:logs` temporariamente; login, criação/edição/exclusão de usuário e revogação de sessões usam exclusivamente D1.
+- Mutações administrativas validam `Origin`/`Sec-Fetch-Site` (CSRF) e `DELETE /api/admin/users/:username` exige reautenticação por senha do admin.
+- Métricas da VPS coletadas em `GET /api/video?metrics=1` no trailer API Go (`tmdb/main.go`), protegidas por `X-Metrics-Key` / `Bearer`.
 
 ## 4. Sistema da VPS (kora)
 

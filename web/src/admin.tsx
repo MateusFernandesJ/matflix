@@ -44,22 +44,31 @@ type AdminUser = {
   username: string;
   name: string;
   role: "admin" | "user";
+  status: "active" | "disabled";
   disabled: boolean;
   created_at: string | null;
-  source: string;
+  updated_at: string | null;
+  last_login_at: string | null;
   active_sessions: number;
 };
 
 type AdminSession = {
-  id: string;
-  token: string;
+  public_id: string;
   user: string;
   name: string;
   role: "admin" | "user";
   ip: string | null;
-  exp: number;
+  user_agent: string | null;
   created_at: number | null;
+  expires_at: number | null;
+  last_seen_at: number | null;
 };
+
+type ConfirmAction =
+  | { kind: "toggle-status"; user: AdminUser; nextStatus: "active" | "disabled" }
+  | { kind: "revoke-all-sessions"; user: AdminUser }
+  | { kind: "revoke-session"; session: AdminSession }
+  | { kind: "delete-user"; user: AdminUser };
 
 type AdminDashboardProps = {
   currentUser: AuthUser;
@@ -159,6 +168,39 @@ export function AdminDashboard(props: AdminDashboardProps) {
   const [newRole, setNewRole] = createSignal<"user" | "admin">("user");
   const [createError, setCreateError] = createSignal("");
   const [creating, setCreating] = createSignal(false);
+
+  // Edit user modal state
+  const [editUser, setEditUser] = createSignal<AdminUser | null>(null);
+  const [editName, setEditName] = createSignal("");
+  const [editRole, setEditRole] = createSignal<"user" | "admin">("user");
+  const [editStatus, setEditStatus] = createSignal<"active" | "disabled">("active");
+  const [editError, setEditError] = createSignal("");
+  const [editing, setEditing] = createSignal(false);
+
+  // Change password modal state
+  const [passwordUser, setPasswordUser] = createSignal<AdminUser | null>(null);
+  const [nextPassword, setNextPassword] = createSignal("");
+  const [nextPasswordConfirm, setNextPasswordConfirm] = createSignal("");
+  const [passwordError, setPasswordError] = createSignal("");
+  const [changingPassword, setChangingPassword] = createSignal(false);
+
+  // Destructive / session confirmation modal state
+  const [confirmAction, setConfirmAction] = createSignal<ConfirmAction | null>(null);
+  const [confirmUsernameInput, setConfirmUsernameInput] = createSignal("");
+  const [confirmAdminPassword, setConfirmAdminPassword] = createSignal("");
+  const [confirmError, setConfirmError] = createSignal("");
+  const [confirming, setConfirming] = createSignal(false);
+
+  const isSelf = (username: string) =>
+    username.toLowerCase() === props.currentUser.user.toLowerCase();
+
+  const isLastActiveAdmin = (user: AdminUser) =>
+    user.role === "admin" &&
+    user.status === "active" &&
+    users().filter((item) => item.role === "admin" && item.status === "active").length <= 1;
+
+  const formatSessionCount = (count: number) =>
+    count === 1 ? "1 sessão encerrada" : `${count} sessões encerradas`;
 
   const fetchJson = async <T,>(url: string, init?: RequestInit): Promise<T | null> => {
     const res = await fetch(url, { credentials: "same-origin", ...init });
@@ -271,6 +313,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
   const handleCreateUser = async (event: SubmitEvent) => {
     event.preventDefault();
     setCreateError("");
+    setUsersNotice("");
     setCreating(true);
     try {
       const data = await fetchJson<{ user: AdminUser }>("/api/admin/users", {
@@ -299,35 +342,188 @@ export function AdminDashboard(props: AdminDashboardProps) {
     }
   };
 
-  const handleDisableUser = async (username: string) => {
-    setUsersError("");
+  const openEditModal = (user: AdminUser) => {
+    setEditUser(user);
+    setEditName(user.name);
+    setEditRole(user.role);
+    setEditStatus(user.status);
+    setEditError("");
+  };
+
+  const handleEditUser = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const target = editUser();
+    if (!target) return;
+    setEditError("");
     setUsersNotice("");
+    setEditing(true);
     try {
-      const data = await fetchJson<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(username)}`, {
-        method: "DELETE",
-      });
+      const data = await fetchJson<{ ok: boolean; user: AdminUser; revoked_sessions?: number }>(
+        `/api/admin/users/${encodeURIComponent(target.username)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: editName().trim(),
+            role: editRole(),
+            status: editStatus(),
+          }),
+        },
+      );
       if (data) {
-        setUsersNotice(`Usuário @${username} desativado e sessões encerradas.`);
+        const revoked = Number(data.revoked_sessions || 0);
+        const suffix = revoked > 0 ? ` (${formatSessionCount(revoked)}).` : ".";
+        setEditUser(null);
+        setUsersNotice(`Usuário @${data.user.username} atualizado${suffix}`);
         void loadUsers();
       }
     } catch (err) {
-      setUsersError(err instanceof Error ? err.message : "Falha ao desativar usuário.");
+      setEditError(err instanceof Error ? err.message : "Falha ao atualizar usuário.");
+    } finally {
+      setEditing(false);
     }
   };
 
-  const handleRevokeSession = async (token: string, user: string) => {
-    setUsersError("");
+  const openPasswordModal = (user: AdminUser) => {
+    setPasswordUser(user);
+    setNextPassword("");
+    setNextPasswordConfirm("");
+    setPasswordError("");
+  };
+
+  const handleChangePassword = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const target = passwordUser();
+    if (!target) return;
+    if (nextPassword() !== nextPasswordConfirm()) {
+      setPasswordError("As senhas não conferem.");
+      return;
+    }
+    setPasswordError("");
     setUsersNotice("");
+    setChangingPassword(true);
     try {
-      const data = await fetchJson<{ ok: boolean }>(`/api/admin/sessions/${encodeURIComponent(token)}`, {
-        method: "DELETE",
-      });
+      const data = await fetchJson<{ ok: boolean; revoked_sessions?: number }>(
+        `/api/admin/users/${encodeURIComponent(target.username)}/password`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: nextPassword() }),
+        },
+      );
       if (data) {
-        setUsersNotice(`Sessão de @${user} revogada.`);
+        const revoked = Number(data.revoked_sessions || 0);
+        setPasswordUser(null);
+        setNextPassword("");
+        setNextPasswordConfirm("");
+        setUsersNotice(`Senha de @${target.username} atualizada (${formatSessionCount(revoked)}).`);
         void loadUsers();
       }
     } catch (err) {
-      setUsersError(err instanceof Error ? err.message : "Falha ao revogar sessão.");
+      setPasswordError(err instanceof Error ? err.message : "Falha ao alterar senha.");
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const openConfirmModal = (action: ConfirmAction) => {
+    setConfirmAction(action);
+    setConfirmUsernameInput("");
+    setConfirmAdminPassword("");
+    setConfirmError("");
+  };
+
+  const handleConfirmAction = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const action = confirmAction();
+    if (!action) return;
+    setConfirmError("");
+    setUsersError("");
+    setUsersNotice("");
+    setConfirming(true);
+
+    try {
+      if (action.kind === "toggle-status") {
+        const data = await fetchJson<{ ok: boolean; user: AdminUser; revoked_sessions?: number }>(
+          `/api/admin/users/${encodeURIComponent(action.user.username)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: action.nextStatus }),
+          },
+        );
+        if (data) {
+          const revoked = Number(data.revoked_sessions || 0);
+          setConfirmAction(null);
+          setUsersNotice(
+            action.nextStatus === "disabled"
+              ? `Usuário @${action.user.username} desativado (${formatSessionCount(revoked)}).`
+              : `Usuário @${action.user.username} reativado com sucesso.`,
+          );
+          void loadUsers();
+        }
+      } else if (action.kind === "revoke-all-sessions") {
+        const data = await fetchJson<{ ok: boolean; revoked_sessions?: number }>(
+          `/api/admin/users/${encodeURIComponent(action.user.username)}/sessions/revoke-all`,
+          { method: "POST" },
+        );
+        if (data) {
+          const revoked = Number(data.revoked_sessions || 0);
+          setConfirmAction(null);
+          setUsersNotice(`Sessões de @${action.user.username} encerradas (${formatSessionCount(revoked)}).`);
+          void loadUsers();
+        }
+      } else if (action.kind === "revoke-session") {
+        const data = await fetchJson<{ ok: boolean; revoked_sessions?: number }>(
+          `/api/admin/sessions/${encodeURIComponent(action.session.public_id)}`,
+          { method: "DELETE" },
+        );
+        if (data) {
+          const revoked = Number(data.revoked_sessions ?? 1);
+          setConfirmAction(null);
+          setUsersNotice(
+            `Sessão ${action.session.public_id.slice(0, 8)} de @${action.session.user} encerrada (${formatSessionCount(revoked)}).`,
+          );
+          void loadUsers();
+        }
+      } else if (action.kind === "delete-user") {
+        const typed = confirmUsernameInput().trim().toLowerCase();
+        if (typed !== action.user.username.toLowerCase()) {
+          setConfirmError(`Digite "${action.user.username}" para confirmar a exclusão.`);
+          setConfirming(false);
+          return;
+        }
+        if (!confirmAdminPassword()) {
+          setConfirmError("Informe sua senha de administrador para confirmar.");
+          setConfirming(false);
+          return;
+        }
+        const data = await fetchJson<{ ok: boolean; deleted: string; revoked_sessions?: number }>(
+          `/api/admin/users/${encodeURIComponent(action.user.username)}`,
+          {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              confirm_username: typed,
+              current_password: confirmAdminPassword(),
+            }),
+          },
+        );
+        if (data) {
+          const revoked = Number(data.revoked_sessions || 0);
+          setConfirmAction(null);
+          setConfirmUsernameInput("");
+          setConfirmAdminPassword("");
+          setUsersNotice(
+            `Usuário @${action.user.username} excluído definitivamente (${formatSessionCount(revoked)}).`,
+          );
+          void loadUsers();
+        }
+      }
+    } catch (err) {
+      setConfirmError(err instanceof Error ? err.message : "Falha ao executar ação.");
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -667,8 +863,16 @@ export function AdminDashboard(props: AdminDashboardProps) {
             </Show>
 
             <Show when={usersNotice()}>
-              <div class="inline-banner admin-banner admin-banner--ok">
+              <div class="inline-banner admin-banner admin-banner--ok" role="status">
                 <p>{usersNotice()}</p>
+                <button
+                  type="button"
+                  class="icon-btn icon-btn--muted focusable"
+                  aria-label="Fechar aviso"
+                  onClick={() => setUsersNotice("")}
+                >
+                  <CloseIcon size={16} />
+                </button>
               </div>
             </Show>
 
@@ -677,7 +881,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
             </Show>
 
             <div class="admin-section">
-              <h2 class="admin-section__title">Usuários</h2>
+              <h2 class="admin-section__title">Usuários ({users().length})</h2>
               <div class="admin-table-wrap">
                 <table class="admin-table">
                   <thead>
@@ -686,46 +890,108 @@ export function AdminDashboard(props: AdminDashboardProps) {
                       <th>Nome</th>
                       <th>Papel</th>
                       <th>Status</th>
+                      <th>Último login</th>
                       <th class="admin-table__num">Sessões</th>
                       <th class="admin-table__num">Ações</th>
                     </tr>
                   </thead>
                   <tbody>
                     <For each={users()}>
-                      {(u) => (
-                        <tr>
-                          <td class="admin-mono">@{u.username}</td>
-                          <td>{u.name}</td>
-                          <td>
-                            <span class={`admin-pill ${u.role === "admin" ? "admin-pill--warn" : "admin-pill--neutral"}`}>
-                              {u.role === "admin" ? "Admin" : "Usuário"}
-                            </span>
-                          </td>
-                          <td>
-                            <span class={`admin-pill ${u.disabled ? "admin-pill--bad" : "admin-pill--ok"}`}>
-                              {u.disabled ? "Desativado" : "Ativo"}
-                            </span>
-                          </td>
-                          <td class="admin-table__num admin-mono">{u.active_sessions}</td>
-                          <td class="admin-table__num">
-                            <Show
-                              when={
-                                !u.disabled &&
-                                u.username.toLowerCase() !== props.currentUser.user.toLowerCase()
-                              }
-                              fallback={<span class="admin-muted">—</span>}
-                            >
-                              <button
-                                type="button"
-                                class="btn btn--secondary btn--sm focusable"
-                                onClick={() => handleDisableUser(u.username)}
-                              >
-                                Desativar
-                              </button>
-                            </Show>
-                          </td>
-                        </tr>
-                      )}
+                      {(u) => {
+                        const self = () => isSelf(u.username);
+                        const lastAdmin = () => isLastActiveAdmin(u);
+                        return (
+                          <tr>
+                            <td class="admin-mono">@{u.username}</td>
+                            <td>{u.name}</td>
+                            <td>
+                              <span class={`admin-pill ${u.role === "admin" ? "admin-pill--warn" : "admin-pill--neutral"}`}>
+                                {u.role === "admin" ? "Admin" : "Usuário"}
+                              </span>
+                            </td>
+                            <td>
+                              <span class={`admin-pill ${u.status === "disabled" ? "admin-pill--bad" : "admin-pill--ok"}`}>
+                                {u.status === "disabled" ? "Desativado" : "Ativo"}
+                              </span>
+                            </td>
+                            <td class="admin-mono admin-muted">{formatDate(u.last_login_at || u.created_at)}</td>
+                            <td class="admin-table__num admin-mono">{u.active_sessions}</td>
+                            <td class="admin-table__num">
+                              <div class="admin-actions">
+                                <button
+                                  type="button"
+                                  class="btn btn--secondary btn--sm focusable"
+                                  onClick={() => openEditModal(u)}
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn--secondary btn--sm focusable"
+                                  onClick={() => openPasswordModal(u)}
+                                >
+                                  Senha
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn--secondary btn--sm focusable"
+                                  disabled={u.active_sessions === 0}
+                                  onClick={() => openConfirmModal({ kind: "revoke-all-sessions", user: u })}
+                                >
+                                  Encerrar sessões
+                                </button>
+                                <Show
+                                  when={u.status === "active"}
+                                  fallback={
+                                    <button
+                                      type="button"
+                                      class="btn btn--secondary btn--sm focusable"
+                                      onClick={() =>
+                                        openConfirmModal({ kind: "toggle-status", user: u, nextStatus: "active" })
+                                      }
+                                    >
+                                      Reativar
+                                    </button>
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    class="btn btn--secondary btn--sm focusable"
+                                    disabled={self() || lastAdmin()}
+                                    title={
+                                      self()
+                                        ? "Você não pode desativar a própria conta"
+                                        : lastAdmin()
+                                          ? "Não é possível desativar o último admin ativo"
+                                          : undefined
+                                    }
+                                    onClick={() =>
+                                      openConfirmModal({ kind: "toggle-status", user: u, nextStatus: "disabled" })
+                                    }
+                                  >
+                                    Desativar
+                                  </button>
+                                </Show>
+                                <button
+                                  type="button"
+                                  class="btn btn--red btn--sm focusable"
+                                  disabled={self() || lastAdmin()}
+                                  title={
+                                    self()
+                                      ? "Você não pode excluir a própria conta"
+                                      : lastAdmin()
+                                        ? "Não é possível excluir o último admin ativo"
+                                        : undefined
+                                  }
+                                  onClick={() => openConfirmModal({ kind: "delete-user", user: u })}
+                                >
+                                  Excluir
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      }}
                     </For>
                   </tbody>
                 </table>
@@ -742,8 +1008,10 @@ export function AdminDashboard(props: AdminDashboardProps) {
                   <table class="admin-table">
                     <thead>
                       <tr>
+                        <th>ID</th>
                         <th>Usuário</th>
                         <th>IP</th>
+                        <th>Último acesso</th>
                         <th>Expira em</th>
                         <th class="admin-table__num">Ações</th>
                       </tr>
@@ -752,16 +1020,18 @@ export function AdminDashboard(props: AdminDashboardProps) {
                       <For each={sessions()}>
                         {(s) => (
                           <tr>
+                            <td class="admin-mono admin-muted">{s.public_id.slice(0, 8)}</td>
                             <td class="admin-mono">@{s.user}</td>
                             <td class="admin-mono admin-muted">{s.ip || "—"}</td>
-                            <td class="admin-mono admin-muted">{formatDate(s.exp)}</td>
+                            <td class="admin-mono admin-muted">{formatDate(s.last_seen_at || s.created_at)}</td>
+                            <td class="admin-mono admin-muted">{formatDate(s.expires_at)}</td>
                             <td class="admin-table__num">
                               <button
                                 type="button"
                                 class="btn btn--secondary btn--sm focusable"
-                                onClick={() => handleRevokeSession(s.token, s.user)}
+                                onClick={() => openConfirmModal({ kind: "revoke-session", session: s })}
                               >
-                                Revogar
+                                Encerrar
                               </button>
                             </td>
                           </tr>
@@ -980,6 +1250,323 @@ export function AdminDashboard(props: AdminDashboardProps) {
             </form>
           </div>
         </div>
+      </Show>
+
+      {/* Edit User Modal */}
+      <Show when={editUser()}>
+        {(target) => (
+          <div class="modal-backdrop" onClick={() => !editing() && setEditUser(null)}>
+            <div
+              class="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Editar usuário @${target().username}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="modal-head">
+                <h2>Editar @{target().username}</h2>
+                <button
+                  type="button"
+                  class="icon-btn focusable"
+                  aria-label="Fechar"
+                  onClick={() => !editing() && setEditUser(null)}
+                >
+                  <CloseIcon size={20} />
+                </button>
+              </div>
+
+              <Show when={editError()}>
+                <div class="inline-banner admin-banner" role="alert">
+                  <p>{editError()}</p>
+                </div>
+              </Show>
+
+              <form class="settings-form" onSubmit={handleEditUser}>
+                <label>
+                  Nome exibido
+                  <input
+                    type="text"
+                    value={editName()}
+                    required
+                    maxLength={80}
+                    onInput={(e) => setEditName(e.currentTarget.value)}
+                  />
+                </label>
+                <label>
+                  Papel
+                  <select
+                    class="admin-select focusable"
+                    value={editRole()}
+                    disabled={isSelf(target().username) || isLastActiveAdmin(target())}
+                    onChange={(e) => setEditRole(e.currentTarget.value === "admin" ? "admin" : "user")}
+                  >
+                    <option value="user">Usuário</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+                <label>
+                  Status
+                  <select
+                    class="admin-select focusable"
+                    value={editStatus()}
+                    disabled={isSelf(target().username) || isLastActiveAdmin(target())}
+                    onChange={(e) => setEditStatus(e.currentTarget.value === "disabled" ? "disabled" : "active")}
+                  >
+                    <option value="active">Ativo</option>
+                    <option value="disabled">Desativado</option>
+                  </select>
+                </label>
+                <Show when={editStatus() === "disabled" || (target().role === "admin" && editRole() === "user")}>
+                  <p class="modal-note">
+                    Alterar status para desativado ou rebaixar um admin encerra todas as sessões ativas do usuário.
+                  </p>
+                </Show>
+
+                <div class="settings-actions">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm focusable"
+                    onClick={() => setEditUser(null)}
+                    disabled={editing()}
+                  >
+                    Cancelar
+                  </button>
+                  <button type="submit" class="btn btn--red btn--sm focusable" disabled={editing()}>
+                    {editing() ? "Salvando..." : "Salvar alterações"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      {/* Change Password Modal */}
+      <Show when={passwordUser()}>
+        {(target) => (
+          <div class="modal-backdrop" onClick={() => !changingPassword() && setPasswordUser(null)}>
+            <div
+              class="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Trocar senha de @${target().username}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="modal-head">
+                <h2>Trocar senha — @{target().username}</h2>
+                <button
+                  type="button"
+                  class="icon-btn focusable"
+                  aria-label="Fechar"
+                  onClick={() => !changingPassword() && setPasswordUser(null)}
+                >
+                  <CloseIcon size={20} />
+                </button>
+              </div>
+
+              <p class="modal-note">
+                Ao redefinir a senha, todas as sessões ativas de @{target().username} serão imediatamente encerradas.
+              </p>
+
+              <Show when={passwordError()}>
+                <div class="inline-banner admin-banner" role="alert">
+                  <p>{passwordError()}</p>
+                </div>
+              </Show>
+
+              <form class="settings-form" onSubmit={handleChangePassword}>
+                <label>
+                  Nova senha
+                  <input
+                    type="password"
+                    value={nextPassword()}
+                    placeholder="Mínimo 6 caracteres"
+                    autocomplete="new-password"
+                    required
+                    minLength={6}
+                    maxLength={200}
+                    onInput={(e) => setNextPassword(e.currentTarget.value)}
+                  />
+                </label>
+                <label>
+                  Confirmar nova senha
+                  <input
+                    type="password"
+                    value={nextPasswordConfirm()}
+                    placeholder="Repita a nova senha"
+                    autocomplete="new-password"
+                    required
+                    minLength={6}
+                    maxLength={200}
+                    onInput={(e) => setNextPasswordConfirm(e.currentTarget.value)}
+                  />
+                </label>
+
+                <div class="settings-actions">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm focusable"
+                    onClick={() => setPasswordUser(null)}
+                    disabled={changingPassword()}
+                  >
+                    Cancelar
+                  </button>
+                  <button type="submit" class="btn btn--red btn--sm focusable" disabled={changingPassword()}>
+                    {changingPassword() ? "Atualizando..." : "Redefinir senha"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      {/* Confirmation Modal (Delete / Disable / Reactivate / Revoke) */}
+      <Show when={confirmAction()}>
+        {(action) => (
+          <div class="modal-backdrop" onClick={() => !confirming() && setConfirmAction(null)}>
+            <div
+              class="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Confirmar ação administrativa"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="modal-head">
+                <h2>
+                  {action().kind === "delete-user"
+                    ? `Excluir @${(action() as Extract<ConfirmAction, { kind: "delete-user" }>).user.username}`
+                    : action().kind === "revoke-all-sessions"
+                      ? `Encerrar sessões de @${(action() as Extract<ConfirmAction, { kind: "revoke-all-sessions" }>).user.username}`
+                      : action().kind === "revoke-session"
+                        ? `Encerrar sessão`
+                        : (action() as Extract<ConfirmAction, { kind: "toggle-status" }>).nextStatus === "disabled"
+                          ? `Desativar @${(action() as Extract<ConfirmAction, { kind: "toggle-status" }>).user.username}`
+                          : `Reativar @${(action() as Extract<ConfirmAction, { kind: "toggle-status" }>).user.username}`}
+                </h2>
+                <button
+                  type="button"
+                  class="icon-btn focusable"
+                  aria-label="Fechar"
+                  onClick={() => !confirming() && setConfirmAction(null)}
+                >
+                  <CloseIcon size={20} />
+                </button>
+              </div>
+
+              <Show when={confirmError()}>
+                <div class="inline-banner admin-banner" role="alert">
+                  <p>{confirmError()}</p>
+                </div>
+              </Show>
+
+              <form class="settings-form" onSubmit={handleConfirmAction}>
+                <Show when={action().kind === "toggle-status"}>
+                  {(() => {
+                    const a = action() as Extract<ConfirmAction, { kind: "toggle-status" }>;
+                    return (
+                      <p class="modal-note modal-note--bright">
+                        {a.nextStatus === "disabled"
+                          ? `Desativar @${a.user.username} bloqueia novos logins e encerra ${a.user.active_sessions} sessão(ões) ativa(s).`
+                          : `Reativar @${a.user.username} permite que a conta faça login novamente.`}
+                      </p>
+                    );
+                  })()}
+                </Show>
+
+                <Show when={action().kind === "revoke-all-sessions"}>
+                  {(() => {
+                    const a = action() as Extract<ConfirmAction, { kind: "revoke-all-sessions" }>;
+                    return (
+                      <p class="modal-note modal-note--bright">
+                        Todas as sessões ativas de @{a.user.username} ({a.user.active_sessions}) serão imediatamente desconectadas.
+                      </p>
+                    );
+                  })()}
+                </Show>
+
+                <Show when={action().kind === "revoke-session"}>
+                  {(() => {
+                    const a = action() as Extract<ConfirmAction, { kind: "revoke-session" }>;
+                    return (
+                      <p class="modal-note modal-note--bright">
+                        Encerrar a sessão <span class="admin-mono">{a.session.public_id.slice(0, 8)}</span> de @{a.session.user} (IP {a.session.ip || "—"})?
+                      </p>
+                    );
+                  })()}
+                </Show>
+
+                <Show when={action().kind === "delete-user"}>
+                  {(() => {
+                    const a = action() as Extract<ConfirmAction, { kind: "delete-user" }>;
+                    return (
+                      <>
+                        <p class="modal-note modal-note--bright">
+                          Esta ação é permanente. O usuário @{a.user.username} e suas {a.user.active_sessions} sessão(ões) serão removidos definitivamente do D1.
+                        </p>
+                        <label>
+                          Digite <span class="admin-mono">{a.user.username}</span> para confirmar
+                          <input
+                            type="text"
+                            value={confirmUsernameInput()}
+                            placeholder={a.user.username}
+                            autocomplete="off"
+                            required
+                            onInput={(e) => setConfirmUsernameInput(e.currentTarget.value)}
+                          />
+                        </label>
+                        <label>
+                          Sua senha atual de administrador
+                          <input
+                            type="password"
+                            value={confirmAdminPassword()}
+                            placeholder="Confirme sua senha"
+                            autocomplete="current-password"
+                            required
+                            onInput={(e) => setConfirmAdminPassword(e.currentTarget.value)}
+                          />
+                        </label>
+                      </>
+                    );
+                  })()}
+                </Show>
+
+                <div class="settings-actions">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm focusable"
+                    onClick={() => setConfirmAction(null)}
+                    disabled={confirming()}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    class={`btn btn--sm focusable ${
+                      action().kind === "toggle-status" &&
+                      (action() as Extract<ConfirmAction, { kind: "toggle-status" }>).nextStatus === "active"
+                        ? "btn--primary"
+                        : "btn--red"
+                    }`}
+                    disabled={confirming()}
+                  >
+                    {confirming()
+                      ? "Processando..."
+                      : action().kind === "delete-user"
+                        ? "Excluir definitivamente"
+                        : action().kind === "revoke-all-sessions"
+                          ? "Encerrar todas"
+                          : action().kind === "revoke-session"
+                            ? "Encerrar sessão"
+                            : (action() as Extract<ConfirmAction, { kind: "toggle-status" }>).nextStatus === "disabled"
+                              ? "Desativar usuário"
+                              : "Reativar usuário"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </Show>
     </div>
   );

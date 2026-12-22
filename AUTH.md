@@ -5,7 +5,8 @@ Documento para o agente responsável pelo frontend. O backend de autenticação,
 ## Resumo da arquitetura
 
 - O worker `matflix` serve o site estático (`web/dist`) e a API em `/api/*` (rota `run_worker_first = ["/api/*"]`).
-- Login: `POST /api/auth/login` cria uma sessão no KV (`AUTH_KV`) e envia o cookie `samflix_session`.
+- Login: `POST /api/auth/login` valida usuário/senha no banco **Cloudflare D1** (`DB`), cria uma sessão na tabela `sessions` (armazenando apenas `token_hash` SHA-256 e um `public_id` opaco) e envia o cookie `samflix_session`.
+- `AUTH_KV` é mantido apenas para `admin:logs` temporariamente (e como fonte somente-leitura na migração). Nenhum login, criação, edição ou revogação de usuário/sessão depende do KV.
 - O cookie é `HttpOnly; Secure; SameSite=Lax; Path=/` (sem `Secure` só em `http://localhost` para desenvolvimento local). O frontend não lê o cookie; ele é enviado automaticamente nas requisições ao mesmo domínio.
 - Todas as chaves de terceiros ficam em Worker secrets no servidor. O navegador nunca recebe chaves. O frontend deve parar de usar `VITE_API_KEY`, `VITE_TMDB_TOKEN`, `VITE_FANART_KEY`, `VITE_OMDB_KEY` e `localStorage["samflix:settings"]`.
 - Todas as rotas `/api/*` (menos `login`, `logout`, `me` e `health`) exigem sessão válida.
@@ -14,11 +15,13 @@ Arquivos do backend:
 
 | Arquivo | Função |
 | --- | --- |
-| `web/worker/index.js` | Worker: login, sessão, cofre de chaves, proxies e cabeçalhos de segurança |
-| `web/worker/hash-password.mjs` | Gera o hash PBKDF2 para o secret `AUTH_PASSWORD_HASH` |
-| `web/worker/worker.test.mjs` | Testes automatizados do worker (20 testes) |
+| `web/worker/index.js` | Worker: login, sessão D1, CSRF/rate-limit, cofre de chaves, proxies e cabeçalhos de segurança |
+| `web/migrations/0001_init_auth.sql` | Schema D1 (`users` e `sessions` com `session_version` e `token_hash`) |
+| `web/worker/migrate-kv-to-d1.mjs` | Script idempotente para gerar SQL de migração KV/env → D1 |
+| `web/worker/hash-password.mjs` | Gera o hash PBKDF2 para senhas iniciais ou `AUTH_PASSWORD_HASH` |
+| `web/worker/worker.test.mjs` | Testes automatizados do worker (29 testes com D1 SQLite em memória) |
 | `web/worker/.dev.vars.example` | Exemplo de variáveis para `wrangler dev` local |
-| `web/wrangler.toml` | Configuração do worker, assets e KV |
+| `web/wrangler.toml` | Configuração do worker, assets, D1 (`DB`) e KV (`AUTH_KV` para logs) |
 | `web/public/_headers` | Cabeçalhos de segurança do site estático |
 
 ## Autenticação
@@ -167,19 +170,56 @@ printf '%s' "$VALOR" | npx wrangler secret put FENIX_API_KEY
 - O cookie só funciona em HTTPS ou em `localhost`. Testes locais devem usar `http://localhost:<porta>` (não `127.0.0.1` em outro host) para o cookie ser aceito pelo navegador.
 - Não commitar `web/.dev.vars` nem arquivos com chaves.
 
-## Painel Admin (`/api/admin/*`)
+## Painel Admin (`/api/admin/*`) e Migração D1
 
-Todos os endpoints abaixo exigem sessão válida com `role: "admin"` (compatibilidade: sessões antigas sem `role` são admin se `user === AUTH_USER`). Não autenticado retorna `401`; usuário comum retorna `403`. Rate limit: 60 req/min por IP.
+Todos os endpoints abaixo exigem sessão válida com `role: "admin"`. Não autenticado retorna `401`; usuário comum retorna `403`. Rate limit: 60 req/min por IP.
+Mutações administrativas baseadas em cookie (`POST`, `PATCH`, `DELETE`) validam `Origin` / `Referer` e `Sec-Fetch-Site: same-origin` (proteção CSRF; retorna `403` se inválido ou ausente).
 
 | Endpoint | Método | Descrição |
 | --- | --- | --- |
-| `/api/admin/users` | `GET` | Lista usuários (`user:` no KV + fallback env `AUTH_USER`), sem `password_hash`, com contagem de sessões ativas. |
-| `/api/admin/users` | `POST` | Cria usuário `{ username, password, name, role }` (`role`: `"admin" \| "user"`), grava em KV `user:<username>`. |
-| `/api/admin/users/:username` | `DELETE` | Marca `disabled: true` (não apaga) e revoga as sessões ativas do usuário. |
-| `/api/admin/sessions` | `GET` | Lista sessões ativas (`session:` no KV) com usuário, IP e expiração. |
-| `/api/admin/sessions/:token` | `DELETE` | Revoga uma sessão específica no KV. |
-| `/api/admin/metrics/vps` | `GET` | Proxy autenticado para `${TRAILER_BASE}/api/metrics` (timeout 10s, header `X-Metrics-Key` / `Bearer`). |
+| `/api/admin/users` | `GET` | Lista usuários no D1 (`username`, `name`, `role`, `status`, datas e contagem de `active_sessions`), sem `password_hash`. |
+| `/api/admin/users` | `POST` | Cria usuário `{ username, password, name, role }` no D1 com hash PBKDF2. |
+| `/api/admin/users/:username` | `PATCH` | Atualiza `name`, `role` e/ou `status` (`active` \| `disabled`). Desativar ou rebaixar de `admin` incrementa `session_version` e revoga sessões; bloqueia autodesativação, autorrebaixamento e ação sobre o último admin ativo. |
+| `/api/admin/users/:username/password` | `POST` | Redefine a senha `{ password }`, incrementa `session_version`, revoga todas as sessões ativas do usuário e retorna `revoked_sessions`. |
+| `/api/admin/users/:username/reactivate` | `POST` | Reativa explicitamente uma conta desativada (`status = 'active'`). |
+| `/api/admin/users/:username` | `DELETE` | Exclusão definitiva do usuário e sessões em cascata. Exige `{ current_password, confirm_username }` (reautenticação do admin) e impede autoexclusão ou exclusão do último admin ativo. |
+| `/api/admin/users/:username/sessions/revoke-all` | `POST` | Incrementa `session_version` e revoga todas as sessões do usuário, retornando `revoked_sessions`. |
+| `/api/admin/sessions` | `GET` | Lista sessões ativas válidas (removendo expiradas/órfãs), expondo apenas `public_id` (nunca o token bruto nem `token_hash`). |
+| `/api/admin/sessions/:public_id` | `DELETE` | Encerra uma sessão individual pelo `public_id`. |
+| `/api/admin/migration/kv-to-d1` | `POST` | Migra usuários legados do `AUTH_KV` (`user:*`) e env (`AUTH_USER`/`AUTH_PASSWORD_HASH`) para o D1 de forma idempotente (`ON CONFLICT DO NOTHING`), sem apagar `AUTH_KV`. |
+| `/api/admin/metrics/vps` | `GET` | Proxy autenticado para `${TRAILER_BASE}/api/video?metrics=1` (timeout 10s, header `X-Metrics-Key` / `Bearer`). |
 | `/api/admin/metrics/costs` | `GET` | Retorna custos mensais configuráveis via env vars (`COST_CURRENCY`, `COST_VPS_MONTHLY`, `COST_CF_MONTHLY`, `COST_TMDB_MONTHLY`, `COST_FANART_MONTHLY`, `COST_OMDB_MONTHLY`). |
+| `/api/admin/logs` | `GET` / `DELETE` | Lista ou limpa `admin:logs` armazenados temporariamente no `AUTH_KV`. |
 
-- `POST /api/auth/login` e `GET /api/auth/me` agora incluem `role` e `isAdmin`.
-- Endpoint na VPS (`tmdb/main.go`): `GET /api/metrics` protegido por `METRICS_KEY` (ou fallback `FENIX_API_KEY`).
+### Provisionamento do D1 e Migração (KV/env → D1)
+
+1. **Criar o banco D1 (ação manual pendente):**
+   ```bash
+   cd web
+   npx wrangler d1 create matflix-auth
+   ```
+   Copie o `database_id` retornado e preencha em `web/wrangler.toml` na seção `[[d1_databases]]` (remova o `#` de `database_id`).
+
+2. **Aplicar migrations no D1:**
+   ```bash
+   # Local (para dev/teste)
+   npx wrangler d1 migrations apply matflix-auth --local
+   # Remoto (produção)
+   npx wrangler d1 migrations apply matflix-auth --remote
+   ```
+
+3. **Migrar usuários existentes antes do deploy (idempotente, sem apagar `AUTH_KV`):**
+   ```bash
+   # Exporta env + usuários KV (`user:*`) para SQL idempotente:
+   node worker/migrate-kv-to-d1.mjs --env-file .dev.vars --from-wrangler --remote --out /tmp/migrate-users.sql
+   # Ou a partir de um arquivo JSON exportado:
+   node worker/migrate-kv-to-d1.mjs --env-file .dev.vars --kv-json kv-users.json --out /tmp/migrate-users.sql
+
+   # Aplica no D1 remoto:
+   npx wrangler d1 execute matflix-auth --remote --file=/tmp/migrate-users.sql
+   ```
+   Também é possível re-sincronizar usuários legados do `AUTH_KV` via `POST /api/admin/migration/kv-to-d1` após autenticado como admin. **Não apague as chaves `user:*` do `AUTH_KV` antes de confirmar todos os logins no D1.**
+
+4. **Estratégia de rollback:**
+   - Como `AUTH_KV` não é apagado durante a migração, o rollback de emergência consiste em reverter o deploy do Worker para a versão anterior (`npx wrangler rollback` ou deploy do commit anterior).
+   - Caso novos usuários tenham sido criados no D1 após o cutover, exporte-os antes de qualquer desativação permanente (`npx wrangler d1 export matflix-auth --remote --output=backup.sql`).

@@ -13,3 +13,12 @@ TRAILER_BASE = "https://api.ascenda.digital"
 [[kv_namespaces]]
 binding = "AUTH_KV"
 id = "dc50881fd32840178a1b62b5d579125b"
+
+# Banco D1 para autenticação e administração de usuários/sessões.
+# Pendente de provisionamento manual: execute `npx wrangler d1 create matflix-auth`
+# na pasta `web/` e preencha o `database_id` retornado antes do deploy.
+[[d1_databases]]
+binding = "DB"
+database_name = "matflix-auth"
+migrations_dir = "migrations"
+# database_id = "<PREENCHER_APOS_WRANGLER_D1_CREATE>"
