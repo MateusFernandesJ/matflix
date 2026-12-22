@@ -1,0 +1,2033 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Netflix Hover PT-BR + TMDB</title>
+
+<style>
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+    background: #141414;
+    color: white;
+    padding: 20px 40px;
+    overflow-x: hidden;
+}
+
+.header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 15px;
+    margin-bottom: 20px;
+}
+
+h1 {
+    color: #e50914;
+    font-size: 26px;
+    letter-spacing: 1px;
+}
+
+.tabs {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.tab-btn {
+    background: #222;
+    color: #aaa;
+    border: 1px solid #333;
+    padding: 10px 18px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.tab-btn.active {
+    background: #e50914;
+    color: white;
+    border-color: #e50914;
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: #1f1f1f;
+    padding: 16px;
+    border-radius: 8px;
+    margin-bottom: 25px;
+}
+
+input {
+    padding: 12px;
+    border-radius: 4px;
+    border: 1px solid #333;
+    background: #2b2b2b;
+    color: white;
+    flex: 1;
+    min-width: 220px;
+}
+
+button.primary {
+    padding: 12px 24px;
+    border-radius: 4px;
+    border: none;
+    background: #e50914;
+    color: white;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button.primary:hover {
+    background: #f40612;
+}
+
+#status {
+    color: #aaa;
+    margin-bottom: 20px;
+    font-size: 14px;
+}
+
+.netflix-row-title {
+    font-size: 20px;
+    font-weight: 700;
+    margin-bottom: 15px;
+    color: #e5e5e5;
+}
+
+.netflix-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 16px;
+    padding-bottom: 180px;
+}
+
+.card-slot {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    z-index: 1;
+}
+
+.card-slot.is-expanded {
+    z-index: 99;
+}
+
+.nf-card {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    background: #181818;
+    border-radius: 6px;
+    overflow: hidden;
+    transition: transform .35s cubic-bezier(.2, 0, 0, 1),
+                box-shadow .35s ease;
+    transform-origin: center center;
+    box-shadow: 0 2px 8px rgba(0,0,0,.6);
+    cursor: pointer;
+}
+
+.card-slot.is-expanded .nf-card {
+    transform: scale(1.42) translateY(-15%);
+    box-shadow: 0 14px 36px rgba(0,0,0,.92);
+}
+
+.media-box {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: black;
+    overflow: hidden;
+}
+
+.media-box img.backdrop {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.video-container {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .5s ease;
+    overflow: hidden;
+}
+
+.video-container.playing {
+    opacity: 1;
+}
+
+.video-container video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border: none;
+}
+
+.media-gradient {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        to top,
+        rgba(24,24,24,.95),
+        transparent 45%
+    );
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    transition: opacity .3s;
+}
+
+.card-slot:hover .media-gradient {
+    opacity: 0.45;
+}
+
+.title-logo {
+    display: none;
+}
+
+.title-fallback {
+    display: none !important;
+}
+
+.info-panel {
+    display: none;
+    padding: 12px 14px 14px;
+    background: #181818;
+}
+
+.card-slot.is-expanded .info-panel {
+    display: block;
+}
+
+.action-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.action-left {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.circle-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1.5px solid transparent;
+    background: rgba(42,42,42,.6);
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.circle-btn:hover {
+    border-color: white;
+    transform: scale(1.08);
+}
+
+.circle-btn.play {
+    background: white;
+    color: black;
+    border-color: white;
+}
+
+.circle-btn svg,
+.nf-btn svg,
+.modal-mute svg,
+.liked-icon svg {
+    width: 12px;
+    height: 12px;
+}
+
+.meta-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 10.5px;
+    color: #bcbcbc;
+    margin-bottom: 7px;
+    font-weight: 500;
+}
+
+.age-badge {
+    background: #0080ff;
+    color: white;
+    font-weight: 800;
+    border-radius: 2px;
+    font-size: 9.5px;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.age-12 { background: #f5c518; color: black; }
+.age-14 { background: #ff7700; }
+.age-16 { background: #e50914; }
+.age-18 { background: #111; border: 1px solid #666; }
+
+.hd-badge {
+    border: 1px solid rgba(255,255,255,.4);
+    padding: 0 4px;
+    border-radius: 2px;
+    font-size: 8.5px;
+    color: #ddd;
+}
+
+.genres-row {
+    font-size: 10px;
+    color: white;
+    margin-bottom: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.genres-row .dot {
+    color: #666;
+}
+
+.liked-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    color: #e5e5e5;
+    font-weight: 600;
+}
+
+.liked-icon {
+    background: #e50914;
+    color: white;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+}
+
+.hidden {
+    display: none !important;
+}
+
+h2.sec-title {
+    margin: 25px 0 12px;
+    font-size: 17px;
+    border-left: 4px solid #e50914;
+    padding-left: 10px;
+}
+
+.raw-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+}
+
+.raw-card {
+    background: #1f1f1f;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid #2b2b2b;
+}
+
+.raw-card img {
+    width: 100%;
+    display: block;
+}
+
+.logo-checker {
+    background-color: #222;
+    background-image:
+        linear-gradient(45deg,#2a2a2a 25%,transparent 25%),
+        linear-gradient(-45deg,#2a2a2a 25%,transparent 25%),
+        linear-gradient(45deg,transparent 75%,#2a2a2a 75%),
+        linear-gradient(-45deg,transparent 75%,#2a2a2a 75%);
+    background-size: 20px 20px;
+    background-position: 0 0,0 10px,10px -10px,-10px 0;
+    padding: 20px;
+    min-height: 120px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.logo-checker img {
+    max-width: 100%;
+    max-height: 180px;
+    object-fit: contain;
+}
+
+.raw-info {
+    padding: 8px 10px;
+    font-size: 11px;
+    color: #aaa;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.copy-btn {
+    padding: 4px 8px;
+    font-size: 10px;
+    background: #333;
+    color: white;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+.copy-btn:hover {
+    background: #e50914;
+}
+
+/* ===== MODAL ===== */
+
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.92);
+    z-index: 1000;
+    overflow-y: auto;
+    display: none;
+}
+
+.modal-overlay:not(.hidden) {
+    display: block;
+}
+
+.modal {
+    max-width: 980px;
+    margin: 100px auto 60px;
+    background: #181818;
+    border-radius: 8px;
+    overflow: hidden;
+    position: relative;
+}
+
+.modal-close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    z-index: 10;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(20,20,20,.8);
+    color: white;
+    font-size: 18px;
+    cursor: pointer;
+}
+
+.modal-close:hover {
+    background: rgba(60,60,60,.9);
+}
+
+.modal-hero {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    overflow: hidden;
+}
+
+.modal-hero video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    z-index: 0;
+}
+
+.modal-banner {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    z-index: 1;
+    transition: opacity .6s ease;
+}
+
+.modal-banner.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.modal-gradient {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top, rgba(24,24,24,.95), transparent 50%);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.modal-logo {
+    position: absolute;
+    bottom: 20px;
+    left: 20px;
+    max-width: 40%;
+    max-height: 45%;
+    object-fit: contain;
+    z-index: 3;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,.85));
+    opacity: 0;
+    transition: opacity .6s ease;
+}
+
+.modal-logo.show {
+    opacity: 1;
+}
+
+.modal-mute {
+    position: absolute;
+    bottom: 20px;
+    right: 20px;
+    z-index: 4;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: rgba(20,20,20,.75);
+    border: 1.5px solid rgba(255,255,255,.6);
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.modal-mute:hover {
+    border-color: white;
+    background: rgba(40,40,40,.9);
+}
+
+.modal-body {
+    padding: 20px 28px 32px;
+}
+
+.modal-title {
+    font-size: 26px;
+    font-weight: 800;
+    margin-bottom: 12px;
+}
+
+.modal-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #bcbcbc;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.modal-meta .age-badge {
+    font-size: 10px;
+}
+
+.modal-actions {
+    display: flex;
+    gap: 10px;
+    margin: 14px 0;
+    flex-wrap: wrap;
+}
+
+.modal-actions button {
+    padding: 10px 20px;
+    border-radius: 4px;
+    border: none;
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.modal-btn-play {
+    background: white;
+    color: black;
+}
+
+.modal-btn-play:hover {
+    background: #e6e6e6;
+}
+
+.modal-btn-secondary {
+    background: rgba(109,109,110,.7);
+    color: white;
+}
+
+.modal-btn-secondary:hover {
+    background: rgba(109,109,110,.9);
+}
+
+.modal-synopsis {
+    font-size: 14px;
+    line-height: 1.5;
+    color: #ddd;
+    margin: 12px 0;
+    max-width: 760px;
+}
+
+.modal-details {
+    font-size: 12px;
+    color: #aaa;
+    margin: 12px 0;
+    line-height: 1.6;
+}
+
+.modal-details strong {
+    color: #ddd;
+}
+
+.modal-section-title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 24px 0 12px;
+    border-left: 4px solid #e50914;
+    padding-left: 10px;
+}
+
+.modal-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 12px;
+}
+
+.modal-card {
+    background: #1f1f1f;
+    border-radius: 4px;
+    overflow: hidden;
+    cursor: pointer;
+    border: 1px solid #2b2b2b;
+}
+
+.modal-card img {
+    width: 100%;
+    display: block;
+    aspect-ratio: 16/9;
+    object-fit: cover;
+}
+
+.modal-card .mc-title {
+    padding: 6px 8px;
+    font-size: 11px;
+    color: #ddd;
+}
+
+@media(max-width:600px) {
+    body { padding: 15px; }
+
+    .netflix-grid {
+        grid-template-columns: repeat(auto-fill,minmax(150px,1fr));
+        gap: 10px;
+    }
+
+    .card-slot.is-expanded .nf-card {
+        transform: scale(1.12) translateY(-5%);
+    }
+
+    .modal {
+        margin: 10px;
+    }
+}
+/* ===== PLAYER OVERLAY ===== */
+
+.modal-controls {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    transition: opacity .3s ease;
+}
+
+.modal-left-controls {
+    position: absolute;
+    bottom: 20px;
+    left: 20px;
+    width: 60%;
+    pointer-events: none;
+    text-align: left;
+}
+
+.modal-controls .modal-logo {
+    position: static;
+    width: auto;
+    max-width: 260px;
+    max-height: 120px;
+    height: auto;
+    margin: 0 0 18px 0;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,.85));
+    opacity: 0;
+    transition: opacity .4s ease;
+    display: block;
+}
+
+.modal-controls .modal-logo.show {
+    opacity: 1;
+}
+
+.modal-buttons {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-start;
+    pointer-events: auto;
+    opacity: 0;
+    transition: opacity .4s ease;
+}
+
+.modal-buttons.show {
+    opacity: 1;
+}
+
+.modal-controls.idle .modal-logo.show,
+.modal-controls.idle .modal-buttons.show,
+.modal-controls.idle .modal-mute {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.nf-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    border-radius: 4px;
+    border: none;
+    font-weight: 700;
+    font-size: 13px;
+    cursor: default;
+    background: rgba(255,255,255,.9);
+    color: black;
+}
+
+.nf-btn.secondary {
+    background: rgba(109,109,110,.7);
+    color: white;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: 50%;
+    justify-content: center;
+    border: 1.5px solid rgba(255,255,255,.5);
+}
+
+.modal-mute {
+    bottom: 5%;
+    right: 5%;
+    pointer-events: auto;
+    transition: opacity .4s ease;
+}
+
+.modal-gradient-bottom {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(in oklab 0deg, rgba(24,24,24,.45) 0%, #00000000 50%);
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* ===== INFO LAYOUT ===== */
+
+.modal-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 13px;
+    color: #bcbcbc;
+    margin-bottom: 8px;
+}
+
+.modal-meta-row .age-badge { font-size: 10px; }
+
+.modal-rating-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 10px 0;
+    flex-wrap: wrap;
+}
+
+.rating-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #0080ff;
+    color: white;
+    border-radius: 2px;
+    padding: 0;
+    width: 24px;
+    height: 24px;
+    font-weight: 700;
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.most-liked {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: white;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.most-liked .thumb {
+    background: #e50914;
+    color: white;
+    width: 24px;
+    height: 24px;
+    border-radius: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.most-liked .thumb svg {
+    width: 14px;
+    height: 14px;
+}
+
+.modal-details-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 24px;
+    margin: 12px 0;
+}
+
+.modal-synopsis {
+    font-size: 14px;
+    line-height: 1.5;
+    color: #ddd;
+    margin: 12px 0;
+}
+
+.modal-details-col {
+    font-size: 12px;
+    color: #aaa;
+    line-height: 1.6;
+}
+
+.modal-details-col strong { color: #ddd; }
+
+.modal-details-col div { margin: 4px 0; }
+
+.modal-about {
+    font-size: 12px;
+    color: #aaa;
+    line-height: 1.6;
+    margin-top: 14px;
+}
+
+.modal-about div { margin: 4px 0; }
+
+.modal-about strong { color: #ddd; }
+
+@media(max-width:600px) {
+    .modal-details-grid { grid-template-columns: 1fr; }
+    .modal-controls .modal-logo { width: 55%; }
+}
+
+</style>
+    <script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
+</head>
+
+<body>
+
+<div class="header">
+    <h1>NETFLIX HOVER PT-BR + TMDB</h1>
+
+    <div class="tabs">
+        <button class="tab-btn active" id="tabCards">
+            Cards Interativos (Netflix)
+        </button>
+
+        <button class="tab-btn" id="tabGallery">
+            Todas as Imagens PT-BR
+        </button>
+    </div>
+</div>
+
+<div class="controls">
+
+    <input
+        type="password"
+        id="apiKey"
+        placeholder="Cole sua API Key (v3) ou Bearer Token (v4)"
+        autocomplete="off"
+    >
+
+    <input
+        type="text"
+        id="searchQuery"
+        placeholder="Pesquisar filme (ex: Duna, Vingadores, Matrix)"
+    >
+
+    <button class="primary" id="searchButton">
+        Pesquisar
+    </button>
+
+</div>
+
+<div id="status">
+    Digite sua chave do TMDB e pesquise um filme.
+    Passe o mouse sobre um card.
+</div>
+
+<div id="viewCards">
+
+    <div id="rowTitle" class="netflix-row-title hidden">
+        Resultados da Busca
+    </div>
+
+    <div id="netflixGrid" class="netflix-grid"></div>
+
+</div>
+
+<div id="viewGallery" class="hidden">
+    <div id="galleryContent"></div>
+</div>
+
+<!-- MODAL -->
+<div id="modalOverlay" class="modal-overlay hidden">
+    <div class="modal">
+        <button class="modal-close" id="modalClose"><i data-lucide="x"></i></button>
+
+        <div class="modal-hero">
+            <video id="modalVideo" muted loop playsinline preload="metadata"></video>
+            <img id="modalBanner" class="modal-banner" alt="">
+            <div class="modal-gradient-bottom"></div>
+            <div class="modal-controls" id="modalControls">
+                <div class="modal-left-controls">
+                    <img id="modalLogo" class="modal-logo" alt="">
+                    <div class="modal-buttons" id="modalButtons">
+                        <button class="nf-btn"><i data-lucide="play"></i> Play</button>
+                        <button class="nf-btn secondary"><i data-lucide="plus"></i></button>
+                        <button class="nf-btn secondary"><i data-lucide="thumbs-up"></i></button>
+                    </div>
+                </div>
+                <button id="modalMute" class="modal-mute"><i data-lucide="volume-x"></i></button>
+            </div>
+        </div>
+
+        <div class="modal-body">
+            <div class="modal-details-grid">
+                <div class="modal-details-col modal-left-col">
+                    <div class="modal-meta-row" id="modalMetaRow"></div>
+                    <div class="modal-rating-row" id="modalRatingRow"></div>
+                    <div class="modal-synopsis" id="modalSynopsis"></div>
+                    <div class="modal-section-title" id="modalAboutTitle"></div>
+                    <div class="modal-about" id="modalAbout"></div>
+                </div>
+                <div class="modal-details-col" id="modalDetailsCol"></div>
+            </div>
+
+            <div class="modal-section-title">Mais como este</div>
+            <div id="modalSimilar" class="modal-grid"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+"use strict";
+
+/* =====================================
+   CONFIGURAÇÕES
+===================================== */
+
+const API_BASE = "https://api.themoviedb.org/3";
+const IMG_BASE = "https://image.tmdb.org/t/p/";
+const GO_BASE = "http://localhost:8080";
+
+const movieCache = new Map();
+
+let searchController = null;
+let galleryRequestId = 0;
+
+const apiKeyInput = document.getElementById("apiKey");
+const searchInput = document.getElementById("searchQuery");
+const statusElement = document.getElementById("status");
+const netflixGrid = document.getElementById("netflixGrid");
+const galleryContent = document.getElementById("galleryContent");
+
+/* =====================================
+   ABAS
+===================================== */
+
+function switchTab(tab) {
+
+    document.getElementById("tabCards")
+        .classList.toggle("active", tab === "cards");
+
+    document.getElementById("tabGallery")
+        .classList.toggle("active", tab === "gallery");
+
+    document.getElementById("viewCards")
+        .classList.toggle("hidden", tab !== "cards");
+
+    document.getElementById("viewGallery")
+        .classList.toggle("hidden", tab !== "gallery");
+}
+
+document.getElementById("tabCards").onclick = () => switchTab("cards");
+document.getElementById("tabGallery").onclick = () => switchTab("gallery");
+
+/* =====================================
+   API TMDB
+===================================== */
+
+function getFetchConfig(endpoint) {
+
+    const key = apiKeyInput.value.trim();
+
+    if (!key) {
+        throw new Error("Insira sua chave da API do TMDB.");
+    }
+
+    if (key.length > 40) {
+
+        return {
+            url: API_BASE + endpoint,
+            options: {
+                headers: {
+                    Authorization: `Bearer ${key}`,
+                    accept: "application/json"
+                }
+            }
+        };
+    }
+
+    const separator = endpoint.includes("?") ? "&" : "?";
+
+    return {
+        url: `${API_BASE}${endpoint}${separator}api_key=${encodeURIComponent(key)}`,
+        options: {
+            headers: {
+                accept: "application/json"
+            }
+        }
+    };
+}
+
+async function apiGet(endpoint, signal) {
+
+    const config = getFetchConfig(endpoint);
+
+    const response = await fetch(config.url, {
+        ...config.options,
+        signal
+    });
+
+    if (!response.ok) {
+        throw new Error(`Erro HTTP ${response.status}`);
+    }
+
+    return response.json();
+}
+
+/* =====================================
+   PESQUISA
+===================================== */
+
+async function searchMovies() {
+
+    const query = searchInput.value.trim();
+
+    if (!query) {
+        statusElement.textContent = "Digite o nome de um filme.";
+        return;
+    }
+
+    if (searchController) {
+        searchController.abort();
+    }
+
+    searchController = new AbortController();
+
+    const signal = searchController.signal;
+
+    statusElement.textContent = "Buscando filmes...";
+
+    netflixGrid.innerHTML = "";
+    galleryContent.innerHTML = "";
+
+    document.getElementById("rowTitle").classList.add("hidden");
+
+    movieCache.clear();
+
+    try {
+
+        const data = await apiGet(
+            `/search/movie?query=${encodeURIComponent(query)}&language=pt-BR`,
+            signal
+        );
+
+        if (!data.results || !data.results.length) {
+            statusElement.textContent = "Nenhum filme encontrado.";
+            return;
+        }
+
+        const movies = data.results
+            .filter(movie => movie.backdrop_path)
+            .slice(0, 12);
+
+        if (!movies.length) {
+            statusElement.textContent =
+                "Nenhum filme com imagem horizontal foi encontrado.";
+            return;
+        }
+
+        statusElement.textContent =
+            "Passe o mouse sobre um card para pré-carregar. Clique para abrir o modal.";
+
+        document.getElementById("rowTitle").classList.remove("hidden");
+
+        movies.forEach((movie, index) => {
+
+            createNetflixCard(movie, netflixGrid);
+
+            if (index === 0) {
+                loadRawGallery(movie.id, movie.title);
+            }
+
+        });
+
+        if (window.lucide) lucide.createIcons();
+
+    } catch (error) {
+
+        if (error.name === "AbortError") return;
+
+        statusElement.textContent = `Erro: ${error.message}`;
+    }
+}
+
+document.getElementById("searchButton")
+    .addEventListener("click", searchMovies);
+
+searchInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") searchMovies();
+});
+
+/* =====================================
+   DADOS COMPLETOS DO FILME
+===================================== */
+
+function prefetchMovieData(movieId) {
+
+    if (movieCache.has(movieId)) {
+        return movieCache.get(movieId);
+    }
+
+    const promise = (async () => {
+
+        const [details, images, videosPT, videosEN, keywords] =
+            await Promise.all([
+
+                apiGet(
+                    `/movie/${movieId}?language=pt-BR&append_to_response=release_dates,credits`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/images?include_image_language=pt,null`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/videos?language=pt-BR`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/videos?language=en-US`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/keywords`
+                ).catch(() => ({ keywords: [] }))
+
+            ]);
+
+        const logos = images?.logos || [];
+
+        const logoObj =
+            logos.find(item => item.iso_639_1 === "pt");
+
+        const backdrops = images?.backdrops || [];
+
+        const titledBackdrop =
+            backdrops.find(item => item.iso_639_1 === "pt");
+
+        const allVideos = [
+            ...(videosPT?.results || []),
+            ...(videosEN?.results || [])
+        ].filter(video =>
+            video.site === "YouTube" &&
+            video.key
+        );
+
+        const ptVideos = allVideos.filter(video =>
+            video.iso_639_1 === "pt"
+        );
+
+        const unknownLanguageVideos = allVideos.filter(video =>
+            video.iso_639_1 === null ||
+            video.iso_639_1 === undefined
+        );
+
+        const selectBestVideo = videos =>
+            videos.find(video => video.type === "Clip") ||
+            videos.find(video => video.type === "Teaser") ||
+            videos.find(video => video.type === "Trailer") ||
+            videos[0] ||
+            null;
+
+        const bestVideo =
+            selectBestVideo(ptVideos) ||
+            selectBestVideo(unknownLanguageVideos);
+
+        let cert = "L";
+
+        const brRelease =
+            details?.release_dates?.results?.find(
+                item => item.iso_3166_1 === "BR"
+            );
+
+        if (brRelease?.release_dates) {
+
+            const foundCert = brRelease.release_dates
+                .find(item => item.certification?.trim())
+                ?.certification;
+
+            if (foundCert) {
+                cert = foundCert;
+            }
+        }
+
+        const mins = details?.runtime || 0;
+
+        const duration = mins
+            ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+            : "Filme";
+
+        const genres = (details?.genres || [])
+            .map(genre => genre.name);
+
+        const keywordList = (keywords?.keywords || keywords?.results || [])
+            .map(k => k.name);
+
+        return {
+            details,
+            logoObj,
+            titledBackdrop,
+            bestVideo,
+            cert,
+            duration,
+            genres,
+            keywords: keywordList
+        };
+
+    })();
+
+    movieCache.set(movieId, promise);
+
+    promise.catch(() => {
+        movieCache.delete(movieId);
+    });
+
+    return promise;
+}
+
+/* =====================================
+   ÍCONES
+===================================== */
+
+const iconMuted = `<i data-lucide="volume-x"></i>`;
+
+const iconSound = `<i data-lucide="volume-2"></i>`;
+
+/* =====================================
+   CRIAÇÃO DOS CARDS
+===================================== */
+
+function createNetflixCard(movie, container) {
+
+    const slot = document.createElement("div");
+
+    slot.className = "card-slot";
+
+    const card = document.createElement("div");
+
+    card.className = "nf-card";
+
+    card.innerHTML = `
+        <div class="media-box">
+
+            <img class="backdrop" alt="">
+
+            <div class="video-container">
+                <video class="preview-video" muted loop playsinline preload="none"></video>
+            </div>
+
+            <div class="media-gradient"></div>
+
+        </div>
+
+        <div class="info-panel">
+
+            <div class="action-row">
+
+                <div class="action-left">
+                    <button class="circle-btn play" title="Abrir"><i data-lucide="play"></i></button>
+                    <button class="circle-btn" title="Minha Lista"><i data-lucide="plus"></i></button>
+                    <button class="circle-btn" title="Gostei"><i data-lucide="thumbs-up"></i></button>
+                </div>
+
+                <button class="circle-btn more-btn" title="Mais informações"><i data-lucide="chevron-down"></i></button>
+
+            </div>
+
+            <div class="meta-row">
+                <span>Filme</span>
+                <span class="age-badge">L</span>
+                <span class="duration-txt">Carregando...</span>
+                <span class="hd-badge">HD</span>
+            </div>
+
+            <div class="genres-row"></div>
+
+            <div class="liked-row">
+                <span class="liked-icon"><i data-lucide="thumbs-up"></i></span>
+                <span class="vote-txt">Carregando...</span>
+            </div>
+
+        </div>
+    `;
+
+    slot.appendChild(card);
+    container.appendChild(slot);
+
+    const imgEl = slot.querySelector(".backdrop");
+    const mediaBox = slot.querySelector(".media-box");
+    const videoEl = slot.querySelector(".preview-video");
+    const vidContainer = slot.querySelector(".video-container");
+
+    imgEl.src = `${IMG_BASE}w780${movie.backdrop_path}`;
+    imgEl.alt = movie.title || "Filme";
+
+    slot._movie = movie;
+    slot._videoLoaded = false;
+
+    /* CARREGAR METADADOS */
+
+    prefetchMovieData(movie.id)
+        .then(data => {
+
+            if (!slot.isConnected) return;
+
+            if (data.titledBackdrop) {
+                imgEl.src =
+                    `${IMG_BASE}w780${data.titledBackdrop.file_path}`;
+            }
+
+            const ageEl = slot.querySelector(".age-badge");
+
+            ageEl.textContent = data.cert;
+
+            const ageColors = {
+                "10": "#3287BB",
+                "12": "#f5c518",
+                "14": "#E6782F",
+                "16": "#D84A2F",
+                "18": "#1A1818",
+                "L": "#529C4E"
+            };
+            if (ageColors[data.cert]) {
+                ageEl.style.background = ageColors[data.cert];
+            }
+            ageEl.style.color = (data.cert === "12") ? "black" : "white";
+
+            const ageClasses = {
+                "12": "age-12",
+                "14": "age-14",
+                "16": "age-16",
+                "18": "age-18"
+            };
+
+            if (ageClasses[data.cert]) {
+                ageEl.classList.add(ageClasses[data.cert]);
+            }
+
+            slot.querySelector(".duration-txt").textContent =
+                data.duration;
+
+            slot.querySelector(".vote-txt").textContent =
+                movie.vote_average >= 7
+                    ? "Mais curtidos"
+                    : `Nota ${Number(movie.vote_average).toFixed(1)} no TMDB`;
+
+            const genresEl = slot.querySelector(".genres-row");
+
+            genresEl.innerHTML = "";
+
+            data.genres.forEach((genre, index) => {
+
+                if (index > 0) {
+
+                    const dot = document.createElement("span");
+
+                    dot.className = "dot";
+                    dot.textContent = "•";
+
+                    genresEl.appendChild(dot);
+                }
+
+                const span = document.createElement("span");
+
+                span.textContent = genre;
+
+                genresEl.appendChild(span);
+            });
+
+            slot._data = data;
+
+        })
+        .catch(error => {
+            console.error("Erro nos metadados:", error);
+        });
+
+    /* ESTADO HOVER (preload apenas) */
+
+    let hoverVersion = 0;
+    let isHovering = false;
+
+    function clearHoverTimer() {
+        clearTimeout(slot._hoverTimer);
+        slot._hoverTimer = null;
+    }
+
+    slot.addEventListener("mouseenter", async () => {
+
+        isHovering = true;
+
+        const currentVersion = ++hoverVersion;
+
+        clearHoverTimer();
+
+        slot.classList.remove("is-expanded");
+
+        // Expande após 0,6 segundo.
+        slot._hoverTimer = setTimeout(() => {
+
+            if (
+                currentVersion !== hoverVersion ||
+                !isHovering ||
+                !slot.matches(":hover")
+            ) {
+                return;
+            }
+
+            slot.classList.add("is-expanded");
+
+        }, 600);
+
+        try {
+
+            const data = await prefetchMovieData(movie.id);
+
+            if (
+                currentVersion !== hoverVersion ||
+                !isHovering ||
+                !slot.matches(":hover") ||
+                !slot.isConnected
+            ) {
+                return;
+            }
+
+            slot._data = data;
+
+            if (!data.bestVideo) {
+                return;
+            }
+
+            // Pré-carrega (baixa) o vídeo no hover, sem tocar.
+            if (!slot._videoLoaded) {
+                videoEl.src = `${GO_BASE}/api/video?id=${data.bestVideo.key}`;
+                videoEl.preload = "auto";
+                videoEl.load();
+                slot._videoLoaded = true;
+            }
+
+            // Pré-carrega imagem em alta qualidade para o modal.
+            const highResPath = data.titledBackdrop
+                ? data.titledBackdrop.file_path
+                : movie.backdrop_path;
+            if (highResPath) {
+                const hi = new Image();
+                hi.src = `${IMG_BASE}w1280${highResPath}`;
+            }
+            if (data.logoObj) {
+                const li = new Image();
+                li.src = `${IMG_BASE}w500${data.logoObj.file_path}`;
+            }
+
+        } catch (error) {
+            console.error("Erro no preview:", error);
+        }
+
+    });
+
+    slot.addEventListener("mouseleave", () => {
+
+        isHovering = false;
+        hoverVersion++;
+
+        clearHoverTimer();
+
+        slot.classList.remove("is-expanded");
+
+        if (videoEl) {
+            videoEl.pause();
+        }
+    });
+
+    /* CLIQUE ABRE MODAL */
+
+    const openModalForMovie = (event) => {
+        if (event) event.stopPropagation();
+        openModal(movie);
+    };
+
+    card.addEventListener("click", openModalForMovie);
+
+    slot.querySelector(".play").addEventListener("click", openModalForMovie);
+
+    slot.querySelector(".more-btn").addEventListener("click", (event) => {
+        event.stopPropagation();
+        loadRawGallery(movie.id, movie.title);
+        switchTab("gallery");
+    });
+
+}
+
+/* =====================================
+   MODAL
+===================================== */
+
+const modalOverlay = document.getElementById("modalOverlay");
+const modalVideo = document.getElementById("modalVideo");
+const modalBanner = document.getElementById("modalBanner");
+const modalLogo = document.getElementById("modalLogo");
+const modalMute = document.getElementById("modalMute");
+const modalClose = document.getElementById("modalClose");
+const modalSynopsis = document.getElementById("modalSynopsis");
+const modalMetaRow = document.getElementById("modalMetaRow");
+const modalRatingRow = document.getElementById("modalRatingRow");
+const modalDetailsCol = document.getElementById("modalDetailsCol");
+const modalSimilar = document.getElementById("modalSimilar");
+const modalAboutTitle = document.getElementById("modalAboutTitle");
+const modalAbout = document.getElementById("modalAbout");
+const modalButtons = document.getElementById("modalButtons");
+const modalControls = document.getElementById("modalControls");
+
+let modalMuted = true;
+let modalCurrentMovie = null;
+
+const modalIconMuted = `<i data-lucide="volume-x"></i>`;
+const modalIconSound = `<i data-lucide="volume-2"></i>`;
+
+function updateModalMuteIcon() {
+    modalMute.innerHTML = modalMuted ? modalIconMuted : modalIconSound;
+    if (window.lucide) lucide.createIcons();
+}
+
+async function openModal(movie) {
+    modalCurrentMovie = movie;
+    const ageClasses = { "12":"age-12","14":"age-14","16":"age-16","18":"age-18" };
+
+    let data;
+    try {
+        data = await prefetchMovieData(movie.id);
+    } catch (error) {
+        console.error(error);
+        return;
+    }
+
+    // Banner (backdrop) inicial, sem logo no canto.
+    const bannerPath = data.titledBackdrop
+        ? data.titledBackdrop.file_path
+        : movie.backdrop_path;
+
+    if (bannerPath) {
+        modalBanner.src = `${IMG_BASE}w1280${bannerPath}`;
+    }
+    modalBanner.classList.remove("is-hidden");
+
+    // Logo preparada, mas oculta até o vídeo carregar.
+    if (data.logoObj) {
+        modalLogo.src = `${IMG_BASE}w780${data.logoObj.file_path}`;
+    }
+    modalLogo.classList.remove("show");
+    modalButtons.classList.remove("show");
+
+    // Meta row
+    modalMetaRow.innerHTML = "";
+    const metaItems = [
+        detailsYear(movie),
+        data.duration,
+        "HD"
+    ];
+    metaItems.forEach((text, idx) => {
+        if (idx > 0) {
+            const dot = document.createElement("span");
+            dot.textContent = "•";
+            modalMetaRow.appendChild(dot);
+        }
+        const span = document.createElement("span");
+        span.textContent = text;
+        modalMetaRow.appendChild(span);
+    });
+
+    // AD badge (static UI)
+    const adBadge = document.createElement("span");
+    adBadge.className = "hd-badge";
+    adBadge.textContent = "AD";
+    modalMetaRow.appendChild(adBadge);
+
+    // Rating row
+    modalRatingRow.innerHTML = "";
+    const ratingBox = document.createElement("div");
+    ratingBox.className = "rating-box";
+    const certColors = { "10":"#3287BB","14":"#E6782F","16":"#D84A2F","18":"#1A1818","L":"#529C4E" };
+    ratingBox.style.background = certColors[data.cert] || "#0080ff";
+    ratingBox.innerHTML = `<span>${escapeHTML(data.cert === "L" ? "L" : data.cert)}</span>`;
+    modalRatingRow.appendChild(ratingBox);
+
+    const mostLiked = document.createElement("div");
+    mostLiked.className = "most-liked";
+    mostLiked.innerHTML = `<span class="thumb"><i data-lucide="thumbs-up"></i></span><span>Most Liked</span>`;
+    modalRatingRow.appendChild(mostLiked);
+
+    // Synopsis
+    modalSynopsis.textContent = movie.overview || data.details?.overview || "";
+
+    // Details column (right side info)
+    const cast = (data.details?.credits?.cast || []).slice(0, 3).map(c => c.name).join(", ");
+    const genres = (data.details?.genres || []).map(g => g.name).join(", ");
+    const thisMovieIs = (data.keywords || []).slice(0, 3).join(", ") || genres.split(",").slice(0,2).join(",");
+    modalDetailsCol.innerHTML = `
+        <div><strong>Cast:</strong> ${escapeHTML(cast || "—")}${(data.details?.credits?.cast||[]).length>3 ? ", <em>more</em>" : ""}</div>
+        <div><strong>Genres:</strong> ${escapeHTML(genres || "—")}</div>
+        <div><strong>This Movie Is:</strong> ${escapeHTML(thisMovieIs || "—")}</div>
+    `;
+
+    // Video
+    modalMuted = false;
+    updateModalMuteIcon();
+    modalVideo.pause();
+    modalVideo.onloadeddata = null;
+    if (data.bestVideo) {
+        modalVideo.src = `${GO_BASE}/api/video?id=${data.bestVideo.key}`;
+        modalVideo.muted = false;
+        const reveal = () => {
+            modalBanner.classList.add("is-hidden");
+            if (data.logoObj) modalLogo.classList.add("show");
+            modalButtons.classList.add("show");
+        };
+        modalVideo.addEventListener("loadeddata", reveal, { once: true });
+        modalVideo.addEventListener("canplay", reveal, { once: true });
+        modalVideo.load();
+        modalVideo.play().catch(() => {});
+    } else {
+        modalVideo.removeAttribute("src");
+        modalVideo.load();
+        modalBanner.classList.remove("is-hidden");
+        modalLogo.classList.remove("show");
+        modalButtons.classList.remove("show");
+    }
+
+    modalOverlay.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    resetModalIdle();
+    if (window.lucide) lucide.createIcons();
+
+    // About title
+    modalAboutTitle.textContent = `About ${movie.title || ""}`;
+
+    // About content
+    const crew = data.details?.credits?.crew || [];
+    const director = crew.find(c => c.job === "Director")?.name || "—";
+    const writer = crew.find(c => c.job === "Screenplay" || c.job === "Writer")?.name || "—";
+    const allCast = (data.details?.credits?.cast || []).slice(0, 10).map(c => c.name).join(", ");
+    const allGenres = (data.details?.genres || []).map(g => g.name).join(", ");
+    const maturityDesc = data.cert === "L"
+        ? "Livre para todos os públicos"
+        : `Não recomendado para menores de ${data.cert} anos - violência`;
+    modalAbout.innerHTML = `
+        <div><strong>Director:</strong> ${escapeHTML(director)}</div>
+        <div><strong>Cast:</strong> ${escapeHTML(allCast || "—")}</div>
+        <div><strong>Writer:</strong> ${escapeHTML(writer)}</div>
+        <div><strong>Genres:</strong> ${escapeHTML(allGenres || "—")}</div>
+        <div><strong>This Movie Is:</strong> ${escapeHTML((data.keywords||[]).slice(0,4).join(", ") || "—")}</div>
+        <div><strong>Maturity Rating:</strong> <span class="age-badge ${ageClasses[data.cert]||""}">${escapeHTML(data.cert)}</span> ${escapeHTML(maturityDesc)}</div>
+    `;
+
+    // Similar movies
+    loadSimilarMovies(movie.id);
+}
+
+function detailsYear(movie) {
+    const d = movie.release_date || "";
+    return d ? d.slice(0, 4) : "";
+}
+
+function closeModal() {
+    modalOverlay.classList.add("hidden");
+    document.body.style.overflow = "";
+    clearTimeout(modalIdleTimer);
+    if (modalControls) modalControls.classList.remove("idle");
+    modalVideo.pause();
+    modalVideo.onloadeddata = null;
+    modalVideo.removeAttribute("src");
+    modalVideo.load();
+    modalBanner.classList.remove("is-hidden");
+    modalLogo.classList.remove("show");
+    modalButtons.classList.remove("show");
+    modalCurrentMovie = null;
+}
+
+modalClose.addEventListener("click", closeModal);
+
+modalOverlay.addEventListener("click", (event) => {
+    if (event.target === modalOverlay) closeModal();
+});
+
+modalMute.addEventListener("click", () => {
+    modalMuted = !modalMuted;
+    modalVideo.muted = modalMuted;
+    if (!modalMuted) {
+        modalVideo.play().catch(() => {});
+    }
+    updateModalMuteIcon();
+});
+
+let modalIdleTimer = null;
+function resetModalIdle() {
+    if (!modalControls) return;
+    modalControls.classList.remove("idle");
+    clearTimeout(modalIdleTimer);
+    modalIdleTimer = setTimeout(() => {
+        modalControls.classList.add("idle");
+    }, 3000);
+}
+
+modalVideo.addEventListener("mousemove", resetModalIdle);
+
+document.addEventListener("visibilitychange", () => {
+    if (modalOverlay.classList.contains("hidden")) return;
+    if (document.hidden) {
+        modalVideo.pause();
+    } else {
+        modalVideo.play().catch(() => {});
+    }
+});
+
+
+/* =====================================
+   SIMILARES
+===================================== */
+
+async function loadSimilarMovies(movieId) {
+    modalSimilar.innerHTML = `<p style="color:#aaa">Carregando...</p>`;
+
+    try {
+        const data = await apiGet(`/movie/${movieId}/similar?language=pt-BR`);
+        const movies = (data.results || []).filter(m => m.backdrop_path).slice(0, 9);
+
+        modalSimilar.innerHTML = "";
+
+        if (!movies.length) {
+            modalSimilar.innerHTML = `<p style="color:#aaa">Nenhum similar encontrado.</p>`;
+            return;
+        }
+
+        movies.forEach(m => {
+            const card = document.createElement("div");
+            card.className = "modal-card";
+
+            const img = document.createElement("img");
+            img.src = `${IMG_BASE}w300${m.backdrop_path}`;
+            img.alt = m.title || "";
+            img.loading = "lazy";
+
+            const t = document.createElement("div");
+            t.className = "mc-title";
+            t.textContent = m.title || "";
+
+            card.appendChild(img);
+            card.appendChild(t);
+
+            card.addEventListener("click", () => openModal(m));
+
+            modalSimilar.appendChild(card);
+        });
+
+    } catch (error) {
+        modalSimilar.innerHTML = `<p style="color:#e50914">Erro: ${escapeHTML(error.message)}</p>`;
+    }
+}
+
+/* =====================================
+   GALERIA PT-BR
+===================================== */
+
+async function loadRawGallery(movieId, title) {
+
+    const requestId = ++galleryRequestId;
+
+    galleryContent.innerHTML = `
+        <p style="color:#aaa">
+            Carregando assets PT-BR de ${escapeHTML(title)}...
+        </p>
+    `;
+
+    try {
+
+        const images = await apiGet(
+            `/movie/${movieId}/images?include_image_language=pt,null`
+        );
+
+        if (requestId !== galleryRequestId) return;
+
+        const logosPT = (images.logos || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        const backdropsPT = (images.backdrops || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        const postersPT = (images.posters || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        galleryContent.innerHTML = `
+            <h2 style="margin-bottom:15px">
+                Assets PT-BR: ${escapeHTML(title)}
+            </h2>
+        `;
+
+        renderRawSection(
+            galleryContent,
+            `Logos Transparentes PNG (${logosPT.length})`,
+            logosPT,
+            "w500",
+            true
+        );
+
+        renderRawSection(
+            galleryContent,
+            `Capas Horizontais com Título PT-BR (${backdropsPT.length})`,
+            backdropsPT,
+            "w780",
+            false
+        );
+
+        renderRawSection(
+            galleryContent,
+            `Pôsteres Verticais PT-BR (${postersPT.length})`,
+            postersPT,
+            "w500",
+            false
+        );
+
+        if (
+            !logosPT.length &&
+            !backdropsPT.length &&
+            !postersPT.length
+        ) {
+
+            galleryContent.innerHTML += `
+                <p style="color:#aaa">
+                    Nenhuma imagem em português encontrada.
+                </p>
+            `;
+        }
+
+    } catch (error) {
+
+        if (requestId !== galleryRequestId) return;
+
+        galleryContent.innerHTML = `
+            <p style="color:#e50914">
+                Erro ao carregar imagens: ${escapeHTML(error.message)}
+            </p>
+        `;
+    }
+}
+
+/* =====================================
+   SEGURANÇA HTML
+===================================== */
+
+function escapeHTML(value) {
+
+    return String(value ?? "").replace(/[&<>\"']/g, char => {
+
+        const entities = {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#039;"
+        };
+
+        return entities[char];
+    });
+}
+
+/* =====================================
+   RENDERIZAÇÃO DAS IMAGENS
+===================================== */
+
+function renderRawSection(container, title, items, size, isLogo) {
+
+    if (!items.length) return;
+
+    const h2 = document.createElement("h2");
+
+    h2.className = "sec-title";
+    h2.textContent = title;
+
+    container.appendChild(h2);
+
+    const grid = document.createElement("div");
+
+    grid.className = "raw-grid";
+
+    items.forEach(item => {
+
+        const preview =
+            `${IMG_BASE}${size}${item.file_path}`;
+
+        const original =
+            `${IMG_BASE}original${item.file_path}`;
+
+        const card = document.createElement("div");
+
+        card.className = "raw-card";
+
+        /* IMAGEM */
+
+        if (isLogo) {
+
+            const checker = document.createElement("div");
+
+            checker.className = "logo-checker";
+
+            const img = document.createElement("img");
+
+            img.src = preview;
+            img.alt = "Logo PT-BR";
+            img.loading = "lazy";
+
+            checker.appendChild(img);
+
+            card.appendChild(checker);
+
+        } else {
+
+            const img = document.createElement("img");
+
+            img.src = preview;
+            img.alt = "Imagem PT-BR";
+            img.loading = "lazy";
+
+            card.appendChild(img);
+        }
+
+        /* INFORMAÇÕES */
+
+        const info = document.createElement("div");
+
+        info.className = "raw-info";
+
+        const dimensions = document.createElement("span");
+
+        dimensions.textContent =
+            `${item.width} x ${item.height}`;
+
+        const copyBtn = document.createElement("button");
+
+        copyBtn.className = "copy-btn";
+        copyBtn.textContent = "Copiar Original";
+
+        copyBtn.addEventListener("click", async () => {
+
+            try {
+
+                await navigator.clipboard.writeText(original);
+
+            } catch (error) {
+
+                const textarea = document.createElement("textarea");
+
+                textarea.value = original;
+
+                document.body.appendChild(textarea);
+
+                textarea.select();
+
+                document.execCommand("copy");
+
+                textarea.remove();
+            }
+
+            copyBtn.textContent = "Copiado!";
+
+            setTimeout(() => {
+                copyBtn.textContent = "Copiar Original";
+            }, 1500);
+        });
+
+        info.appendChild(dimensions);
+        info.appendChild(copyBtn);
+
+        card.appendChild(info);
+
+        grid.appendChild(card);
+    });
+
+    container.appendChild(grid);
+}
+
+if (window.lucide) lucide.createIcons();
+
+</script>
+
+</body>
+</html>

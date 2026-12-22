@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Hover Preview Instantâneo</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      gap: 18px;
+      background: #121212;
+      color: #aaa;
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 20px;
+    }
+
+    .search-box {
+      display: flex;
+      width: 100%;
+      max-width: 480px;
+      gap: 10px;
+    }
+
+    .search-box input {
+      flex: 1;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid #333;
+      background: #1e1e1e;
+      color: #fff;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .search-box input:focus {
+      border-color: #e50914;
+    }
+
+    .search-box button {
+      padding: 12px 20px;
+      border-radius: 8px;
+      border: none;
+      background: #e50914;
+      color: #fff;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .search-box button:hover {
+      background: #b80710;
+    }
+
+    .card {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #000;
+      cursor: pointer;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+    }
+
+    .card img, .card video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: opacity 0.2s ease;
+    }
+
+    .card video {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .card.playing video {
+      opacity: 1;
+    }
+
+    #status {
+      font-size: 13px;
+      color: #888;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+  <form class="search-box" onsubmit="atualizarVideo(event)">
+    <input
+      type="text"
+      id="videoInput"
+      placeholder="Cole o link, URL com docid= ou ID do vídeo..."
+      required
+    >
+    <button type="submit">Carregar</button>
+  </form>
+
+  <div class="card" id="videoCard" data-video-id="AIo0NFdc57Q">
+    <img id="thumbImg" src="http://localhost:8080/api/thumb?id=AIo0NFdc57Q" alt="Capa do vídeo">
+    <video id="previewVideo" muted loop playsinline preload="metadata"></video>
+  </div>
+
+  <div id="status">Passe o mouse sobre o card (ID atual: AIo0NFdc57Q)</div>
+
+  <script>
+    const API_BASE = 'http://localhost:8080';
+    const card = document.getElementById('videoCard');
+    const thumb = document.getElementById('thumbImg');
+    const video = document.getElementById('previewVideo');
+    const status = document.getElementById('status');
+
+    let currentVideoId = card.dataset.videoId;
+    let streamLoaded = false;
+    let isHovering = false;
+
+    function extrairIdYoutube(texto) {
+      texto = texto.trim();
+
+      // 1. ID puro (11 caracteres)
+      if (/^[a-zA-Z0-9_-]{11}$/.test(texto)) {
+        return texto;
+      }
+
+      // 2. Parâmetro docid= (URLs de telemetria /api/stats/playback)
+      const docidMatch = texto.match(/[?&]docid=([a-zA-Z0-9_-]{11})/);
+      if (docidMatch) {
+        return docidMatch[1];
+      }
+
+      // 3. Links padrão (watch?v=, youtu.be/, embed/, shorts/)
+      const urlMatch = texto.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+      return urlMatch ? urlMatch[1] : null;
+    }
+
+    function atualizarVideo(event) {
+      event.preventDefault();
+      const input = document.getElementById('videoInput').value;
+      const novoId = extrairIdYoutube(input);
+
+      if (!novoId) {
+        status.textContent = 'Erro: Nenhum ID de vídeo válido encontrado na URL.';
+        return;
+      }
+
+      // Reseta o estado do player para o novo vídeo
+      currentVideoId = novoId;
+      card.dataset.videoId = novoId;
+      streamLoaded = false;
+      isHovering = false;
+
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      card.classList.remove('playing');
+
+      // Atualiza a thumbnail imediatamente
+      thumb.src = `${API_BASE}/api/thumb?id=${novoId}`;
+      status.textContent = `Carregado ID: ${novoId} — pré-aquecendo stream...`;
+
+      // Pré-aquece o cache no backend Go
+      fetch(`${API_BASE}/api/prefetch?ids=${novoId}`)
+        .then(() => {
+          if (currentVideoId === novoId && !streamLoaded) {
+            status.textContent = `Pronto! Passe o mouse sobre o card (ID: ${novoId})`;
+          }
+        })
+        .catch(() => {
+          status.textContent = 'Servidor Go offline na porta 8080';
+        });
+    }
+
+    card.addEventListener('mouseenter', () => {
+      isHovering = true;
+      const targetId = currentVideoId;
+
+      if (!streamLoaded) {
+        status.textContent = 'Carregando stream via proxy...';
+        video.src = `${API_BASE}/api/video?id=${targetId}`;
+        streamLoaded = true;
+      }
+
+      if (isHovering && targetId === currentVideoId) {
+        video.play()
+          .then(() => {
+            if (isHovering && targetId === currentVideoId) {
+              status.textContent = `Reproduzindo (ID: ${targetId})`;
+              card.classList.add('playing');
+            }
+          })
+          .catch((err) => {
+            // Ignora AbortError quando o usuário tira o mouse antes de o vídeo iniciar
+            if (err.name !== 'AbortError') {
+              status.textContent = 'Erro ao reproduzir: ' + err.message;
+            }
+          });
+      }
+    });
+
+    card.addEventListener('mouseleave', () => {
+      isHovering = false;
+      video.pause();
+      card.classList.remove('playing');
+      status.textContent = `Pausado (ID: ${currentVideoId})`;
+    });
+
+    // Pré-aquece o vídeo inicial logo ao abrir a página
+    window.addEventListener('DOMContentLoaded', () => {
+      fetch(`${API_BASE}/api/prefetch?ids=${currentVideoId}`).catch(() => {});
+    });
+  </script>
+
+</body>
+</html>

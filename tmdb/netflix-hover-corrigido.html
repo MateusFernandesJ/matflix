@@ -1,0 +1,1442 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Netflix Hover PT-BR + TMDB</title>
+
+<style>
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+    background: #141414;
+    color: white;
+    padding: 20px 40px;
+    overflow-x: hidden;
+}
+
+.header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 15px;
+    margin-bottom: 20px;
+}
+
+h1 {
+    color: #e50914;
+    font-size: 26px;
+    letter-spacing: 1px;
+}
+
+.tabs {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.tab-btn {
+    background: #222;
+    color: #aaa;
+    border: 1px solid #333;
+    padding: 10px 18px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.tab-btn.active {
+    background: #e50914;
+    color: white;
+    border-color: #e50914;
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: #1f1f1f;
+    padding: 16px;
+    border-radius: 8px;
+    margin-bottom: 25px;
+}
+
+input {
+    padding: 12px;
+    border-radius: 4px;
+    border: 1px solid #333;
+    background: #2b2b2b;
+    color: white;
+    flex: 1;
+    min-width: 220px;
+}
+
+button.primary {
+    padding: 12px 24px;
+    border-radius: 4px;
+    border: none;
+    background: #e50914;
+    color: white;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button.primary:hover {
+    background: #f40612;
+}
+
+#status {
+    color: #aaa;
+    margin-bottom: 20px;
+    font-size: 14px;
+}
+
+.netflix-row-title {
+    font-size: 20px;
+    font-weight: 700;
+    margin-bottom: 15px;
+    color: #e5e5e5;
+}
+
+.netflix-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 16px;
+    padding-bottom: 180px;
+}
+
+.card-slot {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    z-index: 1;
+}
+
+.card-slot.is-expanded {
+    z-index: 99;
+}
+
+.nf-card {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    background: #181818;
+    border-radius: 6px;
+    overflow: hidden;
+    transition: transform .35s cubic-bezier(.2, 0, 0, 1),
+                box-shadow .35s ease;
+    transform-origin: center center;
+    box-shadow: 0 2px 8px rgba(0,0,0,.6);
+}
+
+.card-slot.is-expanded .nf-card {
+    transform: scale(1.42) translateY(-15%);
+    box-shadow: 0 14px 36px rgba(0,0,0,.92);
+}
+
+.media-box {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: black;
+    overflow: hidden;
+}
+
+.media-box img.backdrop {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.video-container {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .5s ease;
+    overflow: hidden;
+}
+
+.video-container.playing {
+    opacity: 1;
+}
+
+.video-container iframe {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 155%;
+    height: 155%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    border: none;
+}
+
+.media-gradient {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        to top,
+        rgba(24,24,24,.95),
+        transparent 45%
+    );
+    pointer-events: none;
+    z-index: 2;
+}
+
+.title-logo {
+    display: none;
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    max-width: 48%;
+    max-height: 45%;
+    object-fit: contain;
+    z-index: 3;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,.85));
+}
+
+.nf-card.has-logo.preview-active .title-fallback {
+    display: none;
+}
+
+.nf-card.preview-active .title-logo {
+    display: block;
+}
+
+.title-fallback {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    right: 45px;
+    font-weight: 800;
+    font-size: 15px;
+    text-shadow: 0 2px 6px rgba(0,0,0,.9);
+    z-index: 3;
+    pointer-events: none;
+}
+
+.mute-btn {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    z-index: 4;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(20,20,20,.75);
+    border: 1.5px solid rgba(255,255,255,.6);
+    color: white;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.mute-btn:hover {
+    border-color: white;
+    background: rgba(40,40,40,.9);
+}
+
+.card-slot.is-expanded .mute-btn.has-video {
+    display: flex;
+}
+
+.info-panel {
+    display: none;
+    padding: 12px 14px 14px;
+    background: #181818;
+}
+
+.card-slot.is-expanded .info-panel {
+    display: block;
+}
+
+.action-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.action-left {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.circle-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255,255,255,.5);
+    background: rgba(42,42,42,.6);
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.circle-btn:hover {
+    border-color: white;
+    transform: scale(1.08);
+}
+
+.circle-btn.play {
+    background: white;
+    color: black;
+    border-color: white;
+}
+
+.meta-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 10.5px;
+    color: #bcbcbc;
+    margin-bottom: 7px;
+    font-weight: 500;
+}
+
+.age-badge {
+    background: #0080ff;
+    color: white;
+    font-weight: 800;
+    padding: 1px 4px;
+    border-radius: 2px;
+    font-size: 9.5px;
+}
+
+.age-12 { background: #f5c518; color: black; }
+.age-14 { background: #ff7700; }
+.age-16 { background: #e50914; }
+.age-18 { background: #111; border: 1px solid #666; }
+
+.hd-badge {
+    border: 1px solid rgba(255,255,255,.4);
+    padding: 0 4px;
+    border-radius: 2px;
+    font-size: 8.5px;
+    color: #ddd;
+}
+
+.genres-row {
+    font-size: 10px;
+    color: white;
+    margin-bottom: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.genres-row .dot {
+    color: #666;
+}
+
+.liked-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    color: #e5e5e5;
+    font-weight: 600;
+}
+
+.liked-icon {
+    background: #e50914;
+    color: white;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+}
+
+.hidden {
+    display: none !important;
+}
+
+h2.sec-title {
+    margin: 25px 0 12px;
+    font-size: 17px;
+    border-left: 4px solid #e50914;
+    padding-left: 10px;
+}
+
+.raw-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+}
+
+.raw-card {
+    background: #1f1f1f;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid #2b2b2b;
+}
+
+.raw-card img {
+    width: 100%;
+    display: block;
+}
+
+.logo-checker {
+    background-color: #222;
+    background-image:
+        linear-gradient(45deg,#2a2a2a 25%,transparent 25%),
+        linear-gradient(-45deg,#2a2a2a 25%,transparent 25%),
+        linear-gradient(45deg,transparent 75%,#2a2a2a 75%),
+        linear-gradient(-45deg,transparent 75%,#2a2a2a 75%);
+    background-size: 20px 20px;
+    background-position: 0 0,0 10px,10px -10px,-10px 0;
+    padding: 20px;
+    min-height: 120px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.logo-checker img {
+    max-width: 100%;
+    max-height: 180px;
+    object-fit: contain;
+}
+
+.raw-info {
+    padding: 8px 10px;
+    font-size: 11px;
+    color: #aaa;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.copy-btn {
+    padding: 4px 8px;
+    font-size: 10px;
+    background: #333;
+    color: white;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+.copy-btn:hover {
+    background: #e50914;
+}
+
+@media(max-width:600px) {
+    body { padding: 15px; }
+
+    .netflix-grid {
+        grid-template-columns: repeat(auto-fill,minmax(150px,1fr));
+        gap: 10px;
+    }
+
+    .card-slot.is-expanded .nf-card {
+        transform: scale(1.12) translateY(-5%);
+    }
+}
+</style>
+</head>
+
+<body>
+
+<div class="header">
+    <h1>NETFLIX HOVER PT-BR + TMDB</h1>
+
+    <div class="tabs">
+        <button class="tab-btn active" id="tabCards">
+            Cards Interativos (Netflix)
+        </button>
+
+        <button class="tab-btn" id="tabGallery">
+            Todas as Imagens PT-BR
+        </button>
+    </div>
+</div>
+
+<div class="controls">
+
+    <input
+        type="password"
+        id="apiKey"
+        placeholder="Cole sua API Key (v3) ou Bearer Token (v4)"
+        autocomplete="off"
+    >
+
+    <input
+        type="text"
+        id="searchQuery"
+        placeholder="Pesquisar filme (ex: Duna, Vingadores, Matrix)"
+    >
+
+    <button class="primary" id="searchButton">
+        Pesquisar
+    </button>
+
+</div>
+
+<div id="status">
+    Digite sua chave do TMDB e pesquise um filme.
+    Passe o mouse sobre um card.
+</div>
+
+<div id="viewCards">
+
+    <div id="rowTitle" class="netflix-row-title hidden">
+        Resultados da Busca
+    </div>
+
+    <div id="netflixGrid" class="netflix-grid"></div>
+
+</div>
+
+<div id="viewGallery" class="hidden">
+    <div id="galleryContent"></div>
+</div>
+
+<!-- API OFICIAL DO YOUTUBE -->
+
+<script src="https://www.youtube.com/iframe_api"></script>
+
+<script>
+"use strict";
+
+/* =====================================
+   CONFIGURAÇÕES
+===================================== */
+
+const API_BASE = "https://api.themoviedb.org/3";
+const IMG_BASE = "https://image.tmdb.org/t/p/";
+
+const movieCache = new Map();
+
+let ytReady = false;
+let searchController = null;
+let galleryRequestId = 0;
+
+const apiKeyInput = document.getElementById("apiKey");
+const searchInput = document.getElementById("searchQuery");
+const statusElement = document.getElementById("status");
+const netflixGrid = document.getElementById("netflixGrid");
+const galleryContent = document.getElementById("galleryContent");
+
+/* =====================================
+   YOUTUBE
+===================================== */
+
+window.onYouTubeIframeAPIReady = function() {
+    ytReady = true;
+};
+
+/* =====================================
+   ABAS
+===================================== */
+
+function switchTab(tab) {
+
+    document.getElementById("tabCards")
+        .classList.toggle("active", tab === "cards");
+
+    document.getElementById("tabGallery")
+        .classList.toggle("active", tab === "gallery");
+
+    document.getElementById("viewCards")
+        .classList.toggle("hidden", tab !== "cards");
+
+    document.getElementById("viewGallery")
+        .classList.toggle("hidden", tab !== "gallery");
+}
+
+document.getElementById("tabCards").onclick = () => switchTab("cards");
+document.getElementById("tabGallery").onclick = () => switchTab("gallery");
+
+/* =====================================
+   API TMDB
+===================================== */
+
+function getFetchConfig(endpoint) {
+
+    const key = apiKeyInput.value.trim();
+
+    if (!key) {
+        throw new Error("Insira sua chave da API do TMDB.");
+    }
+
+    if (key.length > 40) {
+
+        return {
+            url: API_BASE + endpoint,
+            options: {
+                headers: {
+                    Authorization: `Bearer ${key}`,
+                    accept: "application/json"
+                }
+            }
+        };
+    }
+
+    const separator = endpoint.includes("?") ? "&" : "?";
+
+    return {
+        url: `${API_BASE}${endpoint}${separator}api_key=${encodeURIComponent(key)}`,
+        options: {
+            headers: {
+                accept: "application/json"
+            }
+        }
+    };
+}
+
+async function apiGet(endpoint, signal) {
+
+    const config = getFetchConfig(endpoint);
+
+    const response = await fetch(config.url, {
+        ...config.options,
+        signal
+    });
+
+    if (!response.ok) {
+        throw new Error(`Erro HTTP ${response.status}`);
+    }
+
+    return response.json();
+}
+
+/* =====================================
+   PESQUISA
+===================================== */
+
+async function searchMovies() {
+
+    const query = searchInput.value.trim();
+
+    if (!query) {
+        statusElement.textContent = "Digite o nome de um filme.";
+        return;
+    }
+
+    if (searchController) {
+        searchController.abort();
+    }
+
+    searchController = new AbortController();
+
+    const signal = searchController.signal;
+
+    statusElement.textContent = "Buscando filmes...";
+
+    netflixGrid.innerHTML = "";
+    galleryContent.innerHTML = "";
+
+    document.getElementById("rowTitle").classList.add("hidden");
+
+    movieCache.clear();
+
+    try {
+
+        const data = await apiGet(
+            `/search/movie?query=${encodeURIComponent(query)}&language=pt-BR`,
+            signal
+        );
+
+        if (!data.results || !data.results.length) {
+            statusElement.textContent = "Nenhum filme encontrado.";
+            return;
+        }
+
+        const movies = data.results
+            .filter(movie => movie.backdrop_path)
+            .slice(0, 12);
+
+        if (!movies.length) {
+            statusElement.textContent =
+                "Nenhum filme com imagem horizontal foi encontrado.";
+            return;
+        }
+
+        statusElement.textContent =
+            "Passe o mouse sobre um card. O card expande após 3,5 s; o vídeo aparece 4,5 s após o player iniciar, sem exibir a UI durante a espera.";
+
+        document.getElementById("rowTitle").classList.remove("hidden");
+
+        movies.forEach((movie, index) => {
+
+            createNetflixCard(movie, netflixGrid);
+
+            if (index === 0) {
+                loadRawGallery(movie.id, movie.title);
+            }
+
+        });
+
+    } catch (error) {
+
+        if (error.name === "AbortError") return;
+
+        statusElement.textContent = `Erro: ${error.message}`;
+    }
+}
+
+document.getElementById("searchButton")
+    .addEventListener("click", searchMovies);
+
+searchInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") searchMovies();
+});
+
+/* =====================================
+   DADOS COMPLETOS DO FILME
+===================================== */
+
+function prefetchMovieData(movieId) {
+
+    if (movieCache.has(movieId)) {
+        return movieCache.get(movieId);
+    }
+
+    const promise = (async () => {
+
+        const [details, images, videosPT, videosEN] =
+            await Promise.all([
+
+                apiGet(
+                    `/movie/${movieId}?language=pt-BR&append_to_response=release_dates`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/images?include_image_language=pt,null`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/videos?language=pt-BR`
+                ),
+
+                apiGet(
+                    `/movie/${movieId}/videos?language=en-US`
+                )
+
+            ]);
+
+        /* LOGOS: PORTUGUÊS */
+
+        const logos = images?.logos || [];
+
+        const logoObj =
+            logos.find(item => item.iso_639_1 === "pt");
+
+        /* BACKDROPS: PORTUGUÊS */
+
+        const backdrops = images?.backdrops || [];
+
+        const titledBackdrop =
+            backdrops.find(item => item.iso_639_1 === "pt");
+
+        /* VÍDEOS */
+
+        const allVideos = [
+            ...(videosPT?.results || []),
+            ...(videosEN?.results || [])
+        ].filter(video =>
+            video.site === "YouTube" &&
+            video.key
+        );
+
+        // Prioriza vídeos identificados como português.
+        const ptVideos = allVideos.filter(video =>
+            video.iso_639_1 === "pt"
+        );
+
+        // Também aceita vídeos com idioma não informado,
+        // mas somente como alternativa.
+        const unknownLanguageVideos = allVideos.filter(video =>
+            video.iso_639_1 === null ||
+            video.iso_639_1 === undefined
+        );
+
+        const selectBestVideo = videos =>
+            videos.find(video => video.type === "Clip") ||
+            videos.find(video => video.type === "Teaser") ||
+            videos.find(video => video.type === "Trailer") ||
+            videos[0] ||
+            null;
+
+        const bestVideo =
+            selectBestVideo(ptVideos) ||
+            selectBestVideo(unknownLanguageVideos);
+
+        /* CLASSIFICAÇÃO BR */
+
+        let cert = "L";
+
+        const brRelease =
+            details?.release_dates?.results?.find(
+                item => item.iso_3166_1 === "BR"
+            );
+
+        if (brRelease?.release_dates) {
+
+            const foundCert = brRelease.release_dates
+                .find(item => item.certification?.trim())
+                ?.certification;
+
+            if (foundCert) {
+                cert = foundCert;
+            }
+        }
+
+        /* DURAÇÃO */
+
+        const mins = details?.runtime || 0;
+
+        const duration = mins
+            ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+            : "Filme";
+
+        /* GÊNEROS */
+
+        const genres = (details?.genres || [])
+            .slice(0, 3)
+            .map(genre => genre.name);
+
+        return {
+            details,
+            logoObj,
+            titledBackdrop,
+            bestVideo,
+            cert,
+            duration,
+            genres
+        };
+
+    })();
+
+    movieCache.set(movieId, promise);
+
+    promise.catch(() => {
+        movieCache.delete(movieId);
+    });
+
+    return promise;
+}
+
+/* =====================================
+   ÍCONES
+===================================== */
+
+const iconMuted = `
+<svg width="14" height="14" viewBox="0 0 24 24"
+fill="none" stroke="currentColor" stroke-width="2">
+<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+<line x1="23" y1="9" x2="17" y2="15"></line>
+<line x1="17" y1="9" x2="23" y2="15"></line>
+</svg>`;
+
+const iconSound = `
+<svg width="14" height="14" viewBox="0 0 24 24"
+fill="none" stroke="currentColor" stroke-width="2">
+<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+<path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+<path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+</svg>`;
+
+/* =====================================
+   CRIAÇÃO DOS CARDS
+===================================== */
+
+function createNetflixCard(movie, container) {
+
+    const slot = document.createElement("div");
+
+    slot.className = "card-slot";
+
+    const card = document.createElement("div");
+
+    card.className = "nf-card";
+
+    card.innerHTML = `
+        <div class="media-box">
+
+            <img class="backdrop" alt="">
+
+            <div class="video-container"></div>
+
+            <div class="media-gradient"></div>
+
+            <div class="title-fallback"></div>
+
+            <button class="mute-btn" title="Ativar/Desativar Som">
+                ${iconMuted}
+            </button>
+
+        </div>
+
+        <div class="info-panel">
+
+            <div class="action-row">
+
+                <div class="action-left">
+                    <button class="circle-btn play" title="Assistir">▶</button>
+                    <button class="circle-btn" title="Minha Lista">+</button>
+                    <button class="circle-btn" title="Gostei">👍</button>
+                </div>
+
+                <button class="circle-btn more-btn" title="Mais informações">⌄</button>
+
+            </div>
+
+            <div class="meta-row">
+                <span>Filme</span>
+                <span class="age-badge">L</span>
+                <span class="duration-txt">Carregando...</span>
+                <span class="hd-badge">HD</span>
+            </div>
+
+            <div class="genres-row"></div>
+
+            <div class="liked-row">
+                <span class="liked-icon">👍</span>
+                <span class="vote-txt">Carregando...</span>
+            </div>
+
+        </div>
+    `;
+
+    slot.appendChild(card);
+    container.appendChild(slot);
+
+    const imgEl = slot.querySelector(".backdrop");
+    const fallbackEl = slot.querySelector(".title-fallback");
+    const mediaBox = slot.querySelector(".media-box");
+
+    imgEl.src = `${IMG_BASE}w780${movie.backdrop_path}`;
+    imgEl.alt = movie.title || "Filme";
+
+    fallbackEl.textContent = movie.title || "Sem título";
+
+    /* CARREGAR METADADOS */
+
+    prefetchMovieData(movie.id)
+        .then(data => {
+
+            if (!slot.isConnected) return;
+
+            if (data.titledBackdrop) {
+                imgEl.src =
+                    `${IMG_BASE}w780${data.titledBackdrop.file_path}`;
+            }
+
+            if (data.logoObj) {
+
+                const logoImg = document.createElement("img");
+
+                logoImg.className = "title-logo";
+
+                logoImg.src =
+                    `${IMG_BASE}w500${data.logoObj.file_path}`;
+
+                logoImg.alt = movie.title || "";
+
+                mediaBox.appendChild(logoImg);
+                card.classList.add("has-logo");
+            }
+
+            const ageEl = slot.querySelector(".age-badge");
+
+            ageEl.textContent = data.cert;
+
+            const ageClasses = {
+                "12": "age-12",
+                "14": "age-14",
+                "16": "age-16",
+                "18": "age-18"
+            };
+
+            if (ageClasses[data.cert]) {
+                ageEl.classList.add(ageClasses[data.cert]);
+            }
+
+            slot.querySelector(".duration-txt").textContent =
+                data.duration;
+
+            slot.querySelector(".vote-txt").textContent =
+                movie.vote_average >= 7
+                    ? "Mais curtidos"
+                    : `Nota ${Number(movie.vote_average).toFixed(1)} no TMDB`;
+
+            const genresEl = slot.querySelector(".genres-row");
+
+            genresEl.innerHTML = "";
+
+            data.genres.forEach((genre, index) => {
+
+                if (index > 0) {
+
+                    const dot = document.createElement("span");
+
+                    dot.className = "dot";
+                    dot.textContent = "•";
+
+                    genresEl.appendChild(dot);
+                }
+
+                const span = document.createElement("span");
+
+                span.textContent = genre;
+
+                genresEl.appendChild(span);
+            });
+
+        })
+        .catch(error => {
+            console.error("Erro nos metadados:", error);
+        });
+
+    /* PLAYER */
+
+    let hoverTimer = null;
+    let revealTimer = null;
+    let playerInstance = null;
+    let isMuted = true;
+    let hoverVersion = 0;
+    let isHovering = false;
+
+    const muteBtn = slot.querySelector(".mute-btn");
+    const vidContainer = slot.querySelector(".video-container");
+
+    function clearPreviewTimers() {
+        clearTimeout(hoverTimer);
+        clearTimeout(revealTimer);
+        hoverTimer = null;
+        revealTimer = null;
+    }
+
+    function destroyPlayer() {
+        clearPreviewTimers();
+
+        if (playerInstance) {
+            try {
+                playerInstance.destroy();
+            } catch (error) {
+                console.warn("Erro ao destruir player:", error);
+            }
+            playerInstance = null;
+        }
+
+        vidContainer.innerHTML = "";
+        vidContainer.classList.remove("playing");
+        card.classList.remove("preview-active");
+        muteBtn.classList.remove("has-video");
+
+        isMuted = true;
+        muteBtn.innerHTML = iconMuted;
+    }
+
+    function createPlayer(videoKey, currentVersion) {
+        if (!ytReady || !window.YT?.Player || playerInstance) {
+            return;
+        }
+
+        const playerDiv = document.createElement("div");
+        playerDiv.id = `yt-${movie.id}-${Math.random().toString(36).slice(2)}`;
+
+        // O player carrega por trás do backdrop, sem mostrar a interface.
+        vidContainer.innerHTML = "";
+        vidContainer.appendChild(playerDiv);
+        muteBtn.classList.add("has-video");
+
+        playerInstance = new YT.Player(playerDiv.id, {
+            videoId: videoKey,
+            playerVars: {
+                autoplay: 1,
+                mute: 1,
+                controls: 0,
+                rel: 0,
+                playsinline: 1,
+                loop: 1,
+                playlist: videoKey,
+                start: 8,
+                disablekb: 1,
+                fs: 0,
+                iv_load_policy: 3
+            },
+            events: {
+                onReady: event => {
+                    if (
+                        currentVersion !== hoverVersion ||
+                        !isHovering ||
+                        !slot.matches(":hover")
+                    ) {
+                        destroyPlayer();
+                        return;
+                    }
+
+                    event.target.mute();
+                    event.target.playVideo();
+
+                    // Só revela o vídeo 4,5 segundos após o player ficar pronto.
+                    revealTimer = setTimeout(() => {
+                        if (
+                            currentVersion !== hoverVersion ||
+                            !isHovering ||
+                            !slot.matches(":hover") ||
+                            !playerInstance
+                        ) {
+                            return;
+                        }
+
+                        card.classList.add("preview-active");
+                        vidContainer.classList.add("playing");
+                    }, 4500);
+                },
+                onError: event => {
+                    console.warn("Erro no YouTube:", event.data);
+                    muteBtn.classList.remove("has-video");
+                }
+            }
+        });
+    }
+
+    /* MUTE */
+
+    muteBtn.addEventListener("click", event => {
+        event.stopPropagation();
+
+        if (!playerInstance) return;
+
+        if (isMuted) {
+            playerInstance.unMute();
+            isMuted = false;
+            muteBtn.innerHTML = iconSound;
+        } else {
+            playerInstance.mute();
+            isMuted = true;
+            muteBtn.innerHTML = iconMuted;
+        }
+    });
+
+    /* MAIS INFORMAÇÕES */
+
+    slot.querySelector(".more-btn").addEventListener("click", () => {
+        loadRawGallery(movie.id, movie.title);
+        switchTab("gallery");
+    });
+
+    /* ASSISTIR */
+
+    slot.querySelector(".play").addEventListener("click", async () => {
+        try {
+            const data = await prefetchMovieData(movie.id);
+
+            if (data.bestVideo) {
+                window.open(
+                    `https://www.youtube.com/watch?v=${encodeURIComponent(data.bestVideo.key)}`,
+                    "_blank",
+                    "noopener,noreferrer"
+                );
+            } else {
+                alert("Nenhum trailer disponível para este filme.");
+            }
+        } catch (error) {
+            console.error(error);
+        }
+    });
+
+    /* MOUSE ENTER */
+
+    slot.addEventListener("mouseenter", async () => {
+        isHovering = true;
+        const currentVersion = ++hoverVersion;
+
+        clearPreviewTimers();
+        card.classList.remove("preview-active");
+        vidContainer.classList.remove("playing");
+
+        try {
+            const data = await prefetchMovieData(movie.id);
+
+            if (
+                currentVersion !== hoverVersion ||
+                !isHovering ||
+                !slot.matches(":hover")
+            ) {
+                return;
+            }
+
+            // Expande o card após 3,5 segundos.
+            hoverTimer = setTimeout(() => {
+                if (
+                    currentVersion !== hoverVersion ||
+                    !isHovering ||
+                    !slot.matches(":hover")
+                ) {
+                    return;
+                }
+
+                slot.classList.add("is-expanded");
+            }, 3500);
+
+            // O player é criado oculto; só será revelado 4,5 s após onReady.
+            if (data.bestVideo && ytReady) {
+                createPlayer(data.bestVideo.key, currentVersion);
+            }
+        } catch (error) {
+            console.error("Erro no preview:", error);
+        }
+    });
+
+    /* MOUSE LEAVE */
+
+    slot.addEventListener("mouseleave", () => {
+        isHovering = false;
+        hoverVersion++;
+
+        clearPreviewTimers();
+        slot.classList.remove("is-expanded");
+        card.classList.remove("preview-active");
+
+        destroyPlayer();
+    });
+}
+
+/* =====================================
+   GALERIA PT-BR
+===================================== */
+
+async function loadRawGallery(movieId, title) {
+
+    const requestId = ++galleryRequestId;
+
+    galleryContent.innerHTML = `
+        <p style="color:#aaa">
+            Carregando assets PT-BR de ${escapeHTML(title)}...
+        </p>
+    `;
+
+    try {
+
+        const images = await apiGet(
+            `/movie/${movieId}/images?include_image_language=pt,null`
+        );
+
+        if (requestId !== galleryRequestId) return;
+
+        const logosPT = (images.logos || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        const backdropsPT = (images.backdrops || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        const postersPT = (images.posters || [])
+            .filter(item => item.iso_639_1 === "pt");
+
+        galleryContent.innerHTML = `
+            <h2 style="margin-bottom:15px">
+                Assets PT-BR: ${escapeHTML(title)}
+            </h2>
+        `;
+
+        renderRawSection(
+            galleryContent,
+            `Logos Transparentes PNG (${logosPT.length})`,
+            logosPT,
+            "w500",
+            true
+        );
+
+        renderRawSection(
+            galleryContent,
+            `Capas Horizontais com Título PT-BR (${backdropsPT.length})`,
+            backdropsPT,
+            "w780",
+            false
+        );
+
+        renderRawSection(
+            galleryContent,
+            `Pôsteres Verticais PT-BR (${postersPT.length})`,
+            postersPT,
+            "w500",
+            false
+        );
+
+        if (
+            !logosPT.length &&
+            !backdropsPT.length &&
+            !postersPT.length
+        ) {
+
+            galleryContent.innerHTML += `
+                <p style="color:#aaa">
+                    Nenhuma imagem em português encontrada.
+                </p>
+            `;
+        }
+
+    } catch (error) {
+
+        if (requestId !== galleryRequestId) return;
+
+        galleryContent.innerHTML = `
+            <p style="color:#e50914">
+                Erro ao carregar imagens: ${escapeHTML(error.message)}
+            </p>
+        `;
+    }
+}
+
+/* =====================================
+   SEGURANÇA HTML
+===================================== */
+
+function escapeHTML(value) {
+
+    return String(value ?? "").replace(/[&<>"']/g, char => {
+
+        const entities = {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#039;"
+        };
+
+        return entities[char];
+    });
+}
+
+/* =====================================
+   RENDERIZAÇÃO DAS IMAGENS
+===================================== */
+
+function renderRawSection(container, title, items, size, isLogo) {
+
+    if (!items.length) return;
+
+    const h2 = document.createElement("h2");
+
+    h2.className = "sec-title";
+    h2.textContent = title;
+
+    container.appendChild(h2);
+
+    const grid = document.createElement("div");
+
+    grid.className = "raw-grid";
+
+    items.forEach(item => {
+
+        const preview =
+            `${IMG_BASE}${size}${item.file_path}`;
+
+        const original =
+            `${IMG_BASE}original${item.file_path}`;
+
+        const card = document.createElement("div");
+
+        card.className = "raw-card";
+
+        /* IMAGEM */
+
+        if (isLogo) {
+
+            const checker = document.createElement("div");
+
+            checker.className = "logo-checker";
+
+            const img = document.createElement("img");
+
+            img.src = preview;
+            img.alt = "Logo PT-BR";
+            img.loading = "lazy";
+
+            checker.appendChild(img);
+
+            card.appendChild(checker);
+
+        } else {
+
+            const img = document.createElement("img");
+
+            img.src = preview;
+            img.alt = "Imagem PT-BR";
+            img.loading = "lazy";
+
+            card.appendChild(img);
+        }
+
+        /* INFORMAÇÕES */
+
+        const info = document.createElement("div");
+
+        info.className = "raw-info";
+
+        const dimensions = document.createElement("span");
+
+        dimensions.textContent =
+            `${item.width} x ${item.height}`;
+
+        const copyBtn = document.createElement("button");
+
+        copyBtn.className = "copy-btn";
+        copyBtn.textContent = "Copiar Original";
+
+        copyBtn.addEventListener("click", async () => {
+
+            try {
+
+                await navigator.clipboard.writeText(original);
+
+            } catch (error) {
+
+                const textarea = document.createElement("textarea");
+
+                textarea.value = original;
+
+                document.body.appendChild(textarea);
+
+                textarea.select();
+
+                document.execCommand("copy");
+
+                textarea.remove();
+            }
+
+            copyBtn.textContent = "Copiado!";
+
+            setTimeout(() => {
+                copyBtn.textContent = "Copiar Original";
+            }, 1500);
+        });
+
+        info.appendChild(dimensions);
+        info.appendChild(copyBtn);
+
+        card.appendChild(info);
+
+        grid.appendChild(card);
+    });
+
+    container.appendChild(grid);
+}
+
+</script>
+
+</body>
+</html>
