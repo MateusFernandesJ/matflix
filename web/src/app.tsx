@@ -187,6 +187,7 @@ export function App() {
   const [streamsLoading, setStreamsLoading] = createSignal(false);
   const [streamMessage, setStreamMessage] = createSignal("");
   const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
+  let closingPlayer = false;
 
   const apiKeys = createMemo<ApiKeys>(() => ({
     tmdbToken: settings().tmdbToken,
@@ -466,15 +467,23 @@ export function App() {
     const st = window.history.state as HistoryState | null;
     const current = detail();
 
+    // Mark that we are closing so the popstate handler does not reopen the player.
+    closingPlayer = true;
+
     // Unmount immediately instead of waiting for an asynchronous popstate.
     // This also makes the button work for a direct /watch URL with no detail
     // entry behind it.
     setActivePlayer(null);
+    setStreams([]);
     if (current) setDetailModal(current);
 
     if (st?.playing && st?.fromDetail) {
       try {
         window.history.back();
+        // Reset the flag after the popstate has been processed.
+        window.setTimeout(() => {
+          closingPlayer = false;
+        }, 0);
         return;
       } catch {
         // Fallback below
@@ -489,6 +498,9 @@ export function App() {
     } else {
       historyPort().replaceState({ view: "home" }, "/");
     }
+    window.setTimeout(() => {
+      closingPlayer = false;
+    }, 0);
   };
 
   const goBack = () => {
@@ -1128,14 +1140,14 @@ export function App() {
       if (authStatus() !== "authenticated") return;
       const route = parseAppRoute(window.location.pathname, window.location.search);
       const st = e.state as HistoryState | null;
-      if (route.view === "detail" && activePlayer()) {
+      if (!closingPlayer && route.view === "detail" && activePlayer()) {
         setActivePlayer(null);
         if (detail() && detail()!.id === route.id) {
           setDetailModal(detail());
           return;
         }
       }
-      if (route.view === "watch" && st?.playing && detail() && detail()!.id === route.id) {
+      if (!closingPlayer && route.view === "watch" && st?.playing && detail() && detail()!.id === route.id) {
         const kind = contentKindFromMedia(detail()!.mediaType, detail()!.isAnime);
         const unit = unitFromHistoryState(kind, st);
         if (unit.mode === "episodic" && unit.episode === selectedEpisode()?.episodeNumber && streams().length) {
