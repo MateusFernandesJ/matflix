@@ -168,7 +168,11 @@ impl Telegram {
 
     /// Run one bot inline query page, like Telegram clients do for inline bots.
     /// No commands are sent to the bot; this mirrors the reference app.
-    pub async fn inline_query(&self, query: &str, offset: &str) -> Result<Vec<InlineItem>, AppError> {
+    pub async fn inline_query(
+        &self,
+        query: &str,
+        offset: &str,
+    ) -> Result<Vec<InlineItem>, AppError> {
         let bot = self.bot_ref().await?;
         let request = tl::functions::messages::GetInlineBotResults {
             bot: bot.clone().into(),
@@ -177,11 +181,10 @@ impl Telegram {
             query: query.to_string(),
             offset: offset.to_string(),
         };
-        let response = self
-            .client
-            .invoke(&request)
-            .await
-            .map_err(|e| AppError::Upstream(format!("inline query failed: {}", rpc_label(&e))))?;
+        let response =
+            self.client.invoke(&request).await.map_err(|e| {
+                AppError::Upstream(format!("inline query failed: {}", rpc_label(&e)))
+            })?;
         let tl::enums::messages::BotResults::Results(page) = response;
         Ok(page.results.into_iter().filter_map(map_result).collect())
     }
@@ -198,7 +201,9 @@ impl Telegram {
             match self.inline_query(query, offset).await {
                 Ok(items) if !items.is_empty() => return Ok(items),
                 Ok(_) => {
-                    last_err = Some(AppError::Upstream("inline query returned no results".into()));
+                    last_err = Some(AppError::Upstream(
+                        "inline query returned no results".into(),
+                    ));
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -210,7 +215,11 @@ impl Telegram {
     }
 
     /// Download a small metadata file fully (catalog JSON), capped by `max_bytes`.
-    pub async fn download_full(&self, file: &FileInfo, max_bytes: u64) -> Result<Vec<u8>, AppError> {
+    pub async fn download_full(
+        &self,
+        file: &FileInfo,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, AppError> {
         if file.size > max_bytes {
             return Err(AppError::BadRequest(format!(
                 "file too large for full download: {} bytes",
@@ -300,9 +309,7 @@ fn map_result(raw: tl::enums::BotInlineResult) -> Option<InlineItem> {
                         .attributes
                         .iter()
                         .find_map(|a| match a {
-                            tl::enums::DocumentAttribute::Filename(f) => {
-                                Some(f.file_name.clone())
-                            }
+                            tl::enums::DocumentAttribute::Filename(f) => Some(f.file_name.clone()),
                             _ => None,
                         })
                         .unwrap_or_default();
@@ -369,12 +376,16 @@ pub async fn login_cli(api_id: i32, api_hash: &str, session_path: &Path) -> anyh
     match client.sign_in(&token, &code).await {
         Ok(_) => {}
         Err(SignInError::PasswordRequired(password_token)) => {
-            print!("2FA password (hidden input not available; input is not echoed by shell prompt): ");
+            print!(
+                "2FA password (hidden input not available; input is not echoed by shell prompt): "
+            );
             io::stdout().flush()?;
             let mut password = String::new();
             io::stdin().read_line(&mut password)?;
             let password = password.trim_end_matches(['\r', '\n']);
-            client.check_password(password_token, password.as_bytes()).await?;
+            client
+                .check_password(password_token, password.as_bytes())
+                .await?;
         }
         Err(e) => return Err(anyhow::anyhow!("sign-in failed: {e}")),
     }

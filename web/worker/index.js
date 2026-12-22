@@ -468,7 +468,7 @@ async function proxyTvmaze(request, env, url) {
 
 function streamResponse(upstream, method) {
   const headers = new Headers();
-  for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
+  for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified", "x-cache-status"]) {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
@@ -497,7 +497,7 @@ async function proxyTrailer(request, env, url) {
 }
 
 async function proxyFenix(request, env, url) {
-  if (!methodAllowed(request, ["GET", "HEAD"])) return methodNotAllowed("GET, HEAD");
+  if (!methodAllowed(request, ["GET", "HEAD", "POST"])) return methodNotAllowed("GET, HEAD, POST");
   if (!env.FENIX_API_KEY) return jsonResponse({ error: "API de vídeo não configurada." }, 503);
   const rest = url.pathname.slice("/api/fenix".length) || "/";
   if (!rest.startsWith("/") || rest.includes("..") || !/^\/[A-Za-z0-9/_.-]*$/.test(rest)) {
@@ -510,25 +510,36 @@ async function proxyFenix(request, env, url) {
   };
   const range = request.headers.get("range");
   if (range) headers.Range = range;
+  const contentType = request.headers.get("content-type");
+  if (contentType && request.method !== "GET" && request.method !== "HEAD") {
+    headers["content-type"] = contentType;
+  }
   const timeoutMs = rest.startsWith("/stream/") ? 45000 : 15000;
-  const { response, error } = await safeFetch(`${base}${rest}${url.search}`, { method: request.method, headers }, timeoutMs);
+  const fetchInit = { method: request.method, headers };
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    fetchInit.body = request.body;
+  }
+  const { response, error } = await safeFetch(`${base}${rest}${url.search}`, fetchInit, timeoutMs);
   if (error) return jsonResponse({ error: "Falha ao contatar a API de vídeo." }, 502);
   if (!response.ok) {
     return jsonResponse({ error: `API de vídeo respondeu ${response.status}.` }, response.status === 404 ? 404 : 502);
   }
-  const contentType = response.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
+  const upstreamContentType = response.headers.get("content-type") || "";
+  const cacheStatus = response.headers.get("x-cache-status");
+  if (upstreamContentType.includes("application/json")) {
     const text = await response.text();
+    const headers = {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...SECURITY_HEADERS,
+    };
+    if (cacheStatus) headers["x-cache-status"] = cacheStatus;
     return new Response(request.method === "HEAD" ? null : text, {
       status: response.status,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "no-store",
-        ...SECURITY_HEADERS,
-      },
+      headers,
     });
   }
-  return streamResponse(response, request.method);
+  return streamResponse(response, request.method, cacheStatus);
 }
 
 function parseCost(value) {
@@ -813,6 +824,7 @@ export async function handleRequest(request, env, ctx) {
   }
 
   if (url.pathname.startsWith("/api/")) {
+    const cacheStatus = response.headers.get("x-cache-status");
     const entry = {
       ts: new Date().toISOString(),
       method: request.method,
@@ -821,6 +833,7 @@ export async function handleRequest(request, env, ctx) {
       duration_ms: Date.now() - startedAt,
       ip: clientIp(request),
       user: null,
+      cache: cacheStatus || null,
     };
     const writeLog = async () => {
       try {

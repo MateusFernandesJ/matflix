@@ -2174,6 +2174,12 @@ export function App() {
                   currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
                   seasonNumber={selectedSeason()}
                   malId={item().isAnime ? animeMalId() : null}
+                  cacheContext={{
+                    mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
+                    id: item().id,
+                    season: item().mediaType === "tv" ? selectedSeason() : undefined,
+                    episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
+                  }}
                   onSelectStream={(nextStream) => setActivePlayer(nextStream)}
                   onSelectEpisode={playEpisodeFromPlayer}
                   onProgress={(ratio) => {
