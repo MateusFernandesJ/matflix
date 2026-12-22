@@ -105,6 +105,25 @@ export function Player(props: Props) {
   const [wyzieStatus, setWyzieStatus] = createSignal("");
   let subsController: AbortController | undefined;
 
+  const allSubtitleTracks = createMemo(() => {
+    const embedded = (props.stream.subtitles || []).map((t) => ({
+      vtt_url: t.url,
+      language: t.lang,
+      display: t.label || t.lang,
+    }));
+    const wyzie = wyzieSubs().map((t) => ({
+      vtt_url: t.vtt_url,
+      language: t.language,
+      display: t.display || t.label || t.language,
+    }));
+    const seen = new Set<string>();
+    return [...embedded, ...wyzie].filter((t) => {
+      if (!t.vtt_url || seen.has(t.vtt_url)) return false;
+      seen.add(t.vtt_url);
+      return true;
+    });
+  });
+
   const showSkipOp = createMemo(() => {
     const op = skipOp();
     const t = current();
@@ -760,7 +779,7 @@ export function Player(props: Props) {
           }
         }}
       >
-        <For each={wyzieSubs()}>
+        <For each={allSubtitleTracks()}>
           {(track) => (
             <track
               kind="subtitles"

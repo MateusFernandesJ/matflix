@@ -220,29 +220,37 @@ struct WyzieScore {
     score: Option<f64>,
 }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct WyzieItem {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     format: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     language: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     release: String,
-    #[serde(default, rename = "fileName")]
+    #[serde(default, rename = "fileName", deserialize_with = "null_to_default")]
     file_name: String,
-    #[serde(default, rename = "isHearingImpaired")]
+    #[serde(default, rename = "isHearingImpaired", deserialize_with = "null_to_default")]
     is_hearing_impaired: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     ai: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     machine: bool,
-    #[serde(default, rename = "downloadCount")]
+    #[serde(default, rename = "downloadCount", deserialize_with = "null_to_default")]
     download_count: u64,
     #[serde(default)]
     rank: Option<WyzieScore>,
@@ -924,6 +932,16 @@ mod tests {
         assert!(converted.contains("00:00:04.000 --> 00:00:05.100"));
         assert!(!converted.contains("\n1\n"));
         assert!(normalize_to_webvtt("   \r\n ").is_none());
+    }
+
+    #[test]
+    fn wyzie_item_accepts_null_optional_fields() {
+        let raw = r#"[{"id":"1","url":"https://sub.wyzie.io/c/1?tok=a","format":"srt","language":"pt-BR","source":"charlie","release":null,"fileName":null,"downloadCount":null,"isHearingImpaired":false,"ai":false,"machine":false}]"#;
+        let items: Vec<WyzieItem> = serde_json::from_str(raw).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].release.is_empty());
+        assert!(items[0].file_name.is_empty());
+        assert_eq!(items[0].download_count, 0);
     }
 
     #[test]
