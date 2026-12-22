@@ -3048,6 +3048,14 @@
   white-space: nowrap;
 }
 
+.admin-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .admin-mono {
   font-family: var(--font-mono);
   font-size: 13px;

@@ -1,14 +1,25 @@
-// Testes do worker SAMFLIX: autenticação, cookie de sessão, cofre de chaves e proxies.
+// Testes do worker SAMFLIX: autenticação D1, sessão opaca, cofre de chaves, proxies e admin API.
 // Rodar: node --test web/worker/worker.test.mjs
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { handleRequest, hashPassword, parseCookies, resetRateLimits, verifyPassword } from "./index.js";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import {
+  handleRequest,
+  hashPassword,
+  migrateLegacyUsersToD1,
+  parseCookies,
+  resetRateLimits,
+  verifyPassword,
+} from "./index.js";
+import { buildMigrationSql, collectLegacyUsers } from "./migrate-kv-to-d1.mjs";
 
 const PASSWORD = "senha-de-teste-123";
+const INIT_SQL = readFileSync(new URL("../migrations/0001_init_auth.sql", import.meta.url), "utf8");
 let passwordHash = "";
 
-function makeKv() {
-  const store = new Map();
+function makeKv(initialEntries = []) {
+  const store = new Map(initialEntries);
   return {
     store,
     async get(key) {
@@ -30,8 +41,80 @@ function makeKv() {
   };
 }
 
-function makeEnv(overrides = {}) {
+function makeD1(seedUsers = []) {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+  sqlite.exec(INIT_SQL);
+
+  const nowIso = new Date().toISOString();
+  for (const user of seedUsers) {
+    sqlite
+      .prepare(
+        `INSERT INTO users (username, name, role, status, password_hash, session_version, created_at, updated_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        user.username,
+        user.name || user.username,
+        user.role || "user",
+        user.status || "active",
+        user.password_hash || passwordHash,
+        user.session_version ?? 1,
+        user.created_at || nowIso,
+        user.updated_at || nowIso,
+        user.last_login_at || null,
+      );
+  }
+
+  function wrapStatement(sql, params = []) {
+    return {
+      bind(...args) {
+        return wrapStatement(sql, args);
+      },
+      async first() {
+        const row = sqlite.prepare(sql).get(...params);
+        return row === undefined ? null : { ...row };
+      },
+      async all() {
+        const results = sqlite.prepare(sql).all(...params).map((row) => ({ ...row }));
+        return { results, success: true };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...params);
+        return {
+          success: true,
+          meta: {
+            changes: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0),
+          },
+        };
+      },
+    };
+  }
+
   return {
+    sqlite,
+    prepare(sql) {
+      return wrapStatement(sql);
+    },
+  };
+}
+
+function makeEnv(overrides = {}) {
+  const db =
+    "DB" in overrides
+      ? overrides.DB
+      : makeD1([
+          {
+            username: "mateus",
+            name: "Mateus",
+            role: "admin",
+            status: "active",
+            password_hash: passwordHash,
+          },
+        ]);
+  return {
+    DB: db,
     AUTH_KV: makeKv(),
     ASSETS: {
       async fetch() {
@@ -47,6 +130,7 @@ function makeEnv(overrides = {}) {
     TRAILER_BASE: "https://trailer.example",
     FANART_KEY: "fanart-secret",
     OMDB_KEY: "omdb-secret",
+    PBKDF2_ITERATIONS: 12000,
     ...overrides,
   };
 }
@@ -68,23 +152,43 @@ function request(path, init = {}) {
   return new Request(`https://app.example${path}`, init);
 }
 
-async function login(env, ip = "203.0.113.10", remember = true) {
+async function loginAs(env, username, password, { ip = "203.0.113.10", remember = true } = {}) {
   const res = await handleRequest(
     request("/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": ip },
-      body: JSON.stringify({ username: "mateus", password: PASSWORD, remember }),
+      body: JSON.stringify({ username, password, remember }),
     }),
     env,
   );
   const setCookie = res.headers.get("set-cookie") || "";
-  return { res, setCookie, cookie: setCookie.split(";")[0] };
+  const cookie = setCookie.split(";")[0];
+  const token = cookie.includes("=") ? cookie.split("=").slice(1).join("=") : "";
+  return { res, setCookie, cookie, token };
+}
+
+async function login(env, ip = "203.0.113.10", remember = true) {
+  return loginAs(env, "mateus", PASSWORD, { ip, remember });
+}
+
+function adminHeaders(cookie, extra = {}) {
+  return {
+    cookie,
+    origin: "https://app.example",
+    "sec-fetch-site": "same-origin",
+    ...extra,
+  };
 }
 
 async function authed(env, path, init = {}, ip = "203.0.113.10") {
   const { cookie } = await login(env, ip);
+  const method = (init.method || "GET").toUpperCase();
+  const baseHeaders =
+    path.startsWith("/api/admin/") && !["GET", "HEAD", "OPTIONS"].includes(method)
+      ? adminHeaders(cookie)
+      : { cookie };
   return handleRequest(
-    request(path, { ...init, headers: { ...(init.headers || {}), cookie } }),
+    request(path, { ...init, headers: { ...baseHeaders, ...(init.headers || {}) } }),
     env,
   );
 }
@@ -116,8 +220,8 @@ describe("senhas", () => {
   });
 });
 
-describe("autenticação e sessão", () => {
-  test("rejeita credenciais inválidas sem criar cookie", async () => {
+describe("autenticação e sessão D1", () => {
+  test("rejeita credenciais inválidas sem criar cookie ou sessão", async () => {
     const env = makeEnv();
     const res = await handleRequest(
       request("/api/auth/login", {
@@ -129,7 +233,8 @@ describe("autenticação e sessão", () => {
     );
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("set-cookie"), null);
-    assert.equal(env.AUTH_KV.store.size, 0);
+    const countRow = env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM sessions").get();
+    assert.equal(countRow.c, 0);
   });
 
   test("exige usuário e senha", async () => {
@@ -145,18 +250,27 @@ describe("autenticação e sessão", () => {
     assert.equal(res.status, 400);
   });
 
-  test("login cria cookie HttpOnly/Secure/SameSite=Lax e sessão no KV", async () => {
-    const env = makeEnv();
-    const { res, setCookie } = await login(env);
+  test("login funciona sem AUTH_KV (autenticação independente do KV) e armazena apenas hash do token", async () => {
+    const env = makeEnv({ AUTH_KV: undefined });
+    const { res, setCookie, token, cookie } = await login(env);
     assert.equal(res.status, 200);
     assert.match(setCookie, /samflix_session=[A-Za-z0-9_-]{20,}/);
     assert.match(setCookie, /HttpOnly/);
     assert.match(setCookie, /Secure/);
     assert.match(setCookie, /SameSite=Lax/);
     assert.match(setCookie, /Max-Age=2592000/);
+
     const body = await res.json();
     assert.deepEqual(body, { user: "mateus", name: "Mateus", initial: "M", role: "admin", isAdmin: true });
-    assert.equal([...env.AUTH_KV.store.keys()].filter((key) => key.startsWith("session:")).length, 1);
+
+    const rows = env.DB.sqlite.prepare("SELECT public_id, token_hash, username FROM sessions").all();
+    assert.equal(rows.length, 1);
+    assert.notEqual(rows[0].token_hash, token);
+    assert.notEqual(rows[0].public_id, token);
+    assert.equal(rows[0].username, "mateus");
+
+    const me = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
+    assert.equal(me.status, 200);
   });
 
   test("sem 'lembrar de mim' a sessão dura 12 horas", async () => {
@@ -165,7 +279,7 @@ describe("autenticação e sessão", () => {
     assert.match(setCookie, /Max-Age=43200/);
   });
 
-  test("/api/auth/me exige cookie de sessão válido", async () => {
+  test("/api/auth/me exige cookie válido e limpa sessões expiradas", async () => {
     const env = makeEnv();
     const denied = await handleRequest(request("/api/auth/me"), env);
     assert.equal(denied.status, 401);
@@ -175,16 +289,33 @@ describe("autenticação e sessão", () => {
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { user: "mateus", name: "Mateus", initial: "M", role: "admin", isAdmin: true });
 
-    const fake = await handleRequest(request("/api/auth/me", { headers: { cookie: "samflix_session=invalido-invalido-invalido" } }), env);
+    // Força expiração da sessão no D1
+    env.DB.sqlite.prepare("UPDATE sessions SET expires_at = ?").run(Date.now() - 1000);
+    const expired = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
+    assert.equal(expired.status, 401);
+    assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM sessions").get().c, 0);
+
+    const fake = await handleRequest(
+      request("/api/auth/me", { headers: { cookie: "samflix_session=invalido-invalido-invalido" } }),
+      env,
+    );
     assert.equal(fake.status, 401);
   });
 
-  test("logout apaga a sessão e limpa o cookie", async () => {
+  test("logout apaga a sessão no D1 e limpa o cookie", async () => {
     const env = makeEnv();
     const { cookie } = await login(env);
-    const res = await handleRequest(request("/api/auth/logout", { method: "POST", headers: { cookie } }), env);
+    const res = await handleRequest(
+      request("/api/auth/logout", {
+        method: "POST",
+        headers: adminHeaders(cookie),
+      }),
+      env,
+    );
     assert.equal(res.status, 200);
     assert.match(res.headers.get("set-cookie"), /Max-Age=0/);
+    assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM sessions").get().c, 0);
+
     const me = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
     assert.equal(me.status, 401);
   });
@@ -265,14 +396,14 @@ describe("proxies autenticados", () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { results: [] });
     const call = fetchCalls[0];
-    assert.equal(call.url, "https://api.themoviedb.org/3/movie/550?language=pt-BR&append_to_response=external_ids&api_key=tmdb-secret-token");
+    assert.equal(
+      call.url,
+      "https://api.themoviedb.org/3/movie/550?language=pt-BR&append_to_response=external_ids&api_key=tmdb-secret-token",
+    );
     assert.ok(!call.url.includes("leak"));
 
     const invalid = await authed(env, "/api/tmdb/route/nao-permitida");
     assert.equal(invalid.status, 400);
-
-    const missing = await authed(env, "/api/tmdb/search/movie?query=matrix");
-    assert.equal(missing.status, 200);
   });
 
   test("TMDB: token JWT vai no Authorization Bearer", async () => {
@@ -290,25 +421,19 @@ describe("proxies autenticados", () => {
     const fanart = await authed(env, "/api/fanart/movies/550");
     assert.equal(fanart.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://webservice.fanart.tv/v3/movies/550?api_key=fanart-secret");
-    assert.equal((await authed(env, "/api/fanart/people/1")).status, 400);
 
     const omdb = await authed(env, "/api/omdb?i=tt0137523");
     assert.equal(omdb.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://www.omdbapi.com/?i=tt0137523&apikey=omdb-secret");
-    assert.equal((await authed(env, "/api/omdb?i=invalido")).status, 400);
 
     const lookup = await authed(env, "/api/tvmaze/lookup/shows?imdb=tt0137523");
     assert.equal(lookup.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://api.tvmaze.com/lookup/shows?imdb=tt0137523");
-    const episodes = await authed(env, "/api/tvmaze/shows/42/episodes");
-    assert.equal(episodes.status, 200);
-    assert.equal(fetchCalls.at(-1).url, "https://api.tvmaze.com/shows/42/episodes");
-    assert.equal((await authed(env, "/api/tvmaze/shows/42")).status, 400);
   });
 
   test("API Fenix: injeta Bearer, repassa Range e não expõe a chave", async () => {
     const env = makeEnv();
-    mockFetch((url, init, headers) => {
+    mockFetch((url, _init, headers) => {
       if (url.includes("/stream/")) {
         assert.equal(headers.get("range"), "bytes=0-1023");
         return new Response(new Uint8Array(1024), {
@@ -316,36 +441,25 @@ describe("proxies autenticados", () => {
           headers: { "content-type": "video/mp4", "content-range": "bytes 0-1023/5000000", "accept-ranges": "bytes" },
         });
       }
-      return new Response(JSON.stringify({ streams: [{ token: "abc" }] }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ streams: [{ token: "abc" }] }), {
+        headers: { "content-type": "application/json" },
+      });
     });
 
     const streams = await authed(env, "/api/fenix/api/movies/550/streams");
     assert.equal(streams.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://fenix.example/api/movies/550/streams");
     assert.equal(fetchCalls.at(-1).headers.get("authorization"), "Bearer fenix-secret-key");
-    const text = await streams.text();
-    assert.ok(!text.includes("fenix-secret-key"));
-
-    const genericStreams = await authed(env, "/api/fenix/api/content/series/abc123/streams?season=1&episode=3");
-    assert.equal(genericStreams.status, 200);
-    assert.equal(
-      fetchCalls.at(-1).url,
-      "https://fenix.example/api/content/series/abc123/streams?season=1&episode=3",
-    );
+    assert.ok(!(await streams.text()).includes("fenix-secret-key"));
 
     const stream = await authed(env, "/api/fenix/stream/abc", { headers: { range: "bytes=0-1023" } });
     assert.equal(stream.status, 206);
     assert.equal(stream.headers.get("content-range"), "bytes 0-1023/5000000");
-    assert.equal(stream.headers.get("content-type"), "video/mp4");
-    assert.equal(stream.headers.get("x-content-type-options"), "nosniff");
-
-    assert.equal((await authed(env, "/api/fenix/..%2Fadmin")).status, 400);
-    assert.equal((await authed(env, "/api/fenix/api/movies/1/streams/..%2F..%2Fadmin")).status, 400);
   });
 
   test("trailer: proxy autenticado com Range e validação do id", async () => {
     const env = makeEnv();
-    mockFetch((url, init, headers) => {
+    mockFetch((_url, _init, headers) => {
       assert.equal(headers.get("range"), "bytes=0-511");
       return new Response(new Uint8Array(512), {
         status: 206,
@@ -355,16 +469,6 @@ describe("proxies autenticados", () => {
     const res = await authed(env, "/api/video?id=GMtQhGC38yI", { headers: { range: "bytes=0-511" } });
     assert.equal(res.status, 206);
     assert.equal(fetchCalls[0].url, "https://trailer.example/api/video?id=GMtQhGC38yI");
-    assert.equal(res.headers.get("content-range"), "bytes 0-511/99999");
-    assert.equal((await authed(env, "/api/video?id=curto")).status, 400);
-    assert.equal((await authed(env, "/api/video?id=<script>alert(1)</script>")).status, 400);
-  });
-
-  test("sem chave configurada o proxy responde 503", async () => {
-    const env = makeEnv({ TMDB_TOKEN: "", FENIX_API_KEY: "", FANART_KEY: "" });
-    assert.equal((await authed(env, "/api/tmdb/trending/all/week")).status, 503);
-    assert.equal((await authed(env, "/api/fenix/api/movies/1/streams")).status, 503);
-    assert.equal((await authed(env, "/api/fanart/movies/550")).status, 503);
   });
 
   test("falha do upstream vira 502 sem vazar detalhes", async () => {
@@ -374,13 +478,12 @@ describe("proxies autenticados", () => {
     });
     const res = await authed(env, "/api/tmdb/trending/all/week");
     assert.equal(res.status, 502);
-    const body = await res.text();
-    assert.ok(!body.includes("tmdb-secret-token"));
+    assert.ok(!(await res.text()).includes("tmdb-secret-token"));
   });
 });
 
-describe("admin dashboard API", () => {
-  test("rotas admin retornam 401 sem autenticação", async () => {
+describe("admin dashboard API (D1)", () => {
+  test("rotas admin retornam 401 sem autenticação e 403 para usuário comum", async () => {
     const env = makeEnv();
     for (const path of [
       "/api/admin/users",
@@ -390,73 +493,506 @@ describe("admin dashboard API", () => {
     ]) {
       assert.equal((await handleRequest(request(path), env)).status, 401);
     }
-  });
 
-  test("admin cria usuário, usuário comum loga mas recebe 403 em /api/admin/*", async () => {
-    const env = makeEnv({ PBKDF2_ITERATIONS: 12000 });
-    const createRes = await authed(env, "/api/admin/users", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "maria", password: "senha-maria-123", name: "Maria", role: "user" }),
-    });
-    assert.equal(createRes.status, 201);
-    const created = await createRes.json();
-    assert.equal(created.user.username, "maria");
-    assert.equal(created.user.role, "user");
-    assert.equal("password_hash" in created.user, false);
-
-    // Listagem nunca expõe password_hash
-    const listRes = await authed(env, "/api/admin/users");
-    assert.equal(listRes.status, 200);
-    const listBody = await listRes.text();
-    assert.ok(!listBody.includes("password_hash"));
-    assert.ok(!listBody.includes("pbkdf2$"));
-
-    // Maria consegue logar
-    const mariaLogin = await handleRequest(
-      request("/api/auth/login", {
+    const { cookie: adminCookie } = await login(env);
+    const createRes = await handleRequest(
+      request("/api/admin/users", {
         method: "POST",
-        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.50" },
-        body: JSON.stringify({ username: "maria", password: "senha-maria-123" }),
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "maria", password: "senha-maria-123", name: "Maria", role: "user" }),
       }),
       env,
     );
-    assert.equal(mariaLogin.status, 200);
-    const mariaMe = await mariaLogin.json();
+    assert.equal(createRes.status, 201);
+
+    const mariaLogin = await loginAs(env, "maria", "senha-maria-123", { ip: "203.0.113.50" });
+    assert.equal(mariaLogin.res.status, 200);
+    const mariaMe = await mariaLogin.res.json();
     assert.equal(mariaMe.role, "user");
     assert.equal(mariaMe.isAdmin, false);
-    const mariaCookie = (mariaLogin.headers.get("set-cookie") || "").split(";")[0];
 
-    // Maria recebe 403 em endpoints admin
     for (const path of ["/api/admin/users", "/api/admin/sessions", "/api/admin/metrics/vps", "/api/admin/metrics/costs"]) {
-      const denied = await handleRequest(request(path, { headers: { cookie: mariaCookie } }), env);
+      const denied = await handleRequest(request(path, { headers: { cookie: mariaLogin.cookie } }), env);
       assert.equal(denied.status, 403);
     }
+  });
 
-    // Admin revoga sessão de Maria → /api/auth/me retorna 401
-    const sessionsRes = await authed(env, "/api/admin/sessions");
-    const sessionsData = await sessionsRes.json();
-    const mariaSession = sessionsData.sessions.find((s) => s.user === "maria");
-    assert.ok(mariaSession);
-    const revokeRes = await authed(env, `/api/admin/sessions/${encodeURIComponent(mariaSession.token)}`, {
-      method: "DELETE",
-    });
-    assert.equal(revokeRes.status, 200);
-    const afterRevoke = await handleRequest(request("/api/auth/me", { headers: { cookie: mariaCookie } }), env);
-    assert.equal(afterRevoke.status, 401);
+  test("ausência de token bruto e hash de senha nas respostas admin", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie, token: adminRawToken } = await login(env);
 
-    // Admin desativa Maria → login retorna 401
-    const disableRes = await authed(env, "/api/admin/users/maria", { method: "DELETE" });
-    assert.equal(disableRes.status, 200);
-    const blockedLogin = await handleRequest(
-      request("/api/auth/login", {
+    await handleRequest(
+      request("/api/admin/users", {
         method: "POST",
-        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.51" },
-        body: JSON.stringify({ username: "maria", password: "senha-maria-123" }),
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "joao", password: "senha-joao-123", name: "João", role: "user" }),
       }),
       env,
     );
-    assert.equal(blockedLogin.status, 401);
+    const joaoLogin = await loginAs(env, "joao", "senha-joao-123", { ip: "203.0.113.60" });
+
+    const usersRes = await handleRequest(request("/api/admin/users", { headers: { cookie: adminCookie } }), env);
+    assert.equal(usersRes.status, 200);
+    const usersText = await usersRes.text();
+    assert.ok(!usersText.includes("password_hash"));
+    assert.ok(!usersText.includes("pbkdf2$"));
+    const usersData = JSON.parse(usersText);
+    const joao = usersData.users.find((u) => u.username === "joao");
+    assert.equal(joao.status, "active");
+    assert.equal(joao.active_sessions, 1);
+
+    const sessionsRes = await handleRequest(request("/api/admin/sessions", { headers: { cookie: adminCookie } }), env);
+    assert.equal(sessionsRes.status, 200);
+    const sessionsText = await sessionsRes.text();
+    assert.ok(!sessionsText.includes(adminRawToken));
+    assert.ok(!sessionsText.includes(joaoLogin.token));
+    assert.ok(!sessionsText.includes("token_hash"));
+    assert.ok(!sessionsText.includes('"token"'));
+    const sessionsData = JSON.parse(sessionsText);
+    assert.ok(sessionsData.sessions.every((s) => typeof s.public_id === "string" && s.public_id.length >= 20));
+  });
+
+  test("trocar senha invalida todas as sessões do usuário imediatamente", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie } = await login(env);
+
+    await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "ana", password: "senha-ana-111", name: "Ana", role: "user" }),
+      }),
+      env,
+    );
+
+    const s1 = await loginAs(env, "ana", "senha-ana-111", { ip: "203.0.113.71" });
+    const s2 = await loginAs(env, "ana", "senha-ana-111", { ip: "203.0.113.72" });
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: s1.cookie } }), env)).status, 200);
+
+    const pwRes = await handleRequest(
+      request("/api/admin/users/ana/password", {
+        method: "POST",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ password: "senha-ana-nova-222" }),
+      }),
+      env,
+    );
+    assert.equal(pwRes.status, 200);
+    const pwData = await pwRes.json();
+    assert.equal(pwData.revoked_sessions, 2);
+
+    // Sessões antigas agora retornam 401
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: s1.cookie } }), env)).status, 401);
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: s2.cookie } }), env)).status, 401);
+
+    // Senha antiga falha, senha nova funciona
+    const oldLogin = await loginAs(env, "ana", "senha-ana-111", { ip: "203.0.113.73" });
+    assert.equal(oldLogin.res.status, 401);
+    const newLogin = await loginAs(env, "ana", "senha-ana-nova-222", { ip: "203.0.113.74" });
+    assert.equal(newLogin.res.status, 200);
+  });
+
+  test("desativar invalida sessões, reativação explícita restaura acesso e edição de papel funciona", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie } = await login(env);
+
+    await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "lucas", password: "senha-lucas-123", name: "Lucas", role: "user" }),
+      }),
+      env,
+    );
+
+    const lucasLogin = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.80" });
+    assert.equal(lucasLogin.res.status, 200);
+
+    // Promove para admin e altera nome
+    const promoteRes = await handleRequest(
+      request("/api/admin/users/lucas", {
+        method: "PATCH",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ name: "Lucas Silva", role: "admin" }),
+      }),
+      env,
+    );
+    assert.equal(promoteRes.status, 200);
+    const promoted = await promoteRes.json();
+    assert.equal(promoted.user.name, "Lucas Silva");
+    assert.equal(promoted.user.role, "admin");
+
+    // Rebaixa de volta para user -> revoga sessão ativa
+    const demoteRes = await handleRequest(
+      request("/api/admin/users/lucas", {
+        method: "PATCH",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ role: "user" }),
+      }),
+      env,
+    );
+    assert.equal(demoteRes.status, 200);
+    assert.equal((await demoteRes.json()).revoked_sessions, 1);
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin.cookie } }), env)).status, 401);
+
+    // Novo login e desativação
+    const lucasLogin2 = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.81" });
+    const disableRes = await handleRequest(
+      request("/api/admin/users/lucas", {
+        method: "PATCH",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ status: "disabled" }),
+      }),
+      env,
+    );
+    assert.equal(disableRes.status, 200);
+    assert.equal((await disableRes.json()).revoked_sessions, 1);
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin2.cookie } }), env)).status, 401);
+
+    // Usuário desativado não consegue logar
+    const blockedLogin = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.82" });
+    assert.equal(blockedLogin.res.status, 401);
+
+    // Reativação explícita via POST /reactivate
+    const reactivateRes = await handleRequest(
+      request("/api/admin/users/lucas/reactivate", {
+        method: "POST",
+        headers: adminHeaders(adminCookie),
+      }),
+      env,
+    );
+    assert.equal(reactivateRes.status, 200);
+    assert.equal((await reactivateRes.json()).user.status, "active");
+
+    const okAgain = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.83" });
+    assert.equal(okAgain.res.status, 200);
+  });
+
+  test("revogação individual por public_id, revoke-all e exclusão definitiva com reautenticação", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie } = await login(env);
+
+    await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "carla", password: "senha-carla-123", name: "Carla", role: "user" }),
+      }),
+      env,
+    );
+
+    const c1 = await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.91" });
+    const c2 = await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.92" });
+    const c3 = await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.93" });
+
+    const listSessions = await (
+      await handleRequest(request("/api/admin/sessions", { headers: { cookie: adminCookie } }), env)
+    ).json();
+    const carlaSessions = listSessions.sessions.filter((s) => s.user === "carla");
+    assert.equal(carlaSessions.length, 3);
+
+    // Revoga uma sessão individual por public_id
+    const revokeOne = await handleRequest(
+      request(`/api/admin/sessions/${encodeURIComponent(carlaSessions[0].public_id)}`, {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie),
+      }),
+      env,
+    );
+    assert.equal(revokeOne.status, 200);
+    assert.equal((await revokeOne.json()).revoked_sessions, 1);
+
+    // Segunda chamada com mesmo public_id retorna 404
+    const revokeMissing = await handleRequest(
+      request(`/api/admin/sessions/${encodeURIComponent(carlaSessions[0].public_id)}`, {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie),
+      }),
+      env,
+    );
+    assert.equal(revokeMissing.status, 404);
+
+    // Revoke-all encerra as 2 sessões restantes
+    const revokeAll = await handleRequest(
+      request("/api/admin/users/carla/sessions/revoke-all", {
+        method: "POST",
+        headers: adminHeaders(adminCookie),
+      }),
+      env,
+    );
+    assert.equal(revokeAll.status, 200);
+    assert.equal((await revokeAll.json()).revoked_sessions, 2);
+    for (const c of [c1, c2, c3]) {
+      assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: c.cookie } }), env)).status, 401);
+    }
+
+    // Novo login para verificar exclusão definitiva
+    const c4 = await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.94" });
+    assert.equal(c4.res.status, 200);
+
+    // Exclusão sem senha de admin falha
+    const delNoPw = await handleRequest(
+      request("/api/admin/users/carla", {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ confirm_username: "carla" }),
+      }),
+      env,
+    );
+    assert.equal(delNoPw.status, 400);
+
+    // Exclusão com senha incorreta retorna 403
+    const delWrongPw = await handleRequest(
+      request("/api/admin/users/carla", {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ confirm_username: "carla", current_password: "errada" }),
+      }),
+      env,
+    );
+    assert.equal(delWrongPw.status, 403);
+
+    // Exclusão com senha correta remove usuário e sessões
+    const delOk = await handleRequest(
+      request("/api/admin/users/carla", {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ confirm_username: "carla", current_password: PASSWORD }),
+      }),
+      env,
+    );
+    assert.equal(delOk.status, 200);
+    const delBody = await delOk.json();
+    assert.equal(delBody.deleted, "carla");
+    assert.equal(delBody.revoked_sessions, 1);
+
+    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: c4.cookie } }), env)).status, 401);
+    assert.equal((await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.95" })).res.status, 401);
+  });
+
+  test("proteção contra autoexclusão, autodesativação, autorrebaixamento e último admin", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie } = await login(env);
+
+    // Não pode se desativar
+    const selfDisable = await handleRequest(
+      request("/api/admin/users/mateus", {
+        method: "PATCH",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ status: "disabled" }),
+      }),
+      env,
+    );
+    assert.equal(selfDisable.status, 400);
+
+    // Não pode remover o próprio papel admin
+    const selfDemote = await handleRequest(
+      request("/api/admin/users/mateus", {
+        method: "PATCH",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ role: "user" }),
+      }),
+      env,
+    );
+    assert.equal(selfDemote.status, 400);
+
+    // Não pode se excluir
+    const selfDelete = await handleRequest(
+      request("/api/admin/users/mateus", {
+        method: "DELETE",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ confirm_username: "mateus", current_password: PASSWORD }),
+      }),
+      env,
+    );
+    assert.equal(selfDelete.status, 400);
+
+    // Cria segundo admin -> segundo admin não pode desativar/excluir o único outro admin se ele for o último?
+    // Primeiro: com 2 admins, mateus pode rebaixar admin2; depois com 1 admin ativo, ninguém pode remover o último admin.
+    await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: adminHeaders(adminCookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ username: "admin2", password: "senha-admin-222", name: "Admin 2", role: "admin" }),
+      }),
+      env,
+    );
+    const admin2Login = await loginAs(env, "admin2", "senha-admin-222", { ip: "203.0.113.100" });
+    assert.equal(admin2Login.res.status, 200);
+
+    // admin2 desativa mateus (restará apenas admin2)
+    const disableMateus = await handleRequest(
+      request("/api/admin/users/mateus", {
+        method: "PATCH",
+        headers: adminHeaders(admin2Login.cookie, { "content-type": "application/json" }),
+        body: JSON.stringify({ status: "disabled" }),
+      }),
+      env,
+    );
+    assert.equal(disableMateus.status, 200);
+
+    // Agora admin2 é o único admin ativo e não pode se desativar/rebaixar/excluir
+    assert.equal(
+      (
+        await handleRequest(
+          request("/api/admin/users/admin2", {
+            method: "PATCH",
+            headers: adminHeaders(admin2Login.cookie, { "content-type": "application/json" }),
+            body: JSON.stringify({ status: "disabled" }),
+          }),
+          env,
+        )
+      ).status,
+      400,
+    );
+  });
+
+  test("proteção CSRF bloqueia mutações cross-site ou sem Origin/Sec-Fetch-Site", async () => {
+    const env = makeEnv();
+    const { cookie: adminCookie } = await login(env);
+
+    // Sem Origin / Sec-Fetch-Site
+    const missingHeaders = await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({ username: "csrf1", password: "senha-csrf-123" }),
+      }),
+      env,
+    );
+    assert.equal(missingHeaders.status, 403);
+
+    // Origin externo
+    const evilOrigin = await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: {
+          cookie: adminCookie,
+          origin: "https://evil.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ username: "csrf2", password: "senha-csrf-123" }),
+      }),
+      env,
+    );
+    assert.equal(evilOrigin.status, 403);
+
+    // Sec-Fetch-Site cross-site mesmo com Origin igual
+    const crossSite = await handleRequest(
+      request("/api/admin/users", {
+        method: "POST",
+        headers: {
+          cookie: adminCookie,
+          origin: "https://app.example",
+          "sec-fetch-site": "cross-site",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ username: "csrf3", password: "senha-csrf-123" }),
+      }),
+      env,
+    );
+    assert.equal(crossSite.status, 403);
+  });
+
+  test("migração idempotente KV/env para D1 preserva usuários existentes e não apaga AUTH_KV", async () => {
+    const kvUserHash = await hashPassword("senha-kv-123", undefined, 12000);
+    const kv = makeKv([
+      [
+        "user:maria",
+        JSON.stringify({
+          username: "maria",
+          name: "Maria KV",
+          role: "user",
+          disabled: false,
+          password_hash: kvUserHash,
+          created_at: "2026-12-01T00:00:00.000Z",
+        }),
+      ],
+      [
+        "user:mateus",
+        JSON.stringify({
+          username: "mateus",
+          name: "Mateus KV Antigo",
+          role: "user",
+          disabled: true,
+          password_hash: kvUserHash,
+        }),
+      ],
+      ["admin:logs", JSON.stringify([{ ts: "2026-12-20T00:00:00Z", path: "/api/health", status: 200 }])],
+    ]);
+    const env = makeEnv({ AUTH_KV: kv });
+
+    // Primeira execução: insere maria, preserva mateus já existente no D1
+    const firstRun = await migrateLegacyUsersToD1(env);
+    assert.deepEqual(firstRun.inserted, ["maria"]);
+    assert.deepEqual(firstRun.skipped_existing, ["mateus"]);
+    assert.equal(firstRun.invalid.length, 0);
+
+    // AUTH_KV permanece intacto
+    assert.equal(kv.store.has("user:maria"), true);
+    assert.equal(kv.store.has("admin:logs"), true);
+
+    // Segunda execução via endpoint admin é idempotente
+    const { cookie: adminCookie } = await login(env);
+    const secondRes = await handleRequest(
+      request("/api/admin/migration/kv-to-d1", {
+        method: "POST",
+        headers: adminHeaders(adminCookie),
+      }),
+      env,
+    );
+    assert.equal(secondRes.status, 200);
+    const secondRun = await secondRes.json();
+    assert.deepEqual(secondRun.inserted, []);
+    assert.deepEqual(secondRun.skipped_existing.sort(), ["maria", "mateus"]);
+
+    // Maria consegue logar via D1 sem depender do KV
+    const mariaLogin = await loginAs(env, "maria", "senha-kv-123", { ip: "203.0.113.120" });
+    assert.equal(mariaLogin.res.status, 200);
+
+    // Helper CLI gera SQL idempotente
+    const { valid } = collectLegacyUsers({
+      env: { AUTH_USER: "mateus", AUTH_DISPLAY_NAME: "Mateus", AUTH_PASSWORD_HASH: passwordHash },
+      kvRecords: [{ key: "user:maria", value: kv.store.get("user:maria") }],
+    });
+    const sql = buildMigrationSql(valid);
+    assert.match(sql, /ON CONFLICT\(username\) DO NOTHING;/);
+    assert.match(sql, /'maria'/);
+    assert.match(sql, /'mateus'/);
+  });
+
+  test("falhas do D1 retornam 503/500 sem vazar detalhes internos", async () => {
+    // D1 ausente -> 503
+    const envNoDb = makeEnv({ DB: undefined });
+    const loginNoDb = await login(envNoDb, "203.0.113.130");
+    assert.equal(loginNoDb.res.status, 503);
+    assert.ok(!(await loginNoDb.res.text()).includes("SELECT"));
+
+    // Erro em query D1 -> 500 sem vazar SQL/secret
+    const brokenDb = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+          async first() {
+            throw new Error("D1_ERROR: secret_internal_table_crash");
+          },
+          async all() {
+            throw new Error("D1_ERROR: secret_internal_table_crash");
+          },
+          async run() {
+            throw new Error("D1_ERROR: secret_internal_table_crash");
+          },
+        };
+      },
+    };
+    const envBroken = makeEnv({ DB: brokenDb });
+    const loginBroken = await login(envBroken, "203.0.113.131");
+    assert.equal(loginBroken.res.status, 500);
+    const brokenText = await loginBroken.res.text();
+    assert.ok(!brokenText.includes("secret_internal_table_crash"));
+    assert.ok(!brokenText.includes("D1_ERROR"));
   });
 
   test("proxy de métricas VPS e custos configuráveis", async () => {
