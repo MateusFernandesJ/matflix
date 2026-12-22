@@ -192,21 +192,6 @@ export function Player(props: Props) {
   let playIntent = 0;
   let isClosing = false;
 
-  const cacheLabel = createMemo(() => {
-    switch (cacheStatus()) {
-      case "checking":
-        return "cache: consultando";
-      case "hit":
-        return "cache: ativo";
-      case "partial":
-        return "cache: parcial";
-      case "origin":
-        return "cache: origem";
-      default:
-        return "";
-    }
-  });
-
   const allSubtitleTracks = createMemo(() => {
     const embedded = (props.stream.subtitles || []).map((t) => ({
       vtt_url: t.url,
@@ -1332,10 +1317,6 @@ export function Player(props: Props) {
           {/* Center Title */}
           <div class="player-now-playing">
             <span class="player-now-playing__title">{props.title}</span>
-            <span class="player-now-playing__sub">
-              {episodeBadge()}
-              {cacheLabel() ? ` · ${cacheLabel()}` : ""}
-            </span>
           </div>
 
           {/* Right */}
