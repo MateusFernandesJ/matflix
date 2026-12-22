@@ -1148,7 +1148,10 @@ export function Player(props: Props) {
             class="center-play nav-item focusable"
             classList={{ "is-hidden": !showChrome() }}
             aria-label={playing() ? "Pausar reprodução" : "Continuar reprodução"}
-            onClick={togglePlay}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlay();
+            }}
           >
             <Show when={playing()} fallback={<PlayIcon size={40} />}>
               <PauseIcon size={40} />
@@ -1219,7 +1222,10 @@ export function Player(props: Props) {
               type="button"
               class="player-ctrl player-ctrl--primary nav-item focusable"
               aria-label={playing() ? "Pausar" : "Reproduzir"}
-              onClick={togglePlay}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlay();
+              }}
             >
               <Show when={playing()} fallback={<PlayIcon size={22} />}>
                 <PauseIcon size={22} />
