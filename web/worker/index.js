@@ -763,7 +763,7 @@ async function proxyTrailer(request, env, url) {
   return streamResponse(response, request.method);
 }
 
-async function proxyFenix(request, env, url) {
+async function proxyFenix(request, env, url, session) {
   if (!methodAllowed(request, ["GET", "HEAD", "POST"])) return methodNotAllowed("GET, HEAD, POST");
   if (!env.FENIX_API_KEY) return jsonResponse({ error: "API de vídeo não configurada." }, 503);
   const rest = url.pathname.slice("/api/fenix".length) || "/";
@@ -773,6 +773,7 @@ async function proxyFenix(request, env, url) {
   const base = String(env.FENIX_BASE || "https://api.ascenda.digital").replace(/\/$/, "");
   const headers = {
     Authorization: `Bearer ${String(env.FENIX_API_KEY).trim()}`,
+    "X-Fenix-User": normalizeUsername(session?.user || ""),
     accept: request.headers.get("accept") || "*/*",
   };
   const range = request.headers.get("range");
@@ -781,12 +782,17 @@ async function proxyFenix(request, env, url) {
   if (contentType && request.method !== "GET" && request.method !== "HEAD") {
     headers["content-type"] = contentType;
   }
-  const timeoutMs = rest.startsWith("/stream/") ? 45000 : 15000;
+  // Never trust ?user= sent by the browser; user identity comes strictly from session cookie -> X-Fenix-User.
+  const upstreamParams = new URLSearchParams(url.search);
+  upstreamParams.delete("user");
+  const upstreamQuery = upstreamParams.toString();
+  const targetUrl = `${base}${rest}${upstreamQuery ? `?${upstreamQuery}` : ""}`;
+  const timeoutMs = rest.startsWith("/stream/") || rest.startsWith("/api/cache/segment/") ? 45000 : 15000;
   const fetchInit = { method: request.method, headers };
   if (request.method !== "GET" && request.method !== "HEAD") {
     fetchInit.body = request.body;
   }
-  const { response, error } = await safeFetch(`${base}${rest}${url.search}`, fetchInit, timeoutMs);
+  const { response, error } = await safeFetch(targetUrl, fetchInit, timeoutMs);
   if (error) return jsonResponse({ error: "Falha ao contatar a API de vídeo." }, 502);
   if (!response.ok) {
     return jsonResponse({ error: `API de vídeo respondeu ${response.status}.` }, response.status === 404 ? 404 : 502);
@@ -806,7 +812,7 @@ async function proxyFenix(request, env, url) {
       headers,
     });
   }
-  return streamResponse(response, request.method, cacheStatus);
+  return streamResponse(response, request.method);
 }
 
 function parseCost(value) {
@@ -1396,7 +1402,7 @@ async function handleApi(request, env, url) {
     if (path === "/api/omdb") return proxyOmdb(request, env, url);
     if (path.startsWith("/api/tvmaze/")) return proxyTvmaze(request, env, url);
     if (path === "/api/video" || path === "/api/thumb") return proxyTrailer(request, env, url);
-    if (path.startsWith("/api/fenix/")) return proxyFenix(request, env, url);
+    if (path.startsWith("/api/fenix/")) return proxyFenix(request, env, url, session);
     return jsonResponse({ error: "Rota não encontrada." }, 404);
   } catch (error) {
     if (error instanceof D1UnavailableError) {

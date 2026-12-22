@@ -446,15 +446,25 @@ describe("proxies autenticados", () => {
       });
     });
 
-    const streams = await authed(env, "/api/fenix/api/movies/550/streams");
+    const streams = await authed(env, "/api/fenix/api/movies/550/streams?user=spoofed");
     assert.equal(streams.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://fenix.example/api/movies/550/streams");
     assert.equal(fetchCalls.at(-1).headers.get("authorization"), "Bearer fenix-secret-key");
+    assert.equal(fetchCalls.at(-1).headers.get("x-fenix-user"), "mateus");
     assert.ok(!(await streams.text()).includes("fenix-secret-key"));
 
     const stream = await authed(env, "/api/fenix/stream/abc", { headers: { range: "bytes=0-1023" } });
     assert.equal(stream.status, 206);
     assert.equal(stream.headers.get("content-range"), "bytes 0-1023/5000000");
+
+    const cacheFill = await authed(env, "/api/fenix/api/cache/fill/tok123?user=attacker", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ position_seconds: 300, duration_seconds: 7200 }),
+    });
+    assert.equal(cacheFill.status, 200);
+    assert.equal(fetchCalls.at(-1).url, "https://fenix.example/api/cache/fill/tok123");
+    assert.equal(fetchCalls.at(-1).headers.get("x-fenix-user"), "mateus");
   });
 
   test("trailer: proxy autenticado com Range e validação do id", async () => {

@@ -116,8 +116,6 @@ pub struct StreamQuery {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    user: Option<String>,
-    #[serde(default)]
     season: Option<i32>,
     #[serde(default)]
     episode: Option<i32>,
@@ -283,7 +281,7 @@ async fn resolve_content_streams(
     };
 
     let sqid = encode_content_id(effective_kind, item_id)?;
-    let user = UserScope::from_headers_and_query(headers, q.user.as_deref());
+    let user = UserScope::from_headers(headers);
     let (season, episode) = unit.as_season_episode();
     let is_episodic = matches!(unit, PlaybackUnit::Episodic { .. });
     let r2_kind = effective_kind.spec().r2_kind.unwrap_or(MediaKind::Movie);
@@ -805,16 +803,6 @@ pub async fn stream_proxy(
     }
     let mut sel = state.db.get_selection(&token)?.ok_or(AppError::NotFound)?;
 
-    if state.r2_cache.is_enabled() {
-        if let Some(rec) = state.r2_cache.resolve_by_stream_token(&token)? {
-            let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            return state
-                .r2_cache
-                .serve_stream(rec, method, range_header, None, origin_ctx(&state))
-                .await;
-        }
-    }
-
     // Refresh bot file reference before it expires (bot references are short lived).
     if now_secs().saturating_sub(sel.created_at as u64) > 1800 {
         if let Some(tg) = state.tg.clone() {
@@ -916,15 +904,6 @@ pub async fn ext_stream_proxy(
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
     }
-    if state.r2_cache.is_enabled() {
-        if let Some(rec) = state.r2_cache.resolve_by_stream_token(&token)? {
-            let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            return state
-                .r2_cache
-                .serve_stream(rec, method, range_header, None, origin_ctx(&state))
-                .await;
-        }
-    }
     let ext = state
         .ext_streams
         .get(&token)
@@ -993,10 +972,12 @@ pub async fn hls_stream_proxy(
     Path(token): Path<String>,
     Query(q): Query<HlsQuery>,
     method: Method,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
     }
+    let user = UserScope::from_headers(&headers);
     let ext = state
         .ext_streams
         .get(&token)
@@ -1022,7 +1003,7 @@ pub async fn hls_stream_proxy(
     {
         if let Some(hit_resp) = state
             .r2_cache
-            .try_serve_hls_hit(&token, &target_url, method.clone())
+            .try_serve_hls_hit(&token, &user, &target_url, method.clone())
             .await
         {
             return Ok(hit_resp);
@@ -1149,6 +1130,7 @@ pub async fn hls_stream_proxy(
     if is_signed_segment && state.r2_cache.is_enabled() {
         state.r2_cache.spawn_fill_hls_segment(
             &token,
+            &user,
             target_url.clone(),
             ext.referer.clone(),
             ext.origin.clone(),
@@ -1233,8 +1215,6 @@ pub async fn vtt_stream_proxy(
 pub struct CacheQuery {
     #[serde(default)]
     segment: Option<u64>,
-    #[serde(default)]
-    user: Option<String>,
 }
 
 pub async fn cache_availability(
@@ -1243,7 +1223,7 @@ pub async fn cache_availability(
     Query(q): Query<CacheQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let user = UserScope::from_headers(&headers);
     let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let avail = state.r2_cache.availability(&rec, range_header, q.segment)?;
@@ -1271,7 +1251,7 @@ pub async fn cache_segment(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let user = UserScope::from_headers(&headers);
     let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     state
@@ -1287,7 +1267,7 @@ pub async fn cache_fill(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
+    let user = UserScope::from_headers(&headers);
     let rec = state.r2_cache.resolve_stream_for_user(&token, &user)?;
     let req: FillRequest = if body.is_empty() {
         FillRequest {
@@ -1635,6 +1615,377 @@ mod tests {
         assert_eq!(seg_resp.headers().get("X-Cache-Status").unwrap(), "HIT");
         let seg_bytes = seg_resp.bytes().await.unwrap();
         assert_eq!(seg_bytes.as_ref(), &payload[2048..4096]);
+
+        // Spoofing ?user=alice without X-Fenix-User must NOT bypass isolation.
+        let spoof_resp = http
+            .get(format!(
+                "http://{api_addr}/api/cache/availability/{cache_token}?user=alice"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof_resp.status(), StatusCode::NOT_FOUND);
+
+        let spoof_bob_resp = http
+            .get(format!(
+                "http://{api_addr}/api/cache/availability/{cache_token}?user=alice"
+            ))
+            .header("X-Fenix-User", "bob")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spoof_bob_resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn exit_clip_fill_and_hls_cache_enforce_user_isolation() {
+        use axum::routing::{get, post, put};
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        let payload: Vec<u8> = (0..200_000).map(|i| (i % 181) as u8).collect();
+        let origin_payload = Arc::new(payload.clone());
+        let hls_playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n";
+        let origin_app = axum::Router::new()
+            .route(
+                "/movie.mp4",
+                get({
+                    let p = origin_payload.clone();
+                    move |headers: HeaderMap| {
+                        let p = p.clone();
+                        async move {
+                            let total = p.len() as u64;
+                            if let Some(rh) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                                if let RangeParse::Single(r) = parse_range(Some(rh), total) {
+                                    let slice = p[r.start as usize..=r.end as usize].to_vec();
+                                    return Response::builder()
+                                        .status(StatusCode::PARTIAL_CONTENT)
+                                        .header(header::CONTENT_LENGTH, slice.len().to_string())
+                                        .header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", r.start, r.end, total))
+                                        .body(Body::from(slice))
+                                        .unwrap();
+                                }
+                            }
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_LENGTH, total.to_string())
+                                .body(Body::from((*p).clone()))
+                                .unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/anime/master.m3u8",
+                get(move || async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                        .body(Body::from(hls_playlist))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/anime/seg0.ts",
+                get(|| async {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "video/mp2t")
+                        .header(header::CONTENT_LENGTH, "1024")
+                        .body(Body::from(vec![0x47u8; 1024]))
+                        .unwrap()
+                }),
+            );
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(origin_listener, origin_app).await;
+        });
+
+        let r2_objs: Arc<RwLock<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::new(RwLock::new(std::collections::HashMap::new()));
+        let r2_app = axum::Router::new().route(
+            "/{bucket}/{*key}",
+            put({
+                let objs = r2_objs.clone();
+                move |Path((b, k)): Path<(String, String)>, body: Bytes| {
+                    let objs = objs.clone();
+                    async move {
+                        objs.write().await.insert(format!("{b}/{k}"), body.to_vec());
+                        StatusCode::OK
+                    }
+                }
+            })
+            .get({
+                let objs = r2_objs.clone();
+                move |Path((b, k)): Path<(String, String)>, headers: HeaderMap| {
+                    let objs = objs.clone();
+                    async move {
+                        let map = objs.read().await;
+                        let Some(data) = map.get(&format!("{b}/{k}")) else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        let total = data.len() as u64;
+                        if let Some(rh) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                            if let RangeParse::Single(r) = parse_range(Some(rh), total) {
+                                let slice = data[r.start as usize..=r.end as usize].to_vec();
+                                return Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                                    .header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", r.start, r.end, total))
+                                    .body(Body::from(slice))
+                                    .unwrap();
+                            }
+                        }
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, total.to_string())
+                            .body(Body::from(data.clone()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let r2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let r2_addr = r2_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(r2_listener, r2_app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "fenix_api_clip_test_{}",
+            crate::r2_cache::new_opaque_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(crate::db::Db::open(&dir.join("test.db")).unwrap());
+        let http = reqwest::Client::new();
+        let r2_cfg = crate::config::R2CacheConfig {
+            enabled: true,
+            endpoint: Some(format!("http://{r2_addr}")),
+            bucket: Some("bkt".into()),
+            region: "auto".into(),
+            access_key_id: Some("ak".into()),
+            secret_access_key: Some("sk".into()),
+            key_prefix: "v1".into(),
+            soft_limit_bytes: 9_900_000_000,
+            segment_bytes: 65_536,
+            ttl_secs: 3600,
+            max_concurrent_fills: 2,
+            fill_on_miss: true,
+            request_timeout_ms: 5000,
+        };
+        let cfg = Arc::new(crate::config::Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            api_key_hash: crate::config::sha256(b"0123456789abcdef0123456789abcdef"),
+            data_dir: dir.clone(),
+            db_path: dir.join("test.db"),
+            session_db_path: dir.join("session.db"),
+            api_id: None,
+            api_hash: None,
+            bot_username: "test".into(),
+            stream_token_ttl_secs: 3600,
+            catalog_max_bytes: 1024,
+            max_concurrent_streams: 2,
+            allowed_origins: vec![],
+            allowed_ips: vec![],
+            wyzie_api_key: None,
+            wyzie_base_url: "https://sub.wyzie.io".into(),
+            wyzie_timeout_ms: 1000,
+            wyzie_cache_ttl_secs: 3600,
+            r2: r2_cfg.clone(),
+            anime: crate::config::AnimeConfig::default(),
+            log_capacity: 100,
+        });
+        let ext_streams = crate::providers::ExtStore::default();
+        let mp4_token = ext_streams
+            .insert(crate::providers::ExtStream {
+                url: format!("http://{origin_addr}/movie.mp4"),
+                referer: None,
+                origin: None,
+                mime_type: "video/mp4".into(),
+                is_hls: false,
+                created_at: now_secs(),
+            })
+            .await;
+        let hls_token = ext_streams
+            .insert(crate::providers::ExtStream {
+                url: format!("http://{origin_addr}/anime/master.m3u8"),
+                referer: None,
+                origin: None,
+                mime_type: "application/vnd.apple.mpegurl".into(),
+                is_hls: true,
+                created_at: now_secs(),
+            })
+            .await;
+
+        let r2_cache = crate::r2_cache::R2Cache::new(r2_cfg, db.clone(), http.clone());
+        let state = AppState {
+            cfg,
+            db,
+            tg: None,
+            tg_error: None,
+            stream_sem: Arc::new(tokio::sync::Semaphore::new(4)),
+            http: http.clone(),
+            ext_streams,
+            subtitles: crate::subtitles::SubtitleStore::default(),
+            r2_cache,
+            hls_secret: [7u8; 32],
+            logs: crate::logs::LogStore::new(50),
+        };
+
+        let alice = UserScope::from_raw(Some("alice"));
+        let bob = UserScope::from_raw(Some("bob"));
+
+        let mut mp4_streams = vec![StreamResponse {
+            token: mp4_token.clone(),
+            title: "Movie".into(),
+            description: "".into(),
+            quality: "FHD".into(),
+            mime_type: "video/mp4".into(),
+            size_bytes: payload.len() as u64,
+            file_name: "movie.mp4".into(),
+            playback_url: format!("/stream/ext/{mp4_token}"),
+            subtitles_url: None,
+            provider: None,
+            is_hls: false,
+            subtitles: Vec::new(),
+            skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
+        }];
+        attach_r2_cache_bindings(&state, &mut mp4_streams, &alice, MediaKind::Movie, 550, 0, 0)
+            .await;
+        let mp4_cache_token = mp4_streams[0].cache_token.clone().unwrap();
+        let mp4_cache_url = mp4_streams[0].cache_playback_url.clone().unwrap();
+        assert_eq!(mp4_cache_url, format!("/api/cache/segment/{mp4_cache_token}"));
+
+        let mut hls_alice = vec![StreamResponse {
+            token: hls_token.clone(),
+            title: "Anime Ep 1".into(),
+            description: "".into(),
+            quality: "1080p".into(),
+            mime_type: "application/vnd.apple.mpegurl".into(),
+            size_bytes: 0,
+            file_name: "ep1.m3u8".into(),
+            playback_url: format!("/stream/hls/{hls_token}"),
+            subtitles_url: None,
+            provider: None,
+            is_hls: true,
+            subtitles: Vec::new(),
+            skip_times: None,
+            cache_token: None,
+            cache_playback_url: None,
+        }];
+        attach_r2_cache_bindings(&state, &mut hls_alice, &alice, MediaKind::AnimeSeries, 101, 1, 1)
+            .await;
+        assert!(hls_alice[0].cache_playback_url.is_none());
+
+        let app = axum::Router::new()
+            .route("/api/cache/availability/{token}", get(cache_availability))
+            .route("/api/cache/segment/{token}", get(cache_segment).head(cache_segment))
+            .route("/api/cache/fill/{token}", post(cache_fill))
+            .route("/stream/hls/{token}", get(hls_stream_proxy))
+            .with_state(state);
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app).await;
+        });
+
+        // 1. Alice exits at 50s of 100s -> creates 12s clip on R2.
+        let fill_resp = http
+            .post(format!("http://{api_addr}/api/cache/fill/{mp4_cache_token}"))
+            .header("X-Fenix-User", "alice")
+            .json(&json!({
+                "position_seconds": 50.0,
+                "duration_seconds": 100.0,
+                "clip_duration_seconds": 12.0,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fill_resp.status(), StatusCode::ACCEPTED);
+        let fill_json: serde_json::Value = fill_resp.json().await.unwrap();
+        assert_eq!(fill_json["clip_start_seconds"], 50.0);
+        assert_eq!(fill_json["clip_end_seconds"], 62.0);
+
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+        let avail_resp = http
+            .get(format!("http://{api_addr}/api/cache/availability/{mp4_cache_token}"))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        let avail_json: serde_json::Value = avail_resp.json().await.unwrap();
+        assert!(avail_json["clip_id"].as_str().is_some());
+        assert_eq!(avail_json["clip_start_seconds"], 50.0);
+
+        // Hybrid endpoint serves R2 HIT at 50s (byte 100_000) and origin MISS at 0s (byte 0).
+        let hit_resp = http
+            .get(format!("http://{api_addr}{mp4_cache_url}"))
+            .header("X-Fenix-User", "alice")
+            .header(header::RANGE, "bytes=100000-101023")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit_resp.headers().get("X-Cache-Status").unwrap(), "HIT");
+        assert_eq!(hit_resp.bytes().await.unwrap().as_ref(), &payload[100_000..101_024]);
+
+        let miss_resp = http
+            .get(format!("http://{api_addr}{mp4_cache_url}"))
+            .header("X-Fenix-User", "alice")
+            .header(header::RANGE, "bytes=0-1023")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(miss_resp.headers().get("X-Cache-Status").unwrap(), "MISS");
+        assert_eq!(miss_resp.bytes().await.unwrap().as_ref(), &payload[0..1024]);
+
+        // 2. HLS playlist rewriting and segment caching work and respect X-Fenix-User isolation.
+        let m3u8_resp = http
+            .get(format!("http://{api_addr}/stream/hls/{hls_token}"))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m3u8_resp.status(), StatusCode::OK);
+        let m3u8_body = m3u8_resp.text().await.unwrap();
+        let seg_line = m3u8_body
+            .lines()
+            .find(|l| l.starts_with(&hls_token))
+            .unwrap();
+
+        let hls_miss = http
+            .get(format!("http://{api_addr}/stream/hls/{seg_line}"))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hls_miss.status(), StatusCode::OK);
+        assert_eq!(hls_miss.headers().get("X-Cache-Status").unwrap(), "MISS");
+        assert_eq!(hls_miss.bytes().await.unwrap().len(), 1024);
+
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+        let hls_hit = http
+            .get(format!("http://{api_addr}/stream/hls/{seg_line}"))
+            .header("X-Fenix-User", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hls_hit.headers().get("X-Cache-Status").unwrap(), "HIT");
+
+        // Bob has not cached this HLS segment under his own user scope -> MISS, not Alice's HIT!
+        let _ = bob;
+        let hls_bob = http
+            .get(format!("http://{api_addr}/stream/hls/{seg_line}"))
+            .header("X-Fenix-User", "bob")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hls_bob.headers().get("X-Cache-Status").unwrap(), "MISS");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

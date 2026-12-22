@@ -12,14 +12,17 @@ import {
 } from "./api";
 import type { UnifiedEpisode } from "./catalog";
 import {
-  CACHE_FILL_COUNT,
   CACHE_LOOKUP_TIMEOUT_MS,
+  DEFAULT_CLIP_DURATION_SECONDS,
+  buildResumeStorageKey,
   cacheTokenFor,
   debugCache,
   fetchCacheAvailability,
   isCacheEnabled,
+  isHlsStream,
   requestCacheFill,
-  type CacheAvailability,
+  selectPlaybackSource,
+  streamKeyFor,
   type CacheContext,
 } from "./cache-client";
 import {
@@ -44,6 +47,7 @@ type PopoverId = "volume" | "next" | "episodes" | "subtitles" | "speed" | "quali
 
 type Props = {
   settings: Settings;
+  user?: string;
   stream: Stream;
   streams?: Stream[];
   title: string;
@@ -57,11 +61,18 @@ type Props = {
   onSelectStream?: (stream: Stream) => void;
   onSelectEpisode?: (episode: UnifiedEpisode) => void;
   onProgress?: (ratio: number) => void;
+  onExitSave?: (info: {
+    positionSeconds: number;
+    durationSeconds: number;
+    progress: number;
+    season: number;
+    episode: number;
+    stream: Stream;
+  }) => void;
   onClose: () => void;
   onGoHome?: () => void;
 };
 
-const resumeKey = (stream: Stream) => `samflix:resume:${stream.file_name}`;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
@@ -171,12 +182,11 @@ export function Player(props: Props) {
   const [subStyle, setSubStyle] = createSignal<SubtitleStyle>(loadSubStyle());
   const [cacheStatus, setCacheStatus] = createSignal<"off" | "checking" | "origin" | "partial" | "hit">("off");
   let subsController: AbortController | undefined;
-  let cacheAvailability: CacheAvailability | null = null;
   let cacheLookupAbort: AbortController | undefined;
-  let cacheFillAbort: AbortController | undefined;
-  let lastFillSegment = -1;
-  let lastFillAt = 0;
-  let lastFillTime = 0;
+  let usingCacheSource = false;
+  let cacheFailed = false;
+  let lastExitFillKey = "";
+  let lastExitFillAt = 0;
   let lastSaveAt = 0;
   let isClosing = false;
 
@@ -326,18 +336,70 @@ export function Player(props: Props) {
     }
   };
 
-  const savePosition = () => {
+  const resumeKeyFor = (stream: Stream) =>
+    buildResumeStorageKey({
+      user: props.user,
+      mediaType: props.cacheContext?.mediaType ?? "movie",
+      id: props.cacheContext?.id ?? 0,
+      season: props.seasonNumber ?? props.cacheContext?.season ?? 0,
+      episode: props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
+      streamId: streamKeyFor(stream),
+    });
+
+  const saveLocalPosition = () => {
     if (!video || !Number.isFinite(video.currentTime)) return;
     const t = video.currentTime;
     try {
-      localStorage.setItem(resumeKey(props.stream), String(t));
+      localStorage.setItem(resumeKeyFor(props.stream), String(t));
     } catch {
       // Ignore storage quota errors
     }
     lastSaveAt = Date.now();
-    if (props.onProgress && video.duration > 0) {
-      props.onProgress(Math.max(0, Math.min(1, t / video.duration)));
+  };
+
+  const triggerExitSaveAndFill = (sendCacheFill: boolean) => {
+    const pos = video && Number.isFinite(video.currentTime) ? video.currentTime : current();
+    const dur = maxDuration();
+    if (Number.isFinite(pos) && pos >= 0) {
+      try {
+        localStorage.setItem(resumeKeyFor(props.stream), String(pos));
+      } catch {
+        // Ignore storage quota errors
+      }
+      lastSaveAt = Date.now();
+      const progress = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
+      props.onProgress?.(progress);
+      props.onExitSave?.({
+        positionSeconds: pos,
+        durationSeconds: dur,
+        progress,
+        season: props.seasonNumber ?? props.cacheContext?.season ?? 0,
+        episode: props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
+        stream: props.stream,
+      });
     }
+    if (
+      !sendCacheFill ||
+      isHlsStream(props.stream) ||
+      !isCacheEnabled() ||
+      !cacheTokenFor(props.stream) ||
+      !Number.isFinite(pos) ||
+      pos < 1 ||
+      !Number.isFinite(dur) ||
+      dur <= 0
+    ) {
+      return;
+    }
+    const exitKey = `${props.stream.token}:${Math.round(pos)}`;
+    const now = Date.now();
+    if (exitKey === lastExitFillKey && now - lastExitFillAt < 2500) return;
+    lastExitFillKey = exitKey;
+    lastExitFillAt = now;
+    void requestCacheFill(props.settings, props.stream, {
+      positionSeconds: pos,
+      durationSeconds: dur,
+      clipDurationSeconds: DEFAULT_CLIP_DURATION_SECONDS,
+    }).then((ok) => debugCache("exit_fill", ok ? "queued" : "unavailable"));
   };
 
   const updateBuffer = () => {
@@ -568,79 +630,60 @@ export function Player(props: Props) {
     if (cur > 1) pendingResume = cur;
     setErrorMsg("");
     setBuffering(true);
-    attachVideoSource(streamUrl(props.settings, props.stream));
+    usingCacheSource = false;
+    attachVideoSource(streamUrl(props.settings, props.stream, false));
     video.play().catch(() => undefined);
   };
 
-  const isHlsStream = (stream: Stream) =>
-    Boolean(stream.is_hls) ||
-    stream.playback_url.includes("/stream/hls/") ||
-    stream.mime_type.toLowerCase().includes("mpegurl");
-
   const resetCacheState = () => {
     cacheLookupAbort?.abort();
-    cacheFillAbort?.abort();
     cacheLookupAbort = undefined;
-    cacheFillAbort = undefined;
-    cacheAvailability = null;
-    lastFillSegment = -1;
-    lastFillAt = 0;
+    usingCacheSource = false;
+    cacheFailed = false;
     setCacheStatus("off");
   };
 
-  const maybeRequestFill = (force = false) => {
-    const stream = props.stream;
-    const avail = cacheAvailability;
-    if (!isCacheEnabled() || !cacheTokenFor(stream) || isHlsStream(stream) || !avail) return;
-    if (!avail.total_size || !avail.segment_bytes || !avail.total_segments) return;
-    const d = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration();
-    const t = video && Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : current();
-    if (!d || !Number.isFinite(d) || d <= 0 || !Number.isFinite(t) || t <= 0) return;
-    const bytePos = Math.min(avail.total_size - 1, Math.floor((t / d) * avail.total_size));
-    const segIndex = Math.max(
-      0,
-      Math.min(avail.total_segments - 1, Math.floor(bytePos / avail.segment_bytes)),
-    );
-    if (!Number.isFinite(segIndex)) return;
-    const now = Date.now();
-    if (!force && segIndex === lastFillSegment) return;
-    if (!force && now - lastFillAt < 15000) return;
-    if (!force && Math.abs(t - lastFillTime) < 10) return;
-    lastFillSegment = segIndex;
-    lastFillAt = now;
-    lastFillTime = t;
-    cacheFillAbort?.abort();
-    const controller = new AbortController();
-    cacheFillAbort = controller;
-    void requestCacheFill(props.settings, stream, {
-      segment: segIndex,
-      count: CACHE_FILL_COUNT,
-      signal: controller.signal,
-    }).then((ok) => debugCache("fill", ok ? "queued" : "unavailable"));
-  };
-
-  const startCacheLookup = (stream: Stream) => {
+  const beginPlaybackForStream = (stream: Stream) => {
     resetCacheState();
+    const startWithUrl = (url: string, fromCache: boolean) => {
+      usingCacheSource = fromCache;
+      loadedSource = url;
+      attachVideoSource(url);
+      untrack(() => {
+        video.playbackRate = speed();
+        video.defaultPlaybackRate = speed();
+        video.volume = volume();
+        video.muted = muted();
+      });
+      video.play().catch(() => {
+        setBuffering(false);
+        setPlaying(false);
+      });
+    };
+
     const token = cacheTokenFor(stream);
-    if (!isCacheEnabled() || !token) return;
+    if (isHlsStream(stream) || !isCacheEnabled() || !token || !stream.cache_playback_url) {
+      startWithUrl(streamUrl(props.settings, stream, false), false);
+      return;
+    }
+
     setCacheStatus("checking");
     const controller = new AbortController();
     cacheLookupAbort = controller;
     const timer = window.setTimeout(() => controller.abort(), CACHE_LOOKUP_TIMEOUT_MS);
     void fetchCacheAvailability(props.settings, stream, { signal: controller.signal }).then((avail) => {
       window.clearTimeout(timer);
-      if (cacheLookupAbort !== controller) return;
-      if (!avail || !avail.enabled) {
-        cacheAvailability = null;
+      if (cacheLookupAbort !== controller || isClosing) return;
+      const chosen = selectPlaybackSource(props.settings, stream, avail, cacheFailed);
+      if (chosen.mode === "cache") {
+        setCacheStatus(avail?.fully_cached ? "hit" : "partial");
+        debugCache("lookup", avail?.fully_cached ? "hit" : "partial");
+        startWithUrl(chosen.url, true);
+      } else {
         setCacheStatus("origin");
         debugCache("lookup", "origin");
-        return;
+        startWithUrl(chosen.url, false);
       }
-      cacheAvailability = avail;
-      const status = avail.fully_cached ? "hit" : avail.cached_segments > 0 ? "partial" : "origin";
-      setCacheStatus(status);
-      debugCache("lookup", status);
-      maybeRequestFill(true);
     });
   };
 
@@ -689,16 +732,18 @@ export function Player(props: Props) {
     ),
   );
 
-  // ONLY reload video when the actual stream source URL changes!
+  // Reload video when the active stream changes.
   createEffect(
     on(
-      () => streamUrl(props.settings, props.stream),
-      (source) => {
-        if (!video || source === loadedSource) return;
+      () => [props.stream.token, props.stream.playback_url, props.stream.cache_playback_url ?? ""] as const,
+      ([token, playbackUrl]) => {
+        if (!video) return;
+        const streamIdentity = `${token}:${playbackUrl}`;
+        if (streamIdentity === loadedSource) return;
         const isQualitySwitch = loadedSource !== "" && current() > 2;
         const preserveTime = isQualitySwitch ? current() : null;
-        loadedSource = source;
         retries = 0;
+        lastExitFillKey = "";
         setErrorMsg("");
         setBuffering(true);
 
@@ -709,25 +754,14 @@ export function Player(props: Props) {
           setDuration(0);
           setBuffered(0);
           try {
-            const saved = Number(localStorage.getItem(resumeKey(props.stream)) || "0");
+            const saved = Number(localStorage.getItem(resumeKeyFor(props.stream)) || "0");
             pendingResume = Number.isFinite(saved) && saved > 5 ? saved : null;
           } catch {
             pendingResume = null;
           }
         }
 
-        attachVideoSource(source);
-        startCacheLookup(props.stream);
-        untrack(() => {
-          video.playbackRate = speed();
-          video.defaultPlaybackRate = speed();
-          video.volume = volume();
-          video.muted = muted();
-        });
-        video.play().catch(() => {
-          setBuffering(false);
-          setPlaying(false);
-        });
+        beginPlaybackForStream(props.stream);
       },
     ),
   );
@@ -874,20 +908,14 @@ export function Player(props: Props) {
     window.addEventListener("pointermove", onPointerMove);
 
     const onExitCache = () => {
-      if (!video || !Number.isFinite(video.currentTime) || video.currentTime <= 0) return;
-      if (Math.abs(video.currentTime - lastFillTime) < 10) return;
-      maybeRequestFill(true);
-      savePosition();
-    };
-    const onVisibilityChange = () => {
-      if (document.hidden) onExitCache();
+      triggerExitSaveAndFill(true);
     };
     window.addEventListener("beforeunload", onExitCache);
     window.addEventListener("pagehide", onExitCache);
-    document.addEventListener("visibilitychange", onVisibilityChange);
 
     onCleanup(() => {
       isClosing = true;
+      triggerExitSaveAndFill(true);
       subsController?.abort();
       resetCacheState();
       if (hlsInstance) {
@@ -902,19 +930,10 @@ export function Player(props: Props) {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("beforeunload", onExitCache);
       window.removeEventListener("pagehide", onExitCache);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       rootEl.removeEventListener("touchstart", onTouchStart);
       rootEl.removeEventListener("touchmove", onTouchMove);
       rootEl.removeEventListener("touchend", onTouchEnd);
       rootEl.removeEventListener("touchcancel", onTouchEnd);
-      // Cache from where playback stopped, unless it is within 10s of the last cached point.
-      if (video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
-        const t = video.currentTime;
-        if (Math.abs(t - lastFillTime) >= 10) {
-          maybeRequestFill(true);
-        }
-      }
-      savePosition();
       if (document.fullscreenElement === rootEl) {
         document.exitFullscreen?.().catch(() => undefined);
       }
@@ -978,19 +997,14 @@ export function Player(props: Props) {
         }}
         onPause={() => {
           setPlaying(false);
-          if (isClosing) {
-            savePosition();
-            return;
+          saveLocalPosition();
+          if (!isClosing) {
+            scheduleHide();
           }
-          if (video && Number.isFinite(video.currentTime) && Math.abs(video.currentTime - lastFillTime) >= 10) {
-            maybeRequestFill(true);
-          }
-          savePosition();
-          scheduleHide();
         }}
         onEnded={() => {
           setPlaying(false);
-          savePosition();
+          saveLocalPosition();
           const next = nextEpisode();
           if (next && props.onSelectEpisode) props.onSelectEpisode(next);
         }}
@@ -999,9 +1013,8 @@ export function Player(props: Props) {
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
-            maybeRequestFill();
             if (Date.now() - lastSaveAt > 5000) {
-              savePosition();
+              saveLocalPosition();
             }
           }
         }}
@@ -1017,10 +1030,22 @@ export function Player(props: Props) {
           }
           pendingResume = null;
           updateBuffer();
-          maybeRequestFill(true);
         }}
         onError={() => {
           if (isClosing) return;
+          if (usingCacheSource) {
+            usingCacheSource = false;
+            cacheFailed = true;
+            setCacheStatus("origin");
+            debugCache("fallback", "origin");
+            const cur = video.currentTime > 1 ? video.currentTime : current();
+            if (cur > 1) pendingResume = cur;
+            setErrorMsg("");
+            setBuffering(true);
+            attachVideoSource(streamUrl(props.settings, props.stream, false));
+            video.play().catch(() => undefined);
+            return;
+          }
           if (retries < 3) {
             retryPlayback(false);
           } else {
