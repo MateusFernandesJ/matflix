@@ -857,7 +857,7 @@ mod tests {
             stream_token_ttl_secs: 3600,
             catalog_max_bytes: 1024,
             max_concurrent_streams: 2,
-            allowed_origin: None,
+            allowed_origins: vec![],
             allowed_ips: vec![],
             wyzie_api_key: api_key,
             wyzie_base_url: base_url,

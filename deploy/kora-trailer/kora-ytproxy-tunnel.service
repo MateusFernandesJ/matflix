@@ -1,0 +1,13 @@
+[Unit]
+Description=SSH reverse tunnel for ytproxy on kora
+After=network-online.target ytproxy.service
+Wants=ytproxy.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -N -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 127.0.0.1:18080:127.0.0.1:18899 kora
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

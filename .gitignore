@@ -9,3 +9,11 @@ web/.vite
 web/*.tsbuildinfo
 .hallmark/
 canal-tg/
+
+.wrangler/
+screenshots/
+*.log
+tmdb/
+
+web/.dev.vars
+.dev.vars

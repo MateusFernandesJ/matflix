@@ -20,6 +20,8 @@
     "vite-plugin-solid": "^2.11.6"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

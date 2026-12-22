@@ -1,0 +1,12 @@
+# Exemplo de .dev.vars para rodar o worker localmente com `wrangler dev` (não commitar .dev.vars).
+# Copie para web/.dev.vars e preencha. Em produção os valores ficam em Worker secrets.
+AUTH_USER=mateus
+AUTH_DISPLAY_NAME=Mateus
+# Gere com: node web/worker/hash-password.mjs "sua-senha"
+AUTH_PASSWORD_HASH=pbkdf2$100000$salt$hash
+TMDB_TOKEN=
+FENIX_API_KEY=
+FENIX_BASE=https://api.ascenda.digital
+TRAILER_BASE=https://api.ascenda.digital
+FANART_KEY=
+OMDB_KEY=
