@@ -384,6 +384,41 @@ impl Db {
         Ok(n)
     }
 
+    /// Removes every cached stream record (and its segments) for the same user,
+    /// media kind, media id, season and episode. This keeps a single active
+    /// cache record per user+title and prevents stale tokens from being served.
+    pub fn delete_r2_streams_for_user_media(
+        &self,
+        user_hash: &str,
+        media_kind: &str,
+        media_id: i64,
+        season: i32,
+        episode: i32,
+    ) -> Result<usize, AppError> {
+        let conn = self.conn.lock().unwrap();
+        // Collect cache_keys first so their segments can be removed too.
+        let mut stmt = conn.prepare(
+            "SELECT cache_key FROM r2_streams \
+             WHERE user_hash = ?1 AND media_kind = ?2 AND media_id = ?3 \
+               AND season = ?4 AND episode = ?5",
+        )?;
+        let keys: Vec<String> = stmt
+            .query_map(params![user_hash, media_kind, media_id, season, episode], |r| {
+                r.get(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in &keys {
+            conn.execute("DELETE FROM r2_segments WHERE cache_key = ?1", params![key])?;
+        }
+        let n = conn.execute(
+            "DELETE FROM r2_streams \
+             WHERE user_hash = ?1 AND media_kind = ?2 AND media_id = ?3 \
+               AND season = ?4 AND episode = ?5",
+            params![user_hash, media_kind, media_id, season, episode],
+        )?;
+        Ok(n)
+    }
+
     pub fn upsert_r2_segment(&self, seg: &R2SegmentRecord) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

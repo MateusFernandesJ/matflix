@@ -176,6 +176,8 @@ export function Player(props: Props) {
   let cacheFillAbort: AbortController | undefined;
   let lastFillSegment = -1;
   let lastFillAt = 0;
+  let lastFillTime = 0;
+  let lastSaveAt = 0;
 
   const cacheLabel = createMemo(() => {
     switch (cacheStatus()) {
@@ -331,6 +333,7 @@ export function Player(props: Props) {
     } catch {
       // Ignore storage quota errors
     }
+    lastSaveAt = Date.now();
     if (props.onProgress && video.duration > 0) {
       props.onProgress(Math.max(0, Math.min(1, t / video.duration)));
     }
@@ -595,8 +598,10 @@ export function Player(props: Props) {
     const now = Date.now();
     if (!force && segIndex === lastFillSegment) return;
     if (!force && now - lastFillAt < 15000) return;
+    if (!force && Math.abs(t - lastFillTime) < 10) return;
     lastFillSegment = segIndex;
     lastFillAt = now;
+    lastFillTime = t;
     cacheFillAbort?.abort();
     const controller = new AbortController();
     cacheFillAbort = controller;
@@ -861,6 +866,19 @@ export function Player(props: Props) {
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointermove", onPointerMove);
 
+    const onExitCache = () => {
+      if (!video || !Number.isFinite(video.currentTime) || video.currentTime <= 0) return;
+      if (Math.abs(video.currentTime - lastFillTime) < 10) return;
+      maybeRequestFill(true);
+      savePosition();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) onExitCache();
+    };
+    window.addEventListener("beforeunload", onExitCache);
+    window.addEventListener("pagehide", onExitCache);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     onCleanup(() => {
       subsController?.abort();
       resetCacheState();
@@ -874,10 +892,20 @@ export function Player(props: Props) {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("beforeunload", onExitCache);
+      window.removeEventListener("pagehide", onExitCache);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       rootEl.removeEventListener("touchstart", onTouchStart);
       rootEl.removeEventListener("touchmove", onTouchMove);
       rootEl.removeEventListener("touchend", onTouchEnd);
       rootEl.removeEventListener("touchcancel", onTouchEnd);
+      // Cache from where playback stopped, unless it is within 10s of the last cached point.
+      if (video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
+        const t = video.currentTime;
+        if (Math.abs(t - lastFillTime) >= 10) {
+          maybeRequestFill(true);
+        }
+      }
       savePosition();
       if (document.fullscreenElement === rootEl) {
         document.exitFullscreen?.().catch(() => undefined);
@@ -942,6 +970,9 @@ export function Player(props: Props) {
         }}
         onPause={() => {
           setPlaying(false);
+          if (video && Number.isFinite(video.currentTime) && Math.abs(video.currentTime - lastFillTime) >= 10) {
+            maybeRequestFill(true);
+          }
           savePosition();
           scheduleHide();
         }}
@@ -956,6 +987,9 @@ export function Player(props: Props) {
             setCurrent(video.currentTime);
             updateBuffer();
             maybeRequestFill();
+            if (Date.now() - lastSaveAt > 5000) {
+              savePosition();
+            }
           }
         }}
         onProgress={updateBuffer}

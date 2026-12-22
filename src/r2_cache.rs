@@ -340,6 +340,16 @@ impl R2Cache {
     ) -> Result<String, AppError> {
         let now = now_secs() as i64;
         let expires_at = now + self.cfg.ttl_secs as i64;
+        // Remove any previous cache record for the same user + title so a single
+        // active record (and its segments) remains per user.
+        let _ = self.db.delete_r2_streams_for_user_media(
+            &identity.user.hash,
+            identity.media_kind.as_str(),
+            identity.media_id,
+            identity.season,
+            identity.episode,
+        );
+
         let cache_token = new_opaque_token();
         let (source_kind, source_ref) = match source {
             StreamSource::Telegram { selection_token } => ("telegram", selection_token),
