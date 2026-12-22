@@ -25,6 +25,7 @@ async-stream = "0.3"
 futures = "0.3"
 bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip"] }
+sqids = "0.4.2"
 
 [profile.release]
 opt-level = "z"

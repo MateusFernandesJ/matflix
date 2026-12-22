@@ -326,6 +326,13 @@ describe("proxies autenticados", () => {
     const text = await streams.text();
     assert.ok(!text.includes("fenix-secret-key"));
 
+    const genericStreams = await authed(env, "/api/fenix/api/content/series/abc123/streams?season=1&episode=3");
+    assert.equal(genericStreams.status, 200);
+    assert.equal(
+      fetchCalls.at(-1).url,
+      "https://fenix.example/api/content/series/abc123/streams?season=1&episode=3",
+    );
+
     const stream = await authed(env, "/api/fenix/stream/abc", { headers: { range: "bytes=0-1023" } });
     assert.equal(stream.status, 206);
     assert.equal(stream.headers.get("content-range"), "bytes 0-1023/5000000");

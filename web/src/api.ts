@@ -82,6 +82,14 @@ export function notifyUnauthorized() {
  * Calls the Fenix API through the SAMFLIX worker proxy.
  * The worker injects the server-side Bearer key; the browser sends only the HttpOnly session cookie.
  */
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function api<T>(_settings: Settings, path: string): Promise<T> {
   const response = await fetch(`/api/fenix${path}`, {
     credentials: "same-origin",
@@ -89,10 +97,10 @@ export async function api<T>(_settings: Settings, path: string): Promise<T> {
   });
   if (response.status === 401) {
     notifyUnauthorized();
-    throw new Error("Sessão expirada. Entre novamente.");
+    throw new ApiHttpError("Sessão expirada. Entre novamente.", 401);
   }
-  if (response.status === 503) throw new Error("Serviço de vídeo indisponível no momento.");
-  if (!response.ok) throw new Error(`API respondeu ${response.status}`);
+  if (response.status === 503) throw new ApiHttpError("Serviço de vídeo indisponível no momento.", 503);
+  if (!response.ok) throw new ApiHttpError(`API respondeu ${response.status}`, response.status);
   return response.json() as Promise<T>;
 }
 

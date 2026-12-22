@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::catalog::sync_catalog;
+use crate::content::{ContentKind, PlaybackUnit, RawUnitParams};
 use crate::error::AppError;
+use crate::id::{encode_content_id, parse_id_segment, ContentIdParam, ContentRoutePath};
 use crate::providers::{
     fetch_aniskip, normalize_vtt, resolve_anime_meta, resolve_anime_streams,
     resolve_external_streams, rewrite_m3u8, url_encode, verify_url_sig,
@@ -115,6 +117,28 @@ pub struct StreamQuery {
     title: Option<String>,
     #[serde(default)]
     user: Option<String>,
+    #[serde(default)]
+    season: Option<i32>,
+    #[serde(default)]
+    episode: Option<i32>,
+    #[serde(default)]
+    module: Option<i32>,
+    #[serde(default)]
+    lesson: Option<i32>,
+    #[serde(default)]
+    chapter: Option<i32>,
+}
+
+impl StreamQuery {
+    fn raw_units(&self) -> RawUnitParams {
+        RawUnitParams {
+            season: self.season,
+            episode: self.episode,
+            module: self.module,
+            lesson: self.lesson,
+            chapter: self.chapter,
+        }
+    }
 }
 
 fn origin_ctx(state: &AppState) -> OriginContext {
@@ -226,144 +250,70 @@ fn attach_episode_subtitles_url(
     }
 }
 
-pub async fn movie_streams(
-    State(state): State<AppState>,
-    Path(tmdb_id): Path<i64>,
-    Query(q): Query<StreamQuery>,
-    headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, AppError> {
-    if tmdb_id <= 0 {
-        return Err(AppError::BadRequest("invalid tmdb_id".into()));
+fn ensure_implemented(kind: ContentKind) -> Result<(), AppError> {
+    if !kind.spec().implemented {
+        return Err(AppError::UnimplementedType(format!(
+            "content type '{}' is not yet implemented",
+            kind.segment()
+        )));
     }
-    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
-    if q.anime == Some(1) {
-        let mut result = resolve_anime_streams(
-            &state.http,
-            &state.ext_streams,
-            &state.cfg.anime,
-            &state.logs,
-            tmdb_id,
-            q.title.as_deref(),
-            q.imdb_id.as_deref(),
-            None,
-            1,
-        )
-        .await;
-        attach_r2_cache_bindings(
-            &state,
-            &mut result.streams,
-            &user,
-            MediaKind::AnimeMovie,
-            tmdb_id,
-            0,
-            0,
-        )
-        .await;
-        return Ok(Json(json!({
-            "tmdb_id": tmdb_id,
-            "provider": "anime",
-            "providerUsed": result.provider_used,
-            "streamUrl": result.stream_url,
-            "type": result.media_type,
-            "subtitles": result.subtitles,
-            "skipTimes": result.skip_times,
-            "malId": result.mal_id,
-            "streams": result.streams,
-        })));
-    }
-
-    let fenix_result = match state.tg.clone() {
-        Some(tg) => resolve_movie_streams(&tg, &state.db, tmdb_id).await,
-        None => Err(AppError::NotImplemented("telegram unavailable".into())),
-    };
-    match fenix_result {
-        Ok(mut streams) if !streams.is_empty() => {
-            attach_movie_subtitles_url(&mut streams, tmdb_id, q.imdb_id.as_deref());
-            attach_r2_cache_bindings(&state, &mut streams, &user, MediaKind::Movie, tmdb_id, 0, 0)
-                .await;
-            Ok(Json(
-                json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": streams }),
-            ))
-        }
-        err_or_empty => {
-            if let Err(ref e) = err_or_empty {
-                tracing::warn!(
-                    tmdb_id,
-                    "fenix movie failed, trying fallback providers: {e:?}"
-                );
-            }
-            let mut fallback = resolve_external_streams(
-                &state.http,
-                &state.ext_streams,
-                tmdb_id,
-                q.imdb_id.as_deref(),
-                q.title.as_deref(),
-                None,
-            )
-            .await;
-            if !fallback.is_empty() {
-                attach_movie_subtitles_url(&mut fallback, tmdb_id, q.imdb_id.as_deref());
-                attach_r2_cache_bindings(
-                    &state,
-                    &mut fallback,
-                    &user,
-                    MediaKind::Movie,
-                    tmdb_id,
-                    0,
-                    0,
-                )
-                .await;
-                return Ok(Json(
-                    json!({ "tmdb_id": tmdb_id, "provider": "fallback", "streams": fallback }),
-                ));
-            }
-            match err_or_empty {
-                Ok(empty) => Ok(Json(
-                    json!({ "tmdb_id": tmdb_id, "provider": "fenix", "streams": empty }),
-                )),
-                Err(e) => Err(e),
-            }
-        }
-    }
+    Ok(())
 }
 
-pub async fn episode_streams(
-    State(state): State<AppState>,
-    Path((series_id, season, episode)): Path<(i64, i32, i32)>,
-    Query(q): Query<StreamQuery>,
-    headers: HeaderMap,
+async fn resolve_content_streams(
+    state: &AppState,
+    kind: ContentKind,
+    item_id: i64,
+    unit: PlaybackUnit,
+    q: &StreamQuery,
+    headers: &HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    if series_id <= 0 || season < 0 || episode <= 0 {
-        return Err(AppError::BadRequest("invalid series/season/episode".into()));
+    ensure_implemented(kind)?;
+    if item_id <= 0 {
+        return Err(AppError::BadRequest("invalid content id".into()));
     }
-    let user = UserScope::from_headers_and_query(&headers, q.user.as_deref());
-    if q.anime == Some(1) {
+    let effective_kind = if q.anime == Some(1) {
+        match kind {
+            ContentKind::Movie => ContentKind::AnimeMovie,
+            ContentKind::Series => ContentKind::AnimeSeries,
+            other => other,
+        }
+    } else {
+        kind
+    };
+
+    let sqid = encode_content_id(effective_kind, item_id)?;
+    let user = UserScope::from_headers_and_query(headers, q.user.as_deref());
+    let (season, episode) = unit.as_season_episode();
+    let is_episodic = matches!(unit, PlaybackUnit::Episodic { .. });
+    let r2_kind = effective_kind.spec().r2_kind.unwrap_or(MediaKind::Movie);
+
+    if effective_kind.spec().is_anime {
         let mut result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
             &state.cfg.anime,
             &state.logs,
-            series_id,
+            item_id,
             q.title.as_deref(),
             q.imdb_id.as_deref(),
-            Some(season),
-            episode,
+            if is_episodic { Some(season) } else { None },
+            if is_episodic { episode } else { 1 },
         )
         .await;
         attach_r2_cache_bindings(
-            &state,
+            state,
             &mut result.streams,
             &user,
-            MediaKind::AnimeSeries,
-            series_id,
+            r2_kind,
+            item_id,
             season,
             episode,
         )
         .await;
-        return Ok(Json(json!({
-            "series_id": series_id,
-            "season": season,
-            "episode": episode,
+        let mut body = json!({
+            "id": sqid,
+            "content_type": effective_kind.segment(),
             "provider": "anime",
             "providerUsed": result.provider_used,
             "streamUrl": result.stream_url,
@@ -372,96 +322,218 @@ pub async fn episode_streams(
             "skipTimes": result.skip_times,
             "malId": result.mal_id,
             "streams": result.streams,
-        })));
+        });
+        if is_episodic {
+            body["series_id"] = json!(item_id);
+            body["season"] = json!(season);
+            body["episode"] = json!(episode);
+        } else {
+            body["tmdb_id"] = json!(item_id);
+        }
+        return Ok(Json(body));
     }
 
     let fenix_result = match state.tg.clone() {
-        Some(tg) => resolve_episode_streams(&tg, &state.db, series_id, season, episode).await,
+        Some(tg) => {
+            if is_episodic {
+                resolve_episode_streams(&tg, &state.db, item_id, season, episode).await
+            } else {
+                resolve_movie_streams(&tg, &state.db, item_id).await
+            }
+        }
         None => Err(AppError::NotImplemented("telegram unavailable".into())),
     };
-    match fenix_result {
-        Ok(mut streams) if !streams.is_empty() => {
-            attach_episode_subtitles_url(
-                &mut streams,
-                series_id,
-                season,
-                episode,
-                q.imdb_id.as_deref(),
-            );
-            attach_r2_cache_bindings(
-                &state,
-                &mut streams,
-                &user,
-                MediaKind::Series,
-                series_id,
-                season,
-                episode,
-            )
-            .await;
-            Ok(Json(json!({
-                "series_id": series_id,
-                "season": season,
-                "episode": episode,
-                "provider": "fenix",
-                "streams": streams,
-            })))
-        }
+
+    let (provider, mut streams) = match fenix_result {
+        Ok(streams) if !streams.is_empty() => ("fenix", streams),
         err_or_empty => {
             if let Err(ref e) = err_or_empty {
                 tracing::warn!(
-                    series_id,
-                    season,
-                    episode,
-                    "fenix episode failed, trying fallback providers: {e:?}"
+                    item_id,
+                    kind = effective_kind.segment(),
+                    "fenix stream failed, trying fallback providers: {e:?}"
                 );
             }
-            let mut fallback = resolve_external_streams(
+            let fallback = resolve_external_streams(
                 &state.http,
                 &state.ext_streams,
-                series_id,
+                item_id,
                 q.imdb_id.as_deref(),
                 q.title.as_deref(),
-                Some((season, episode)),
+                if is_episodic { Some((season, episode)) } else { None },
             )
             .await;
             if !fallback.is_empty() {
-                attach_episode_subtitles_url(
-                    &mut fallback,
-                    series_id,
-                    season,
-                    episode,
-                    q.imdb_id.as_deref(),
-                );
-                attach_r2_cache_bindings(
-                    &state,
-                    &mut fallback,
-                    &user,
-                    MediaKind::Series,
-                    series_id,
-                    season,
-                    episode,
-                )
-                .await;
-                return Ok(Json(json!({
-                    "series_id": series_id,
-                    "season": season,
-                    "episode": episode,
-                    "provider": "fallback",
-                    "streams": fallback,
-                })));
-            }
-            match err_or_empty {
-                Ok(empty) => Ok(Json(json!({
-                    "series_id": series_id,
-                    "season": season,
-                    "episode": episode,
-                    "provider": "fenix",
-                    "streams": empty,
-                }))),
-                Err(e) => Err(e),
+                ("fallback", fallback)
+            } else {
+                match err_or_empty {
+                    Ok(empty) => ("fenix", empty),
+                    Err(e) => return Err(e),
+                }
             }
         }
+    };
+
+    if !streams.is_empty() {
+        if is_episodic {
+            attach_episode_subtitles_url(&mut streams, item_id, season, episode, q.imdb_id.as_deref());
+        } else {
+            attach_movie_subtitles_url(&mut streams, item_id, q.imdb_id.as_deref());
+        }
+        attach_r2_cache_bindings(state, &mut streams, &user, r2_kind, item_id, season, episode).await;
     }
+
+    let mut body = json!({
+        "id": sqid,
+        "content_type": effective_kind.segment(),
+        "provider": provider,
+        "streams": streams,
+    });
+    if is_episodic {
+        body["series_id"] = json!(item_id);
+        body["season"] = json!(season);
+        body["episode"] = json!(episode);
+    } else {
+        body["tmdb_id"] = json!(item_id);
+    }
+    Ok(Json(body))
+}
+
+pub async fn content_get(
+    State(state): State<AppState>,
+    path: ContentRoutePath,
+    Query(q): Query<StreamQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (kind, item_id, sqid) = path.resolve(q.raw_units().has_episodic_hint())?;
+    ensure_implemented(kind)?;
+    let rating = state.db.catalog_lookup(kind.spec().catalog_type, item_id)?;
+    Ok(Json(json!({
+        "id": sqid,
+        "raw_id": item_id,
+        "content_type": kind.segment(),
+        "label": kind.spec().label,
+        "tmdb_type": kind.spec().tmdb_type,
+        "is_anime": kind.spec().is_anime,
+        "implemented": kind.spec().implemented,
+        "in_catalog": rating.is_some(),
+        "rating": rating,
+    })))
+}
+
+pub async fn content_streams(
+    State(state): State<AppState>,
+    path: ContentRoutePath,
+    Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let units = q.raw_units();
+    let (kind, item_id, _) = path.resolve(units.has_episodic_hint())?;
+    ensure_implemented(kind)?;
+    let unit = units.resolve(kind)?;
+    resolve_content_streams(&state, kind, item_id, unit, &q, &headers).await
+}
+
+pub async fn content_subtitles(
+    State(state): State<AppState>,
+    path: ContentRoutePath,
+    Query(q): Query<SubtitleQuery>,
+) -> Result<Json<SubtitlesResponse>, AppError> {
+    let units = q.raw_units();
+    let (kind, item_id, _) = path.resolve(units.has_episodic_hint())?;
+    ensure_implemented(kind)?;
+    if kind.spec().is_anime || q.anime == Some(1) {
+        return Ok(Json(SubtitlesResponse {
+            status: "disabled",
+            subtitles: Vec::new(),
+        }));
+    }
+    let unit = units.resolve(kind)?;
+    let target = match unit {
+        PlaybackUnit::Episodic { season, episode } => MediaTarget::Episode {
+            series_id: item_id,
+            season,
+            episode,
+            imdb_id: q.imdb_id,
+            video: q.video,
+        },
+        _ => MediaTarget::Movie {
+            tmdb_id: item_id,
+            imdb_id: q.imdb_id,
+            video: q.video,
+        },
+    };
+    let resp = resolve_subtitles(&state.http, &state.cfg, &state.subtitles, target).await;
+    Ok(Json(resp))
+}
+
+pub async fn content_seasons(
+    State(state): State<AppState>,
+    path: ContentRoutePath,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (kind, item_id, sqid) = path.resolve(true)?;
+    ensure_implemented(kind)?;
+    if !matches!(kind, ContentKind::Series | ContentKind::AnimeSeries) {
+        return Err(AppError::BadRequest(
+            "seasons are only supported for episodic content".into(),
+        ));
+    }
+    let tg = require_tg(&state)?;
+    let seasons = get_seasons(&tg, item_id).await?;
+    Ok(Json(json!({
+        "id": sqid,
+        "content_type": kind.segment(),
+        "series_id": item_id,
+        "seasons": seasons,
+    })))
+}
+
+pub async fn movie_streams(
+    State(state): State<AppState>,
+    id: ContentIdParam,
+    Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let kind = if q.anime == Some(1) {
+        ContentKind::AnimeMovie
+    } else {
+        ContentKind::Movie
+    };
+    let tmdb_id = id.resolve_for_kind(kind).or_else(|e| {
+        if q.anime == Some(1) {
+            id.resolve_for_kind(ContentKind::Movie)
+        } else {
+            Err(e)
+        }
+    })?;
+    resolve_content_streams(&state, kind, tmdb_id, PlaybackUnit::Standalone, &q, &headers).await
+}
+
+pub async fn episode_streams(
+    State(state): State<AppState>,
+    Path((raw_series_id, season, episode)): Path<(String, i32, i32)>,
+    Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let parsed = parse_id_segment(&raw_series_id)?;
+    let kind = if q.anime == Some(1) {
+        ContentKind::AnimeSeries
+    } else {
+        ContentKind::Series
+    };
+    if let Some(decoded_kind) = parsed.kind {
+        let allowed = decoded_kind == kind
+            || (q.anime == Some(1) && decoded_kind == ContentKind::Series);
+        if !allowed {
+            return Err(AppError::NotFound);
+        }
+    }
+    let unit = RawUnitParams {
+        season: Some(season),
+        episode: Some(episode),
+        ..Default::default()
+    }
+    .resolve(kind)?;
+    resolve_content_streams(&state, kind, parsed.raw_id, unit, &q, &headers).await
 }
 
 #[derive(Deserialize, Default)]
@@ -472,16 +544,36 @@ pub struct SubtitleQuery {
     video: Option<String>,
     #[serde(default)]
     anime: Option<u8>,
+    #[serde(default)]
+    season: Option<i32>,
+    #[serde(default)]
+    episode: Option<i32>,
+    #[serde(default)]
+    module: Option<i32>,
+    #[serde(default)]
+    lesson: Option<i32>,
+    #[serde(default)]
+    chapter: Option<i32>,
+}
+
+impl SubtitleQuery {
+    fn raw_units(&self) -> RawUnitParams {
+        RawUnitParams {
+            season: self.season,
+            episode: self.episode,
+            module: self.module,
+            lesson: self.lesson,
+            chapter: self.chapter,
+        }
+    }
 }
 
 pub async fn movie_subtitles(
     State(state): State<AppState>,
-    Path(tmdb_id): Path<i64>,
+    id: ContentIdParam,
     Query(q): Query<SubtitleQuery>,
 ) -> Result<Json<SubtitlesResponse>, AppError> {
-    if tmdb_id <= 0 {
-        return Err(AppError::BadRequest("invalid tmdb_id".into()));
-    }
+    let tmdb_id = id.resolve_for_kind(ContentKind::Movie)?;
     if q.anime == Some(1) {
         return Ok(Json(SubtitlesResponse {
             status: "disabled",
@@ -504,9 +596,16 @@ pub async fn movie_subtitles(
 
 pub async fn episode_subtitles(
     State(state): State<AppState>,
-    Path((series_id, season, episode)): Path<(i64, i32, i32)>,
+    Path((raw_series_id, season, episode)): Path<(String, i32, i32)>,
     Query(q): Query<SubtitleQuery>,
 ) -> Result<Json<SubtitlesResponse>, AppError> {
+    let parsed = parse_id_segment(&raw_series_id)?;
+    if let Some(decoded_kind) = parsed.kind {
+        if decoded_kind != ContentKind::Series {
+            return Err(AppError::NotFound);
+        }
+    }
+    let series_id = parsed.raw_id;
     if series_id <= 0 || season < 0 || episode <= 0 {
         return Err(AppError::BadRequest("invalid series/season/episode".into()));
     }
@@ -550,28 +649,22 @@ pub async fn subtitle_file(
 
 pub async fn anime_movie_streams(
     State(state): State<AppState>,
-    Path(tmdb_id): Path<i64>,
+    id: ContentIdParam,
     Query(mut q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     q.anime = Some(1);
-    movie_streams(State(state), Path(tmdb_id), Query(q), headers).await
+    movie_streams(State(state), id, Query(q), headers).await
 }
 
 pub async fn anime_episode_streams(
     State(state): State<AppState>,
-    Path((series_id, season, episode)): Path<(i64, i32, i32)>,
+    path: Path<(String, i32, i32)>,
     Query(mut q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     q.anime = Some(1);
-    episode_streams(
-        State(state),
-        Path((series_id, season, episode)),
-        Query(q),
-        headers,
-    )
-    .await
+    episode_streams(State(state), path, Query(q), headers).await
 }
 
 #[derive(Deserialize)]
@@ -642,12 +735,13 @@ pub async fn admin_logs(
 
 pub async fn series_seasons(
     State(state): State<AppState>,
-    Path(series_id): Path<i64>,
+    id: ContentIdParam,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let series_id = match id.0.kind {
+        Some(ContentKind::Series | ContentKind::AnimeSeries) | None => id.0.raw_id,
+        Some(_) => return Err(AppError::NotFound),
+    };
     let tg = require_tg(&state)?;
-    if series_id <= 0 {
-        return Err(AppError::BadRequest("invalid series_id".into()));
-    }
     let seasons = get_seasons(&tg, series_id).await?;
     Ok(Json(json!({ "series_id": series_id, "seasons": seasons })))
 }
@@ -683,9 +777,13 @@ pub struct NextQuery {
 
 pub async fn series_next(
     State(state): State<AppState>,
-    Path(series_id): Path<i64>,
+    id: ContentIdParam,
     Query(q): Query<NextQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let series_id = match id.0.kind {
+        Some(ContentKind::Series | ContentKind::AnimeSeries) | None => id.0.raw_id,
+        Some(_) => return Err(AppError::NotFound),
+    };
     let tg = require_tg(&state)?;
     if series_id <= 0 || q.season < 0 || q.episode <= 0 {
         return Err(AppError::BadRequest("invalid series/season/episode".into()));
@@ -1537,5 +1635,181 @@ mod tests {
         assert_eq!(seg_resp.headers().get("X-Cache-Status").unwrap(), "HIT");
         let seg_bytes = seg_resp.bytes().await.unwrap();
         assert_eq!(seg_bytes.as_ref(), &payload[2048..4096]);
+    }
+
+    #[tokio::test]
+    async fn generic_content_routes_validate_ids_types_units_and_future_kinds() {
+        use axum::routing::get;
+        use std::collections::BTreeMap;
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fenix_api_content_test_{}",
+            crate::r2_cache::new_opaque_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(crate::db::Db::open(&dir.join("test.db")).unwrap());
+        let mut mv = BTreeMap::new();
+        mv.insert("16".to_string(), vec![550]);
+        let mut tv = BTreeMap::new();
+        tv.insert("14".to_string(), vec![1396]);
+        db.replace_catalog(&mv, &tv, Some("2026-12-22")).unwrap();
+
+        let http = reqwest::Client::new();
+        let cfg = Arc::new(crate::config::Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            api_key_hash: crate::config::sha256(b"0123456789abcdef0123456789abcdef"),
+            data_dir: dir.clone(),
+            db_path: dir.join("test.db"),
+            session_db_path: dir.join("session.db"),
+            api_id: None,
+            api_hash: None,
+            bot_username: "test".into(),
+            stream_token_ttl_secs: 3600,
+            catalog_max_bytes: 1024,
+            max_concurrent_streams: 2,
+            allowed_origins: vec![],
+            allowed_ips: vec![],
+            wyzie_api_key: None,
+            wyzie_base_url: "https://sub.wyzie.io".into(),
+            wyzie_timeout_ms: 1000,
+            wyzie_cache_ttl_secs: 3600,
+            r2: crate::config::R2CacheConfig::default(),
+            anime: crate::config::AnimeConfig::default(),
+            log_capacity: 50,
+        });
+        let state = AppState {
+            cfg,
+            db,
+            tg: None,
+            tg_error: None,
+            stream_sem: Arc::new(tokio::sync::Semaphore::new(2)),
+            http: http.clone(),
+            ext_streams: crate::providers::ExtStore::default(),
+            subtitles: crate::subtitles::SubtitleStore::default(),
+            r2_cache: crate::r2_cache::R2Cache::new(
+                crate::config::R2CacheConfig::default(),
+                Arc::new(crate::db::Db::open(&dir.join("r2.db")).unwrap()),
+                http.clone(),
+            ),
+            hls_secret: [2u8; 32],
+            logs: crate::logs::LogStore::new(50),
+        };
+
+        let app = axum::Router::new()
+            .route("/api/content/{kind}/{id}", get(content_get))
+            .route("/api/content/{kind}/{id}/streams", get(content_streams))
+            .route("/api/content/{kind}/{id}/seasons", get(content_seasons))
+            .route("/api/movies/{tmdb_id}/streams", get(movie_streams))
+            .with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let movie_sqid = encode_content_id(ContentKind::Movie, 550).unwrap();
+        let series_sqid = encode_content_id(ContentKind::Series, 1396).unwrap();
+        let anime_sqid = encode_content_id(ContentKind::AnimeSeries, 37854).unwrap();
+        let course_sqid = encode_content_id(ContentKind::Course, 10).unwrap();
+
+        // 1. Semantic detail lookup with slug-sqid
+        let resp = http
+            .get(format!(
+                "http://{addr}/api/content/filmes/clube-da-luta-{movie_sqid}"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["id"], movie_sqid);
+        assert_eq!(body["raw_id"], 550);
+        assert_eq!(body["content_type"], "filmes");
+        assert_eq!(body["in_catalog"], true);
+
+        // 2. Legacy numeric id resolves via same generic endpoint
+        let legacy = http
+            .get(format!("http://{addr}/api/content/series/1396"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy.status(), StatusCode::OK);
+        let legacy_json: serde_json::Value = legacy.json().await.unwrap();
+        assert_eq!(legacy_json["id"], series_sqid);
+        assert_eq!(legacy_json["in_catalog"], true);
+
+        // 3. Mismatched type (series sqid under /filmes) -> 404
+        let mismatch = http
+            .get(format!("http://{addr}/api/content/filmes/{series_sqid}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status(), StatusCode::NOT_FOUND);
+
+        // 4. Invalid IDs -> 400 (no panic)
+        for bad_id in ["0", "abc", "invalid!!", "-12", "slug-bad!"] {
+            let bad = http
+                .get(format!("http://{addr}/api/content/filmes/{bad_id}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "for id {bad_id}");
+        }
+
+        // 5. Unknown content kind -> 404
+        let unknown = http
+            .get(format!("http://{addr}/api/content/desconhecido/{movie_sqid}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+
+        // 6. Future unimplemented types -> 501 content_type_not_implemented
+        let future = http
+            .get(format!("http://{addr}/api/content/cursos/{course_sqid}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(future.status(), StatusCode::NOT_IMPLEMENTED);
+        let future_json: serde_json::Value = future.json().await.unwrap();
+        assert_eq!(future_json["error"], "content_type_not_implemented");
+
+        // 7. Invalid season/episode params -> 400
+        let bad_ep = http
+            .get(format!(
+                "http://{addr}/api/content/series/{series_sqid}/streams?season=1&episode=0"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ep.status(), StatusCode::BAD_REQUEST);
+
+        let bad_anime_ep = http
+            .get(format!(
+                "http://{addr}/api/content/animes/{anime_sqid}/streams?season=-2&episode=1"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_anime_ep.status(), StatusCode::BAD_REQUEST);
+
+        // 8. Seasons on non-episodic movie -> 400
+        let movie_seasons = http
+            .get(format!("http://{addr}/api/content/filmes/{movie_sqid}/seasons"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(movie_seasons.status(), StatusCode::BAD_REQUEST);
+
+        // 9. Legacy /api/movies/{sqid}/streams rejects series sqid with 404
+        let legacy_mismatch = http
+            .get(format!("http://{addr}/api/movies/{series_sqid}/streams"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy_mismatch.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

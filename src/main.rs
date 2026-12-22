@@ -2,8 +2,10 @@ mod api;
 mod auth;
 mod catalog;
 mod config;
+mod content;
 mod db;
 mod error;
+mod id;
 mod logs;
 mod providers;
 mod r2_cache;
@@ -231,6 +233,10 @@ async fn serve() -> anyhow::Result<()> {
         .route("/catalog", get(api::catalog_get))
         .route("/catalog/sync", post(api::catalog_sync))
         .route("/search", get(api::search))
+        .route("/content/{kind}/{id}", get(api::content_get))
+        .route("/content/{kind}/{id}/streams", get(api::content_streams))
+        .route("/content/{kind}/{id}/subtitles", get(api::content_subtitles))
+        .route("/content/{kind}/{id}/seasons", get(api::content_seasons))
         .route("/movies/{tmdb_id}/streams", get(api::movie_streams))
         .route("/movies/{tmdb_id}/subtitles", get(api::movie_subtitles))
         .route(
