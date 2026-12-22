@@ -2437,38 +2437,38 @@ export function App() {
       </Show>
 
       {/* Player Modal */}
-      <Show when={activePlayer()}>
+      <Show when={activePlayer()} keyed>
         {(stream) => (
-          <Show when={detail()}>
+          <Show when={detail()} keyed>
             {(item) => {
               const ep = selectedEpisode();
               const subtitle =
-                item().mediaType === "tv" && ep
+                item.mediaType === "tv" && ep
                   ? `T${selectedSeason()}:E${ep.episodeNumber} · ${ep.name}`
-                  : item().yearLabel || stream().quality || "Original";
+                  : item.yearLabel || stream.quality || "Original";
               return (
                 <Player
                   settings={settings()}
-                  stream={stream()}
+                  stream={stream}
                   streams={streams()}
-                  title={item().title}
+                  title={item.title}
                   subtitle={subtitle}
-                  posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
-                  episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
-                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
+                  posterUrl={ep?.thumbnailUrl || item.backdropUrl || item.posterUrl}
+                  episodes={item.mediaType === "tv" ? seasonEpisodes() : []}
+                  currentEpisodeNumber={ep?.episodeNumber ?? (item.mediaType === "tv" ? 1 : undefined)}
                   seasonNumber={selectedSeason()}
-                  malId={item().isAnime ? animeMalId() : null}
+                  malId={item.isAnime ? animeMalId() : null}
                   cacheContext={{
-                    mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
-                    id: item().id,
-                    season: item().mediaType === "tv" ? selectedSeason() : undefined,
-                    episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
+                    mediaType: item.isAnime ? "anime" : item.mediaType === "movie" ? "movie" : "series",
+                    id: item.id,
+                    season: item.mediaType === "tv" ? selectedSeason() : undefined,
+                    episode: item.mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
                   }}
                   onSelectStream={(nextStream) => setActivePlayer(nextStream)}
                   onSelectEpisode={playEpisodeFromPlayer}
                   onProgress={(ratio) => {
-                    const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
-                    recordWatch(item(), epLabel, ratio);
+                    const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
+                    recordWatch(item, epLabel, ratio);
                   }}
                   onClose={closePlayer}
                   onGoHome={goHome}

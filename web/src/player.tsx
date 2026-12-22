@@ -421,6 +421,11 @@ export function Player(props: Props) {
 
   const togglePlay = () => {
     if (!video) return;
+    console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] play/pause clicked", {
+      paused: video.paused,
+      ended: video.ended,
+      currentTime: video.currentTime,
+    });
     scheduleHide();
     if (video.paused || video.ended) {
       resetPlaybackIntent();
@@ -1091,6 +1096,7 @@ export function Player(props: Props) {
             class="btn btn--secondary btn--sm nav-item focusable"
             onClick={(e) => {
               e.stopPropagation();
+              console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] voltar clicked");
               props.onClose();
             }}
           >
