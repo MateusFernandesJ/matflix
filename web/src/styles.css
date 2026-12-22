@@ -67,6 +67,9 @@ input:focus-visible { outline-color: var(--color-focus); border-color: var(--col
 .video-shell video::cue { background: rgba(12, 14, 18, 0.78); color: #f8fafc; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); }
 .video-shell__toggle { position: absolute; z-index: 1; border: 1px solid var(--color-rule-2); background: var(--color-paper-2); color: var(--color-ink); padding: var(--space-sm) var(--space-lg); opacity: 0; transition: opacity var(--dur-short) var(--ease-out); }
 .video-shell:hover .video-shell__toggle, .video-shell:focus-within .video-shell__toggle { opacity: 1; }
+.skip-intro { position: absolute; z-index: 2; top: var(--space-md); right: var(--space-md); border: 0; background: var(--color-accent); color: var(--color-accent-ink); padding: var(--space-sm) var(--space-lg); font-weight: 600; box-shadow: var(--shadow-card); transition: background-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
+.skip-intro:hover { background: var(--color-focus); }
+.skip-intro:active { transform: translateY(1px); }
 .timeline { position: relative; height: 2rem; margin-top: var(--space-md); display: grid; align-items: center; }
 .timeline__buffer { position: absolute; height: 2px; background: var(--color-rule-2); pointer-events: none; }
 .timeline input { position: relative; min-height: 2rem; padding: 0; accent-color: var(--color-accent); background: transparent; border: 0; }

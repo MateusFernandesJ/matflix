@@ -1,8 +1,31 @@
-import { For, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
-import type { Stream, SubtitleTrack, SubtitlesResponse } from "./api";
-import { api, fetchSubtitleVtt, streamUrl, type Settings } from "./api";
+import Hls from "hls.js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import {
+  api,
+  fetchSubtitleVtt,
+  streamUrl,
+  subtitleUrl,
+  type Settings,
+  type SkipTimes,
+  type Stream,
+  type SubtitleTrack,
+  type SubtitlesResponse,
+} from "./api";
+import {
+  isHlsStream,
+  normalizeSkipTimes,
+  shouldShowSkip,
+  sortSubtitles,
+  type SkipTimesLike,
+} from "./anime-logic";
 
-type Props = { settings: Settings; stream: Stream; onClose: () => void };
+type Props = {
+  settings: Settings;
+  stream: Stream;
+  malId?: number | null;
+  episode?: number | null;
+  onClose: () => void;
+};
 
 const resumeKey = (stream: Stream) => `fenix-sps:resume:${stream.file_name}`;
 const format = (seconds: number) => {
@@ -13,6 +36,7 @@ const format = (seconds: number) => {
 
 export function Player(props: Props) {
   let video!: HTMLVideoElement;
+  let hls: Hls | undefined;
   const [playing, setPlaying] = createSignal(false);
   const [current, setCurrent] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
@@ -21,11 +45,13 @@ export function Player(props: Props) {
   const [message, setMessage] = createSignal("");
   const [showControls, setShowControls] = createSignal(true);
 
-  const [subtitles, setSubtitles] = createSignal<SubtitleTrack[]>([]);
+  const [wyzieSubs, setWyzieSubs] = createSignal<SubtitleTrack[]>([]);
   const [selectedSubId, setSelectedSubId] = createSignal<string>("off");
   const [loadedVtts, setLoadedVtts] = createSignal<Record<string, string>>({});
   const [subStatus, setSubStatus] = createSignal("");
   const [subLoading, setSubLoading] = createSignal(false);
+
+  const [skipTimes, setSkipTimes] = createSignal<SkipTimes | null>(null);
 
   let retries = 0;
   let subController: AbortController | undefined;
@@ -38,7 +64,7 @@ export function Player(props: Props) {
 
   const loadedTrackEntries = createMemo(() => {
     const map = loadedVtts();
-    return subtitles()
+    return wyzieSubs()
       .filter((track) => Boolean(map[track.id]))
       .map((track) => ({ track, blobUrl: map[track.id] }));
   });
@@ -46,7 +72,7 @@ export function Player(props: Props) {
   const activeTrack = createMemo(() => {
     const id = selectedSubId();
     if (id === "off") return undefined;
-    return subtitles().find((t) => t.id === id);
+    return wyzieSubs().find((t) => t.id === id);
   });
 
   const syncTextTracks = () => {
@@ -64,12 +90,12 @@ export function Player(props: Props) {
   const activateSubtitle = async (id: string, signal?: AbortSignal) => {
     if (id === "off") {
       setSelectedSubId("off");
-      setSubStatus(subtitles().length ? "Legenda desativada." : "");
+      setSubStatus(wyzieSubs().length ? "Legenda desativada." : "");
       syncTextTracks();
       return;
     }
 
-    const track = subtitles().find((t) => t.id === id);
+    const track = wyzieSubs().find((t) => t.id === id);
     if (!track) return;
 
     if (loadedVtts()[id]) {
@@ -99,18 +125,53 @@ export function Player(props: Props) {
     }
   };
 
+  const animeSubs = createMemo(() => sortSubtitles(props.stream.subtitles ?? []));
+  const showSkip = createMemo(() => shouldShowSkip(skipTimes(), current()));
+
   const updateBuffer = () => {
     if (!video.buffered.length || !video.duration) return;
     setBuffered((video.buffered.end(video.buffered.length - 1) / video.duration) * 100);
   };
   const save = () => sessionStorage.setItem(resumeKey(props.stream), String(video.currentTime));
+  const destroyHls = () => {
+    if (hls) {
+      hls.destroy();
+      hls = undefined;
+    }
+  };
+  const attachSource = () => {
+    destroyHls();
+    const source = streamUrl(props.settings, props.stream);
+    const useHls = isHlsStream(props.stream) || /\.m3u8(\?|$)/i.test(source);
+    if (useHls && Hls.isSupported()) {
+      const instance = new Hls({ enableWorker: true });
+      hls = instance;
+      instance.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          instance.recoverMediaError();
+          return;
+        }
+        if (retries < 3) {
+          retry();
+        } else {
+          setMessage("Falha de rede persistente. Use Tentar novamente.");
+        }
+      });
+      instance.loadSource(source);
+      instance.attachMedia(video);
+    } else {
+      video.src = source;
+      video.load();
+    }
+  };
   const retry = () => {
     const position = video.currentTime;
     retries += 1;
     setMessage(`Conexão interrompida. Tentativa ${retries}/3.`);
-    video.load();
+    attachSource();
     const resume = () => {
-      video.currentTime = position;
+      if (position > 0) video.currentTime = position;
       syncTextTracks();
       video.play().catch(() => undefined);
       video.removeEventListener("loadedmetadata", resume);
@@ -122,6 +183,31 @@ export function Player(props: Props) {
       ? video.play().catch(() => setMessage("O navegador bloqueou reprodução automática."))
       : video.pause();
 
+  const skipOpening = () => {
+    const skip = skipTimes();
+    if (!skip || skip.introEnd == null) return;
+    const target = skip.introEnd;
+    video.currentTime = target;
+    setCurrent(target);
+    setMessage("Abertura pulada.");
+  };
+
+  const handleLoadedMetadata = () => {
+    setDuration(video.duration);
+    const saved = Number(sessionStorage.getItem(resumeKey(props.stream)));
+    if (saved > 0 && saved < video.duration - 10) {
+      video.currentTime = saved;
+      setMessage(`Retomado em ${format(saved)}.`);
+    }
+    syncTextTracks();
+  };
+
+  const handleError = () => {
+    if (hls) return;
+    if (retries < 3) retry();
+    else setMessage("Falha de rede persistente. Use Tentar novamente.");
+  };
+
   createEffect(() => {
     const stream = props.stream;
     retries = 0;
@@ -131,48 +217,65 @@ export function Player(props: Props) {
 
     revokeLoadedVtts(untrack(loadedVtts));
     setLoadedVtts({});
-    setSubtitles([]);
+    setWyzieSubs([]);
     setSelectedSubId("off");
     setSubLoading(false);
+    setCurrent(0);
+    setBuffered(0);
+    setDuration(0);
+    setSkipTimes(normalizeSkipTimes(stream.skipTimes as SkipTimesLike));
 
-    const source = streamUrl(props.settings, stream);
-    video.src = source;
-    video.load();
+    attachSource();
 
-    if (!stream.subtitles_url) {
+    if (stream.subtitles_url) {
+      setSubStatus("Buscando legendas...");
+      void (async () => {
+        try {
+          const res = await api<SubtitlesResponse>(props.settings, stream.subtitles_url!, signal);
+          if (signal.aborted) return;
+          setWyzieSubs(res.subtitles);
+          if (!res.subtitles.length) {
+            setSubStatus(
+              res.status === "disabled"
+                ? ""
+                : res.status === "unavailable"
+                  ? "Legendas temporariamente indisponíveis."
+                  : "Sem legendas disponíveis.",
+            );
+            return;
+          }
+          const preferred = res.subtitles.find((t) => t.default);
+          if (preferred) {
+            await activateSubtitle(preferred.id, signal);
+          } else {
+            setSubStatus(`${res.subtitles.length} legenda(s) disponíveis.`);
+          }
+        } catch {
+          if (!signal.aborted) {
+            setWyzieSubs([]);
+            setSubStatus("Legendas indisponíveis (reprodução normal).");
+          }
+        }
+      })();
+    } else {
       setSubStatus("");
-      return;
     }
 
-    setSubStatus("Buscando legendas...");
-    void (async () => {
-      try {
-        const res = await api<SubtitlesResponse>(props.settings, stream.subtitles_url!, signal);
-        if (signal.aborted) return;
-        setSubtitles(res.subtitles);
-        if (!res.subtitles.length) {
-          setSubStatus(
-            res.status === "disabled"
-              ? ""
-              : res.status === "unavailable"
-                ? "Legendas temporariamente indisponíveis."
-                : "Sem legendas disponíveis.",
-          );
-          return;
-        }
-        const preferred = res.subtitles.find((t) => t.default);
-        if (preferred) {
-          await activateSubtitle(preferred.id, signal);
-        } else {
-          setSubStatus(`${res.subtitles.length} legenda(s) disponíveis.`);
-        }
-      } catch {
-        if (!signal.aborted) {
-          setSubtitles([]);
-          setSubStatus("Legendas indisponíveis (reprodução normal).");
-        }
+    if (!stream.skipTimes) {
+      const malId = props.malId;
+      const episode = props.episode;
+      if (malId && episode && malId > 0 && episode > 0) {
+        let cancelled = false;
+        fetchSkipTimes(props.settings, malId, episode)
+          .then((value) => {
+            if (!cancelled && value) setSkipTimes(value);
+          })
+          .catch(() => undefined);
+        onCleanup(() => {
+          cancelled = true;
+        });
       }
-    })();
+    }
   });
 
   createEffect(() => {
@@ -188,7 +291,7 @@ export function Player(props: Props) {
       for (let i = 0; i < tracks.length; i += 1) {
         const tt = tracks[i];
         if (tt.mode === "showing") {
-          const match = subtitles().find(
+          const match = wyzieSubs().find(
             (s) => s.display === tt.label && s.language === tt.language,
           );
           if (match && match.id !== selectedSubId()) {
@@ -203,7 +306,13 @@ export function Player(props: Props) {
     onCleanup(() => tracks.removeEventListener("change", onTrackChange));
   });
 
+  const handleShellClick = (event: MouseEvent) => {
+    if ((event.target as HTMLElement).closest(".video-shell__toggle, .skip-intro")) return;
+    setShowControls((prev) => !prev);
+  };
+
   onCleanup(() => {
+    destroyHls();
     subController?.abort();
     revokeLoadedVtts(untrack(loadedVtts));
     save();
@@ -212,72 +321,136 @@ export function Player(props: Props) {
     video.load();
   });
 
-  const handleShellClick = (event: MouseEvent) => {
-    if ((event.target as HTMLElement).closest(".video-shell__toggle")) return;
-    setShowControls((prev) => !prev);
-  };
-
-  return <section class={`player${showControls() ? "" : " player--controls-hidden"}`} aria-label="Player de vídeo">
-    <div class="player__head"><div><p>Reproduzindo</p><h2>{props.stream.title}</h2></div><button type="button" class="button button--quiet" onClick={props.onClose}>Fechar</button></div>
-    <div class="video-shell" onClick={handleShellClick}>
-      <video
-        ref={video}
-        controls
-        preload="metadata"
-        playsinline
-        onPlay={() => setPlaying(true)}
-        onPause={() => { setPlaying(false); save(); }}
-        onTimeUpdate={() => setCurrent(video.currentTime)}
-        onLoadedMetadata={() => {
-          setDuration(video.duration);
-          const saved = Number(sessionStorage.getItem(resumeKey(props.stream)));
-          if (saved > 0 && saved < video.duration - 10) {
-            video.currentTime = saved;
-            setMessage(`Retomado em ${format(saved)}.`);
-          }
-          syncTextTracks();
-        }}
-        onProgress={updateBuffer}
-        onError={() => retries < 3 ? retry() : setMessage("Falha de rede persistente. Use Tentar novamente.")}
-      >
-        <For each={loadedTrackEntries()}>
-          {(entry) => (
-            <track
-              kind="subtitles"
-              srclang={entry.track.language}
-              label={entry.track.display}
-              src={entry.blobUrl}
-              default={entry.track.id === selectedSubId()}
-              onLoad={syncTextTracks}
-            />
-          )}
-        </For>
-      </video>
-      <button type="button" class="video-shell__toggle" onClick={toggle}>{playing() ? "Pausar" : "Reproduzir"}</button>
-    </div>
-    <div class="timeline"><div class="timeline__buffer" style={{ width: `${buffered()}%` }} /><input aria-label="Buscar no vídeo" type="range" min="0" max={duration() || 1} value={current()} onInput={(event) => { video.currentTime = Number(event.currentTarget.value); setCurrent(video.currentTime); }} /></div>
-    <div class="player__controls">
-      <button type="button" class="button button--primary" onClick={toggle}>{playing() ? "Pausar" : "Reproduzir"}</button>
-      <span>{format(current())} / {format(duration())}</span>
-      <label class="player__subs">
-        <span>Legenda</span>
-        <select
-          aria-label="Idioma da legenda"
-          disabled={subtitles().length === 0 || subLoading()}
-          value={selectedSubId()}
-          onChange={(event) => void activateSubtitle(event.currentTarget.value, subController?.signal)}
+  return (
+    <section class={`player${showControls() ? "" : " player--controls-hidden"}`} aria-label="Player de vídeo">
+      <div class="player__head">
+        <div>
+          <p>Reproduzindo{props.stream.provider ? ` · ${props.stream.provider}` : ""}</p>
+          <h2>{props.stream.title}</h2>
+        </div>
+        <button type="button" class="button button--quiet" onClick={props.onClose}>
+          Fechar
+        </button>
+      </div>
+      <div class="video-shell" onClick={handleShellClick}>
+        <video
+          ref={video}
+          controls
+          preload="metadata"
+          playsinline
+          crossorigin="anonymous"
+          onPlay={() => setPlaying(true)}
+          onPause={() => {
+            setPlaying(false);
+            save();
+          }}
+          onTimeUpdate={() => setCurrent(video.currentTime)}
+          onLoadedMetadata={handleLoadedMetadata}
+          onProgress={updateBuffer}
+          onError={handleError}
         >
-          <option value="off">
-            {subtitles().length ? "Desativada" : subStatus() || "Sem legendas"}
-          </option>
-          <For each={subtitles()}>
-            {(track) => <option value={track.id}>{track.display}</option>}
+          <For each={loadedTrackEntries()}>
+            {(entry) => (
+              <track
+                kind="subtitles"
+                srclang={entry.track.language}
+                label={entry.track.display}
+                src={entry.blobUrl}
+                default={entry.track.id === selectedSubId()}
+                onLoad={syncTextTracks}
+              />
+            )}
           </For>
-        </select>
-      </label>
-      <label class="player__volume">Volume<input aria-label="Volume" type="range" min="0" max="1" step="0.05" value={volume()} onInput={(event) => { const value = Number(event.currentTarget.value); video.volume = value; setVolume(value); }} /></label>
-      <button type="button" class="button button--quiet" onClick={retry}>Tentar novamente</button>
-    </div>
-    <p class="status" role="status" aria-live="polite">{message() || subStatus() || "Qualidade original. Busca e retomada usam HTTP Range."}</p>
-  </section>;
+          <Show when={animeSubs().length}>
+            <For each={animeSubs()}>
+              {(subtitle, index) => (
+                <track
+                  kind="subtitles"
+                  src={subtitleUrl(props.settings, subtitle.url)}
+                  srclang={subtitle.lang}
+                  label={subtitle.label}
+                  default={index() === 0}
+                />
+              )}
+            </For>
+          </Show>
+        </video>
+        <Show when={showSkip()}>
+          <button
+            type="button"
+            class="skip-intro"
+            onClick={(event) => {
+              event.stopPropagation();
+              skipOpening();
+            }}
+          >
+            Pular Abertura
+          </button>
+        </Show>
+        <button type="button" class="video-shell__toggle" onClick={toggle}>
+          {playing() ? "Pausar" : "Reproduzir"}
+        </button>
+      </div>
+      <div class="timeline">
+        <div class="timeline__buffer" style={{ width: `${buffered()}%` }} />
+        <input
+          aria-label="Buscar no vídeo"
+          type="range"
+          min="0"
+          max={duration() || 1}
+          value={current()}
+          onInput={(event) => {
+            video.currentTime = Number(event.currentTarget.value);
+            setCurrent(video.currentTime);
+          }}
+        />
+      </div>
+      <div class="player__controls">
+        <button type="button" class="button button--primary" onClick={toggle}>
+          {playing() ? "Pausar" : "Reproduzir"}
+        </button>
+        <span>
+          {format(current())} / {format(duration())}
+        </span>
+        <label class="player__subs">
+          <span>Legenda</span>
+          <select
+            aria-label="Idioma da legenda"
+            disabled={wyzieSubs().length === 0 || subLoading()}
+            value={selectedSubId()}
+            onChange={(event) => void activateSubtitle(event.currentTarget.value, subController?.signal)}
+          >
+            <option value="off">
+              {wyzieSubs().length ? "Desativada" : subStatus() || "Sem legendas"}
+            </option>
+            <For each={wyzieSubs()}>
+              {(track) => <option value={track.id}>{track.display}</option>}
+            </For>
+          </select>
+        </label>
+        <label class="player__volume">
+          Volume
+          <input
+            aria-label="Volume"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            value={volume()}
+            onInput={(event) => {
+              const value = Number(event.currentTarget.value);
+              video.volume = value;
+              setVolume(value);
+            }}
+          />
+        </label>
+        <button type="button" class="button button--quiet" onClick={retry}>
+          Tentar novamente
+        </button>
+      </div>
+      <p class="status" role="status" aria-live="polite">
+        {message() || subStatus() || "Qualidade original. HLS, VTT e retomada usam o proxy local."}
+      </p>
+    </section>
+  );
 }

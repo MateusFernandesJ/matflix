@@ -24,6 +24,37 @@ pub struct Config {
     pub wyzie_base_url: String,
     pub wyzie_timeout_ms: u64,
     pub wyzie_cache_ttl_secs: u64,
+    pub anime: AnimeConfig,
+    pub log_capacity: usize,
+}
+
+/// Anime provider configuration. All endpoints can be overridden on the VPS
+/// through environment variables; no secret is stored here.
+#[derive(Clone, Debug)]
+pub struct AnimeConfig {
+    pub hianime_base: String,
+    pub allanime_api: String,
+    pub allanime_clock_host: String,
+    pub allanime_referer: String,
+    pub allanime_episode_hash: String,
+    pub aniskip_base: String,
+    /// Ordered provider fallback list, e.g. `hianime,allanime,miruro`.
+    pub providers: Vec<String>,
+}
+
+impl Default for AnimeConfig {
+    fn default() -> Self {
+        Self {
+            hianime_base: "https://hianime.fm".into(),
+            allanime_api: "https://api.allanime.day/api".into(),
+            allanime_clock_host: "https://allanime.day".into(),
+            allanime_referer: "https://youtu-chan.com/".into(),
+            allanime_episode_hash:
+                "d405d0edd690624b66baba3068e0edc3ac90f1597d898a1ec8db4e5c43c00fec".into(),
+            aniskip_base: "https://api.aniskip.com".into(),
+            providers: vec!["hianime".into(), "allanime".into(), "miruro".into()],
+        }
+    }
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -102,6 +133,35 @@ impl Config {
                 .parse::<u64>()
                 .context("WYZIE_CACHE_TTL_SECS must be an integer")?
                 .clamp(60, 86400),
+            anime: AnimeConfig {
+                hianime_base: trim_base(&env_or("HIANIME_BASE", "https://hianime.fm")),
+                allanime_api: env_or("ALLANIME_API", "https://api.allanime.day/api")
+                    .trim()
+                    .to_string(),
+                allanime_clock_host: trim_base(&env_or(
+                    "ALLANIME_CLOCK_HOST",
+                    "https://allanime.day",
+                )),
+                allanime_referer: env_or("ALLANIME_REFERER", "https://youtu-chan.com/")
+                    .trim()
+                    .to_string(),
+                allanime_episode_hash: env_or(
+                    "ALLANIME_EPISODE_HASH",
+                    "d405d0edd690624b66baba3068e0edc3ac90f1597d898a1ec8db4e5c43c00fec",
+                )
+                .trim()
+                .to_string(),
+                aniskip_base: trim_base(&env_or("ANISKIP_BASE", "https://api.aniskip.com")),
+                providers: env_or("ANIME_PROVIDERS", "hianime,allanime,miruro")
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            },
+            log_capacity: env_or("FENIX_LOG_CAPACITY", "500")
+                .parse()
+                .context("FENIX_LOG_CAPACITY must be an integer")?,
+
         })
     }
 
@@ -112,4 +172,8 @@ impl Config {
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+fn trim_base(value: &str) -> String {
+    value.trim().trim_end_matches('/').to_string()
 }

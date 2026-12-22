@@ -14,8 +14,8 @@ use serde_json::json;
 use crate::catalog::sync_catalog;
 use crate::error::AppError;
 use crate::providers::{
-    fetch_aniskip, resolve_anime_meta, resolve_external_streams, rewrite_m3u8, url_encode,
-    verify_url_sig,
+    fetch_aniskip, normalize_vtt, resolve_anime_meta, resolve_anime_streams,
+    resolve_external_streams, rewrite_m3u8, url_encode, verify_url_sig,
 };
 use crate::range::{parse_range, RangeParse};
 use crate::selection::{
@@ -152,16 +152,29 @@ pub async fn movie_streams(
         return Err(AppError::BadRequest("invalid tmdb_id".into()));
     }
     if q.anime == Some(1) {
-        let streams = resolve_external_streams(
+        let result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
+            &state.cfg.anime,
+            &state.logs,
             tmdb_id,
-            q.imdb_id.as_deref(),
             q.title.as_deref(),
+            q.imdb_id.as_deref(),
             None,
+            1,
         )
         .await;
-        return Ok(Json(json!({ "tmdb_id": tmdb_id, "provider": "anime", "streams": streams })));
+        return Ok(Json(json!({
+            "tmdb_id": tmdb_id,
+            "provider": "anime",
+            "providerUsed": result.provider_used,
+            "streamUrl": result.stream_url,
+            "type": result.media_type,
+            "subtitles": result.subtitles,
+            "skipTimes": result.skip_times,
+            "malId": result.mal_id,
+            "streams": result.streams,
+        })));
     }
 
     let fenix_result = match state.tg.clone() {
@@ -207,13 +220,16 @@ pub async fn episode_streams(
         return Err(AppError::BadRequest("invalid series/season/episode".into()));
     }
     if q.anime == Some(1) {
-        let streams = resolve_external_streams(
+        let result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
+            &state.cfg.anime,
+            &state.logs,
             series_id,
-            q.imdb_id.as_deref(),
             q.title.as_deref(),
-            Some((season, episode)),
+            q.imdb_id.as_deref(),
+            Some(season),
+            episode,
         )
         .await;
         return Ok(Json(json!({
@@ -221,7 +237,13 @@ pub async fn episode_streams(
             "season": season,
             "episode": episode,
             "provider": "anime",
-            "streams": streams,
+            "providerUsed": result.provider_used,
+            "streamUrl": result.stream_url,
+            "type": result.media_type,
+            "subtitles": result.subtitles,
+            "skipTimes": result.skip_times,
+            "malId": result.mal_id,
+            "streams": result.streams,
         })));
     }
 
@@ -422,8 +444,38 @@ pub async fn anime_skip_times(
     if mal_id <= 0 || episode <= 0 {
         return Err(AppError::BadRequest("invalid mal_id or episode".into()));
     }
-    let resp = fetch_aniskip(&state.http, mal_id, episode, q.length.unwrap_or(0.0)).await;
+    let resp = fetch_aniskip(
+        &state.http,
+        &state.cfg.anime.aniskip_base,
+        mal_id,
+        episode,
+        q.length.unwrap_or(0.0),
+    )
+    .await;
     Ok(Json(json!(resp)))
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminLogsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Authenticated admin log endpoint. It lives under `/api`, so the same Bearer
+/// middleware protects it. Entries are structured operational events only;
+/// no API keys, tokens, cookies, query strings or stream URLs are stored.
+pub async fn admin_logs(
+    State(state): State<AppState>,
+    Query(q): Query<AdminLogsQuery>,
+) -> Json<serde_json::Value> {
+    let capacity = state.logs.capacity();
+    let limit = q.limit.unwrap_or(100).clamp(1, capacity);
+    let logs = state.logs.recent(limit);
+    Json(json!({
+        "logs": logs,
+        "count": logs.len(),
+        "capacity": capacity,
+    }))
 }
 
 pub async fn series_seasons(
@@ -695,6 +747,11 @@ pub async fn hls_stream_proxy(
 
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if !upstream.status().is_success() {
+        state.logs.warn(
+            "hls_upstream_failed",
+            None,
+            Some(&format!("status={}", upstream.status().as_u16())),
+        );
         return Ok(Response::builder().status(status).body(Body::empty()).unwrap());
     }
 
@@ -753,6 +810,70 @@ pub async fn hls_stream_proxy(
     Ok(builder
         .body(Body::from_stream(stream))
         .map_err(|e| AppError::Internal(e.to_string()))?)
+}
+
+/// Proxy external VTT/SRT subtitles through a short-lived capability token.
+/// Upstream fetch uses the provider Referer/Origin headers. SRT is converted
+/// to WebVTT; the response is always `text/vtt`.
+pub async fn vtt_stream_proxy(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    method: Method,
+) -> Result<Response, AppError> {
+    if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::NotFound);
+    }
+    let subtitle = state
+        .ext_streams
+        .get_subtitle(&token)
+        .await
+        .ok_or(AppError::NotFound)?;
+    let mut req = state
+        .http
+        .get(&subtitle.url)
+        .timeout(std::time::Duration::from_secs(12));
+    if let Some(ref r) = subtitle.referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(ref o) = subtitle.origin {
+        req = req.header(reqwest::header::ORIGIN, o);
+    }
+    let upstream = req.send().await.map_err(|_| {
+        state
+            .logs
+            .warn("vtt_upstream_failed", None, Some("request error"));
+        AppError::Upstream("subtitle upstream error".into())
+    })?;
+    if !upstream.status().is_success() {
+        let code = upstream.status().as_u16();
+        state
+            .logs
+            .warn("vtt_upstream_failed", None, Some(&format!("status={code}")));
+        return Err(AppError::Upstream(format!("subtitle upstream status {code}")));
+    }
+    if method == Method::HEAD {
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .body(Body::empty())
+            .unwrap());
+    }
+    let bytes = upstream
+        .bytes()
+        .await
+        .map_err(|_| AppError::Upstream("subtitle read error".into()))?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err(AppError::Upstream("subtitle too large".into()));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let vtt = normalize_vtt(&text);
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .body(Body::from(vtt))
+        .unwrap())
 }
 
 pub async fn not_found() -> impl IntoResponse {

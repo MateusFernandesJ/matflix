@@ -30,7 +30,22 @@ O endereço público ngrok aparece em `journalctl -u fenixplayer-ngrok -n 50`. C
 
 O serviço limita memória a 256 MB e quatro streams simultâneos. A VPS deve ter swap configurado para 1 GB RAM.
 
-## Frontend e GitHub Pages
+## Anime e logs (VPS)
+
+O backend de anime roda na mesma unit `fenixplayer`: HiAnime, AllAnime, Miruro,
+AniSkip, proxy HLS/VTT e `GET /api/admin/logs` (Bearer). Configure no env:
+`ANIME_PROVIDERS`, `HIANIME_BASE`, `ALLANIME_API`, `ALLANIME_CLOCK_HOST`,
+`ALLANIME_REFERER`, `ALLANIME_EPISODE_HASH`, `ANISKIP_BASE`, `FENIX_LOG_CAPACITY`.
+Nenhuma chave extra é necessária. Ver [ANIME.md](ANIME.md).
+
+## Frontend no Cloudflare Worker
+
+O Cloudflare Worker serve apenas o build SolidJS (`web/wrangler.toml`, assets de
+`web/dist`). O backend continua na VPS e é apontado por `VITE_API_BASE`; ajuste
+`FENIX_ALLOWED_ORIGIN` na VPS para a origem do Worker. Passo a passo em
+[../deploy/CLOUDFLARE.md](../deploy/CLOUDFLARE.md).
+
+## Frontend e GitHub Pages (legado)
 
 1. Em `web/`, execute `pnpm install` e `pnpm build`.
 2. O workflow `.github/workflows/pages.yml` publica `web/dist/` em GitHub Pages a cada push na branch `main`.

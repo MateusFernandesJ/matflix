@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::db::{Db, Selection};
 use crate::error::AppError;
+use crate::providers::{SkipTimes, SubtitleTrack};
 use crate::telegram::{FileInfo, InlineItem, InlineKind, Telegram};
 
 /// Query prefixes used by the reference app. Do not invent new ones.
@@ -25,7 +26,7 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StreamResponse {
     pub token: String,
     pub title: String,
@@ -37,6 +38,17 @@ pub struct StreamResponse {
     pub playback_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitles_url: Option<String>,
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub is_hls: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<SubtitleTrack>,
+    #[serde(rename = "skipTimes", skip_serializing_if = "Option::is_none")]
+    pub skip_times: Option<SkipTimes>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +151,10 @@ async fn resolve_streams(
             file_name: file.file_name.clone(),
             playback_url: format!("/stream/{token}"),
             subtitles_url: None,
+            provider: None,
+            is_hls: false,
+            subtitles: Vec::new(),
+            skip_times: None,
         });
     }
     if out.is_empty() {

@@ -58,6 +58,21 @@ de 48 hex (capacidade) porque players costumam não enviar headers customizados.
 - `GET /api/seasons/{season_id}/episodes?offset=0`
 - `GET /api/series/{series_id}/next?season=1&episode=1`
 - `GET|HEAD /stream/{token}` — Range `bytes=start-end`, `bytes=start-`, `bytes=-n`; 206/416
+- `GET /api/anime/movies/{tmdb_id}/streams?title=...` — HiAnime → AllAnime/Miruro fallback, normalizado
+- `GET /api/anime/series/{series_id}/streams/{season}/{episode}?title=...`
+- `GET /api/anime/resolve?q=...&tmdb_id=...` — metadados (mal_id, ids de provedor)
+- `GET /api/anime/skip-times/{mal_id}/{episode}` — AniSkip (`introStart`/`introEnd` + `op`/`ed`)
+- `GET /api/admin/logs?limit=100` — logs estruturados autenticados, sem segredos
+- `GET|HEAD /stream/hls/{token}` — proxy HLS com reescrita/assinatura e headers upstream
+- `GET|HEAD /stream/vtt/{token}` — proxy de legendas VTT/SRT (prioridade pt-BR)
+
+## Anime
+
+O frontend SolidJS é publicado como assets estáticos no Cloudflare Worker; o
+backend Rust na VPS kora resolve HiAnime (primário), AllAnime/ani-cli e Miruro
+(fallback automático), AniSkip, proxy HLS/VTT e logs. Detalhes de arquitetura,
+alternativas, configuração e limitações em [docs/ANIME.md](docs/ANIME.md) e
+[deploy/CLOUDFLARE.md](deploy/CLOUDFLARE.md).
 
 ## Rodar
 

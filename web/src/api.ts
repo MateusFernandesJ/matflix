@@ -1,13 +1,27 @@
+import {
+  normalizeAnimePayload,
+  normalizeSkipTimes,
+  type AnimePayload,
+  type NormalizedSkipTimes,
+  type SkipTimesInput,
+  type StreamLike,
+  type SubtitleLike,
+} from "./anime-logic";
+
 export type Settings = { apiBase: string; apiKey: string; tmdbToken: string };
 
 export type TmdbItem = {
   id: number;
   title?: string;
   name?: string;
+  original_title?: string;
+  original_name?: string;
   overview: string;
   release_date?: string;
   first_air_date?: string;
   media_type: "movie" | "tv";
+  genre_ids?: number[];
+  original_language?: string;
 };
 
 export type SubtitleTrack = {
@@ -30,6 +44,8 @@ export type SubtitlesResponse = {
   subtitles: SubtitleTrack[];
 };
 
+export type SkipTimes = NormalizedSkipTimes;
+
 export type Stream = {
   token: string;
   title: string;
@@ -40,10 +56,33 @@ export type Stream = {
   file_name: string;
   playback_url: string;
   subtitles_url?: string;
+  provider?: string;
+  is_hls?: boolean;
+  subtitles?: { url: string; lang: string; label: string; default?: boolean }[];
+  skipTimes?: SkipTimes;
 };
 
 export type Season = { id: number; season_number: number; title: string; episode_count: number };
 export type Episode = { id: number; episode_number: number; title: string };
+
+export type AnimeStreamsPayload = AnimePayload<Stream> & {
+  error?: string;
+  message?: string;
+};
+
+export type NormalizedAnimeResult = {
+  streams: Stream[];
+  providerUsed: string;
+  malId: number | null;
+  skipTimes: SkipTimes | null;
+};
+
+export type TmdbTvDetails = {
+  seasons?: { season_number: number; name?: string; episode_count?: number }[];
+  number_of_episodes?: number;
+};
+
+export type TmdbEpisode = { episode_number: number; name?: string; overview?: string };
 
 const cleanBase = (base: string) => base.trim().replace(/\/$/, "");
 
@@ -83,15 +122,25 @@ function tmdbAuth(token: string): { isJwt: boolean; headers: Record<string, stri
   return { isJwt, headers };
 }
 
-export async function findTitles(query: string, token: string): Promise<TmdbItem[]> {
+async function tmdbFetch<T>(path: string, token: string): Promise<T> {
   if (!token) throw new Error("Informe seu token de leitura TMDB nas configurações.");
-  const { isJwt, headers } = tmdbAuth(token);
-  const url = isJwt
-    ? `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=pt-BR&include_adult=false`
-    : `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=pt-BR&include_adult=false&api_key=${encodeURIComponent(token)}`;
+  const isJwt = token.includes(".");
+  const separator = path.includes("?") ? "&" : "?";
+  const url = `https://api.themoviedb.org/3${path}${separator}language=pt-BR${
+    isJwt ? "" : `&api_key=${encodeURIComponent(token)}`
+  }`;
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (isJwt) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(url, { headers });
   if (!response.ok) throw new Error(`TMDB respondeu ${response.status}`);
-  const data = (await response.json()) as { results: TmdbItem[] };
+  return response.json() as Promise<T>;
+}
+
+export async function findTitles(query: string, token: string): Promise<TmdbItem[]> {
+  const data = await tmdbFetch<{ results: TmdbItem[] }>(
+    `/search/multi?query=${encodeURIComponent(query)}&include_adult=false`,
+    token,
+  );
   return data.results.filter((item) => item.media_type === "movie" || item.media_type === "tv");
 }
 
@@ -121,7 +170,55 @@ export async function findImdbId(
   }
 }
 
+export async function tmdbTvDetails(id: number, token: string): Promise<TmdbTvDetails> {
+  return tmdbFetch<TmdbTvDetails>(`/tv/${id}`, token);
+}
+
+export async function tmdbSeasonEpisodes(id: number, seasonNumber: number, token: string): Promise<TmdbEpisode[]> {
+  const data = await tmdbFetch<{ episodes?: TmdbEpisode[] }>(`/tv/${id}/season/${seasonNumber}`, token);
+  return data.episodes ?? [];
+}
+
 export const titleFor = (item: TmdbItem) => item.title || item.name || "Sem título";
+export const originalTitleFor = (item: TmdbItem) =>
+  (item.original_title || item.original_name || titleFor(item)).trim();
 export const yearFor = (item: TmdbItem) => (item.release_date || item.first_air_date || "").slice(0, 4);
-export const streamUrl = (settings: Settings, stream: Stream) => `${cleanBase(settings.apiBase)}${stream.playback_url}`;
+
+/** Prefix a local backend path with the configured API base. Absolute URLs pass through. */
+export const mediaUrl = (settings: Settings, path: string) => {
+  if (!path) return "";
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${cleanBase(settings.apiBase)}${path.startsWith("/") ? path : `/${path}`}`;
+};
+export const streamUrl = (settings: Settings, stream: Stream) => mediaUrl(settings, stream.playback_url);
+export const subtitleUrl = (settings: Settings, url: string) => mediaUrl(settings, url);
+
 export const bytes = (value: number) => `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
+
+/** Normalize an anime streams response into the existing Stream list shape. */
+export function normalizeAnimeStreams(payload: AnimeStreamsPayload): NormalizedAnimeResult {
+  const normalized = normalizeAnimePayload<Stream>(payload);
+  return {
+    streams: normalized.streams,
+    providerUsed: normalized.providerUsed,
+    malId: normalized.malId,
+    skipTimes: normalized.skipTimes,
+  };
+}
+
+export async function fetchSkipTimes(
+  settings: Settings,
+  malId: number,
+  episode: number,
+): Promise<SkipTimes | null> {
+  if (!malId || malId <= 0 || !episode || episode <= 0) return null;
+  try {
+    const data = await api<SkipTimesInput & { found?: boolean }>(
+      settings,
+      `/api/anime/skip-times/${malId}/${episode}`,
+    );
+    return normalizeSkipTimes(data);
+  } catch {
+    return null;
+  }
+}
