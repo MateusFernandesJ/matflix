@@ -464,6 +464,14 @@ export function App() {
 
   const closePlayer = () => {
     const st = window.history.state as HistoryState | null;
+    const current = detail();
+
+    // Unmount immediately instead of waiting for an asynchronous popstate.
+    // This also makes the button work for a direct /watch URL with no detail
+    // entry behind it.
+    setActivePlayer(null);
+    if (current) setDetailModal(current);
+
     if (st?.playing && st?.fromDetail) {
       try {
         window.history.back();
@@ -472,10 +480,7 @@ export function App() {
         // Fallback below
       }
     }
-    setActivePlayer(null);
-    const current = detail();
     if (current) {
-      setDetailModal(current);
       const kind = contentKindFromMedia(current.mediaType, current.isAnime);
       historyPort().replaceState(
         historyStateForDetail(kind, current.id, false),

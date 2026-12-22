@@ -178,6 +178,8 @@ export function Player(props: Props) {
   let lastFillAt = 0;
   let lastFillTime = 0;
   let lastSaveAt = 0;
+  let userPaused = false;
+  let playIntent = 0;
   let isClosing = false;
 
   const cacheLabel = createMemo(() => {
@@ -394,19 +396,33 @@ export function Player(props: Props) {
     }
   };
 
+  const playVideo = () => {
+    if (!video || userPaused) return;
+    const intent = ++playIntent;
+    video.play().catch(() => {
+      if (intent !== playIntent || userPaused) return;
+      setPlaying(false);
+      setErrorMsg("Reprodução automática bloqueada. Pressione Play novamente.");
+    });
+  };
+
+  const pauseVideo = () => {
+    if (!video) return;
+    userPaused = true;
+    playIntent += 1;
+    video.pause();
+    setPlaying(false);
+  };
+
   const togglePlay = () => {
     if (!video) return;
     scheduleHide();
     if (video.paused || video.ended) {
+      userPaused = false;
       setErrorMsg("");
-      video.play().catch(() => {
-        setPlaying(false);
-        setErrorMsg("Reprodução automática bloqueada. Pressione Play novamente.");
-      });
+      playVideo();
     } else {
-      video.pause();
-      // Update play state immediately rather than waiting for the media event loop.
-      setPlaying(false);
+      pauseVideo();
     }
   };
 
@@ -548,7 +564,7 @@ export function Player(props: Props) {
       // immediately after attachMedia can be rejected before the manifest is
       // ready, leaving anime playback stuck on the player screen.
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => undefined);
+        playVideo();
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
@@ -575,7 +591,8 @@ export function Player(props: Props) {
     setErrorMsg("");
     setBuffering(true);
     attachVideoSource(streamUrl(props.settings, props.stream));
-    video.play().catch(() => undefined);
+    userPaused = false;
+    playVideo();
   };
 
   const isHlsStream = (stream: Stream) =>
@@ -705,6 +722,7 @@ export function Player(props: Props) {
         const preserveTime = isQualitySwitch ? current() : null;
         loadedSource = source;
         retries = 0;
+        userPaused = false;
         setErrorMsg("");
         setBuffering(true);
 
@@ -730,10 +748,7 @@ export function Player(props: Props) {
           video.volume = volume();
           video.muted = muted();
         });
-        video.play().catch(() => {
-          setBuffering(false);
-          setPlaying(false);
-        });
+        playVideo();
       },
     ),
   );
@@ -881,7 +896,6 @@ export function Player(props: Props) {
 
     const onExitCache = () => {
       if (!video || !Number.isFinite(video.currentTime) || video.currentTime <= 0) return;
-      if (Math.abs(video.currentTime - lastFillTime) < 10) return;
       maybeRequestFill(true);
       savePosition();
     };
@@ -895,7 +909,14 @@ export function Player(props: Props) {
     onCleanup(() => {
       isClosing = true;
       subsController?.abort();
-      resetCacheState();
+      // Queue the final R2 fill before releasing the lookup state. The old
+      // order aborted the fill and cleared its availability first, so leaving
+      // the player never persisted the segment being watched.
+      onExitCache();
+      cacheLookupAbort?.abort();
+      cacheLookupAbort = undefined;
+      cacheAvailability = null;
+      setCacheStatus("off");
       if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
@@ -913,19 +934,11 @@ export function Player(props: Props) {
       rootEl.removeEventListener("touchmove", onTouchMove);
       rootEl.removeEventListener("touchend", onTouchEnd);
       rootEl.removeEventListener("touchcancel", onTouchEnd);
-      // Cache from where playback stopped, unless it is within 10s of the last cached point.
-      if (video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
-        const t = video.currentTime;
-        if (Math.abs(t - lastFillTime) >= 10) {
-          maybeRequestFill(true);
-        }
-      }
-      savePosition();
       if (document.fullscreenElement === rootEl) {
         document.exitFullscreen?.().catch(() => undefined);
       }
       if (video) {
-        video.pause();
+        pauseVideo();
         video.removeAttribute("src");
         video.load();
       }
@@ -975,8 +988,20 @@ export function Player(props: Props) {
           updateBuffer();
         }}
         onCanPlay={() => setBuffering(false)}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          if (userPaused) {
+            video.pause();
+            setPlaying(false);
+            return;
+          }
+          setPlaying(true);
+        }}
         onPlaying={() => {
+          if (userPaused) {
+            video.pause();
+            setPlaying(false);
+            return;
+          }
           setPlaying(true);
           setBuffering(false);
           setErrorMsg("");
