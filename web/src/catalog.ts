@@ -272,6 +272,14 @@ function checkSession(res: Response) {
   }
 }
 
+export class CatalogHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function tmdbFetch<T>(path: string, params: Record<string, string>, _token: string): Promise<T> {
   const qs = new URLSearchParams({ language: "pt-BR", ...params });
   return fetch(`${TMDB_BASE}${path}?${qs.toString()}`, {
@@ -279,7 +287,7 @@ function tmdbFetch<T>(path: string, params: Record<string, string>, _token: stri
     headers: { accept: "application/json" },
   }).then(async (res) => {
     checkSession(res);
-    if (!res.ok) throw new Error(`Catálogo respondeu ${res.status}`);
+    if (!res.ok) throw new CatalogHttpError(`Catálogo respondeu ${res.status}`, res.status);
     return (await res.json()) as T;
   });
 }
@@ -764,14 +772,31 @@ export async function resolveCatalogTitle(
   // Resolve mediaType if caller only passed an id
   let detailRaw: TmdbDetailRaw | null = null;
   if (mediaType) {
-    detailRaw = await fetchTmdbDetail(id, mediaType, keys.tmdbToken);
+    try {
+      detailRaw = await fetchTmdbDetail(id, mediaType, keys.tmdbToken);
+    } catch (error) {
+      if (error instanceof CatalogHttpError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   } else {
     try {
       detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
       mediaType = "movie";
-    } catch {
-      detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
-      mediaType = "tv";
+    } catch (firstErr) {
+      if (!(firstErr instanceof CatalogHttpError && firstErr.status === 404)) {
+        throw firstErr;
+      }
+      try {
+        detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
+        mediaType = "tv";
+      } catch (secondErr) {
+        if (secondErr instanceof CatalogHttpError && secondErr.status === 404) {
+          return null;
+        }
+        throw secondErr;
+      }
     }
   }
 

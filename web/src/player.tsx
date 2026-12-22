@@ -405,6 +405,8 @@ export function Player(props: Props) {
       });
     } else {
       video.pause();
+      // Update play state immediately rather than waiting for the media event loop.
+      setPlaying(false);
     }
   };
 
@@ -415,7 +417,11 @@ export function Player(props: Props) {
     const clamped = Math.max(0, Math.min(d, targetSec));
     setCurrent(clamped);
     if (video.readyState >= 1) {
-      video.currentTime = clamped;
+      try {
+        video.currentTime = clamped;
+      } catch {
+        pendingResume = clamped;
+      }
     } else {
       pendingResume = clamped;
     }

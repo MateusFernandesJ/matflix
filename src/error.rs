@@ -9,6 +9,7 @@ pub enum AppError {
     BadRequest(String),
     NotFound,
     NotImplemented(String),
+    UnimplementedType(String),
     Upstream(String),
     Internal(String),
 }
@@ -20,6 +21,7 @@ impl AppError {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::NotImplemented(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::UnimplementedType(_) => StatusCode::NOT_IMPLEMENTED,
             Self::Upstream(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -30,6 +32,7 @@ impl AppError {
             Self::BadRequest(_) => "bad_request",
             Self::NotFound => "not_found",
             Self::NotImplemented(_) => "telegram_unavailable",
+            Self::UnimplementedType(_) => "content_type_not_implemented",
             Self::Upstream(_) => "upstream_error",
             Self::Internal(_) => "internal_error",
         }
@@ -40,6 +43,7 @@ impl AppError {
             Self::BadRequest(m) => m.clone(),
             Self::NotFound => "not found".into(),
             Self::NotImplemented(m) => m.clone(),
+            Self::UnimplementedType(m) => m.clone(),
             Self::Upstream(m) => m.clone(),
             Self::Internal(_) => "internal error".into(),
         }

@@ -43,10 +43,23 @@ import { AdminDashboard } from "./admin";
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
+import { contentKindFromMedia, getContentSpec, type ContentKind, type PlaybackUnit } from "./content";
+import {
+  buildApiStreamsPath,
+  buildDetailPath,
+  buildSearchPath,
+  buildWatchPath,
+  commitHistoryPush,
+  historyStateForDetail,
+  historyStateForWatch,
+  parseAppRoute,
+  unitFromHistoryState,
+  type AppView as View,
+  type HistoryState,
+  type ParsedRoute,
+} from "./routing";
 
-type View = "home" | "search" | "detail" | "admin" | "notfound";
 type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
-type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
 
 const LEGACY_SETTINGS_KEY = "samflix:settings";
 const LEGACY_SETTINGS_VERSION_KEY = "samflix:settings-version";
@@ -401,50 +414,85 @@ export function App() {
     }, 280);
   };
 
-  const pushRoute = (nextView: View, extra?: { playing?: boolean; item?: UnifiedTitle | null }) => {
-    const targetItem = extra?.item ?? detail();
-    const state: HistoryState = {
-      view: nextView,
-      playing: Boolean(extra?.playing),
-      id: targetItem?.id,
-      mediaType: targetItem?.mediaType,
-    };
-    const path = extra?.playing
-      ? "/watch"
-      : nextView === "search"
-        ? "/search"
-        : nextView === "detail" && targetItem
-          ? `/title/${targetItem.mediaType}/${targetItem.id}`
-          : "/";
-    try {
-      window.history.pushState(state, "", path);
-    } catch {
-      // Ignore restricted history API
+  const historyPort = () => ({
+    location: { pathname: window.location.pathname, search: window.location.search },
+    state: (window.history.state as HistoryState | null) || null,
+    pushState: (state: HistoryState, path: string) => {
+      try {
+        window.history.pushState(state, "", path);
+      } catch {
+        // Ignore restricted history API
+      }
+    },
+    replaceState: (state: HistoryState, path: string) => {
+      try {
+        window.history.replaceState(state, "", path);
+      } catch {
+        // Ignore restricted history API
+      }
+    },
+  });
+
+  const currentUnitForItem = (item: UnifiedTitle, kind: ContentKind): PlaybackUnit => {
+    const spec = getContentSpec(kind);
+    if (spec.unitMode === "episodic") {
+      return {
+        mode: "episodic",
+        season: selectedSeason() >= 0 ? selectedSeason() : 1,
+        episode: selectedEpisode()?.episodeNumber || 1,
+      };
     }
-    if (!extra?.playing) {
-      setNavStack((prev) => (prev[prev.length - 1] === nextView ? prev : [...prev, nextView].slice(-10)));
+    if (spec.unitMode === "course") {
+      return { mode: "course", module: 1, lesson: 1 };
     }
+    if (spec.unitMode === "chapter") {
+      return { mode: "chapter", chapter: 1 };
+    }
+    return { mode: "standalone" };
   };
 
   const goHome = () => {
     setActivePlayer(null);
+    closeDetailStateOnly();
     setProfileOpen(false);
     setView("home");
-    pushRoute("home", { item: null });
+    setNavStack(["home"]);
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const closePlayer = () => {
+    const st = window.history.state as HistoryState | null;
+    if (st?.playing && st?.fromDetail) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    setActivePlayer(null);
+    const current = detail();
+    if (current) {
+      setDetailModal(current);
+      const kind = contentKindFromMedia(current.mediaType, current.isAnime);
+      historyPort().replaceState(
+        historyStateForDetail(kind, current.id, false),
+        buildDetailPath(kind, current.id, current.title),
+      );
+    } else {
+      historyPort().replaceState({ view: "home" }, "/");
+    }
   };
 
   const goBack = () => {
     if (activePlayer()) {
-      setActivePlayer(null);
-      try {
-        if ((window.history.state as HistoryState | null)?.playing) {
-          window.history.back();
-          return;
-        }
-      } catch {
-        // Fallback below
-      }
+      closePlayer();
+      return;
+    }
+    if (detailModal()) {
+      closeDetail();
       return;
     }
     const stack = navStack();
@@ -463,20 +511,32 @@ export function App() {
     setView("home");
   };
 
-  const openPlayer = (stream: Stream) => {
+  const openPlayer = (stream: Stream, opts?: { skipPush?: boolean; unit?: PlaybackUnit; fromDetail?: boolean }) => {
     setActivePlayer(stream);
-    pushRoute("detail", { playing: true, item: detail() });
+    const item = detail();
+    if (!item || opts?.skipPush) return;
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit = opts?.unit ?? currentUnitForItem(item, kind);
+    commitHistoryPush(
+      historyPort(),
+      historyStateForWatch(kind, item.id, unit, opts?.fromDetail ?? true),
+      buildWatchPath(kind, item.id, unit),
+    );
   };
 
   const openSearch = () => {
     setProfileOpen(false);
     setActivePlayer(null);
+    closeDetailStateOnly();
     setView("search");
-    pushRoute("search", { item: null });
+    setNavStack((prev) =>
+      prev[prev.length - 1] === "search" ? prev : ([...prev, "search"] as View[]).slice(-10),
+    );
+    commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath(query(), searchFilter()));
     runSearch(query(), searchFilter());
   };
 
-  const loadSeason = async (item: UnifiedTitle, seasonNum: number) => {
+  const loadSeason = async (item: UnifiedTitle, seasonNum: number, preferredEpisodeNum?: number) => {
     setSelectedSeason(seasonNum);
     setEpisodesLoading(true);
     setSelectedEpisode(null);
@@ -486,8 +546,21 @@ export function App() {
       const eps = await getSeasonEpisodes(item, seasonNum, apiKeys());
       setSeasonEpisodes(eps);
       if (eps.length) {
-        setSelectedEpisode(eps[0]);
+        const picked =
+          (preferredEpisodeNum
+            ? eps.find((e) => e.episodeNumber === preferredEpisodeNum)
+            : undefined) || eps[0];
+        setSelectedEpisode(picked);
         for (const ep of eps.slice(0, 5)) preloadImage(ep.thumbnailUrl);
+      } else if (preferredEpisodeNum) {
+        setSelectedEpisode({
+          seasonNumber: seasonNum,
+          episodeNumber: preferredEpisodeNum,
+          name: `Episódio ${preferredEpisodeNum}`,
+          overview: "",
+          thumbnailUrl: item.backdropUrl,
+          source: "fallback",
+        });
       }
     } finally {
       setEpisodesLoading(false);
@@ -508,12 +581,28 @@ export function App() {
     setModalIdle(false);
   };
 
-  const closeDetail = () => {
+  const closeDetailStateOnly = () => {
     window.clearTimeout(modalScrollTimer);
     stopModalVideo();
     setDetailModal(null);
     setDetail(null);
     setDetailExtras(null);
+  };
+
+  const closeDetail = () => {
+    const st = window.history.state as HistoryState | null;
+    if (st?.view === "detail" && !st?.playing && st?.fromCatalog) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    closeDetailStateOnly();
+    setView("home");
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
   };
 
   const resetModalIdle = () => {
@@ -551,15 +640,23 @@ export function App() {
     });
   };
 
-  const openDetail = async (item: UnifiedTitle, autoWatch = false) => {
+  const openDetail = async (
+    item: UnifiedTitle,
+    autoWatch = false,
+    opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
+  ) => {
     setProfileOpen(false);
     setActivePlayer(null);
-    if (autoWatch) {
-      setDetail(item);
-      await handleWatch(item);
-      return;
-    }
     stopModalVideo();
+    const initialKind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const fromCatalog = opts?.fromCatalog ?? !detailModal();
+    if (!opts?.skipPush) {
+      commitHistoryPush(
+        historyPort(),
+        historyStateForDetail(initialKind, item.id, fromCatalog),
+        buildDetailPath(initialKind, item.id, item.title),
+      );
+    }
     setDetailModal(item);
     setDetail(item);
     setDetailExtras(null);
@@ -573,7 +670,9 @@ export function App() {
     requestAnimationFrame(() => {
       modalBackdropEl?.scrollTo({ top: 0, behavior: "smooth" });
     });
-    void loadDetailExtras(item);
+    if (!autoWatch) {
+      void loadDetailExtras(item);
+    }
 
     try {
       const animeQuery = item.originalTitle || item.title;
@@ -591,9 +690,15 @@ export function App() {
           : Promise.resolve(null),
       ]);
 
+      if (!resolved) {
+        closeDetailStateOnly();
+        setView("notfound");
+        return null;
+      }
+
       if (animeMeta?.mal_id) {
         setAnimeMalId(animeMeta.mal_id);
-      } else if (resolved?.isAnime) {
+      } else if (resolved.isAnime) {
         api<{ mal_id?: number | null; episode_count?: number | null }>(
           settings(),
           `/api/anime/resolve?q=${encodeURIComponent(resolved.originalTitle || resolved.title)}&tmdb_id=${resolved.id}`,
@@ -604,54 +709,103 @@ export function App() {
           .catch(() => undefined);
       }
 
-      if (resolved) {
-        if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
-          const total = Math.min(animeMeta.episode_count, 500);
-          resolved.seasons = [
-            {
+      if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
+        const total = Math.min(animeMeta.episode_count, 500);
+        resolved.seasons = [
+          {
+            seasonNumber: 1,
+            name: "Temporada 1",
+            episodeCount: total,
+            episodes: Array.from({ length: total }, (_, idx) => ({
               seasonNumber: 1,
-              name: "Temporada 1",
-              episodeCount: total,
-              episodes: Array.from({ length: total }, (_, idx) => ({
-                seasonNumber: 1,
-                episodeNumber: idx + 1,
-                name: `Episódio ${idx + 1}`,
-                overview: "",
-                thumbnailUrl: resolved.backdropUrl,
-                source: "fallback" as const,
-              })),
-            },
-          ];
-        }
-        setDetail(resolved);
-        if (resolved.mediaType === "tv" && resolved.seasons.length) {
-          await loadSeason(resolved, resolved.seasons[0].seasonNumber);
-        }
-        if (autoWatch) {
-          await handleWatch(resolved);
-        }
+              episodeNumber: idx + 1,
+              name: `Episódio ${idx + 1}`,
+              overview: "",
+              thumbnailUrl: resolved.backdropUrl,
+              source: "fallback" as const,
+            })),
+          },
+        ];
       }
+      setDetail(resolved);
+      if (detailModal()) setDetailModal(resolved);
+
+      const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+      const currentSt = window.history.state as HistoryState | null;
+      if (!currentSt?.playing && !opts?.skipPush) {
+        historyPort().replaceState(
+          historyStateForDetail(canonicalKind, resolved.id, currentSt?.fromCatalog ?? fromCatalog),
+          buildDetailPath(canonicalKind, resolved.id, resolved.title),
+        );
+      }
+
+      if (resolved.mediaType === "tv") {
+        const targetSeason =
+          opts?.preferredUnit?.mode === "episodic"
+            ? opts.preferredUnit.season
+            : resolved.seasons[0]?.seasonNumber ?? 1;
+        const targetEpisode =
+          opts?.preferredUnit?.mode === "episodic" ? opts.preferredUnit.episode : undefined;
+        await loadSeason(resolved, targetSeason, targetEpisode);
+      }
+      if (autoWatch) {
+        await handleWatch(resolved, opts?.preferredUnit);
+      }
+      return resolved;
     } catch (error) {
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
+      return null;
     } finally {
       setDetailLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
     }
   };
 
-  const streamQueryParams = (item: UnifiedTitle) => {
-    const qs = new URLSearchParams();
-    if (item.isAnime) qs.set("anime", "1");
-    if (item.imdbId) qs.set("imdb_id", item.imdbId);
-    const titleVal = (item.originalTitle || item.title || "").trim();
-    if (titleVal) qs.set("title", titleVal);
-    const str = qs.toString();
-    return str ? `?${str}` : "";
+  const fetchContentStreams = async (
+    item: UnifiedTitle,
+    unit: PlaybackUnit,
+  ): Promise<Stream[]> => {
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const apiPath = buildApiStreamsPath(kind, item.id, unit, {
+      imdbId: item.imdbId,
+      title: item.originalTitle || item.title,
+    });
+    let data = await api<{ streams: Stream[] }>(settings(), apiPath);
+    if (!data.streams.length && item.mediaType === "tv" && !item.isAnime && unit.mode === "episodic") {
+      const sData = await api<{ seasons: ApiSeason[] }>(
+        settings(),
+        `/api/series/${item.id}/seasons`,
+      ).catch(() => ({ seasons: [] }));
+      const matchedSeason = sData.seasons.find((s) => s.season_number === unit.season);
+      if (matchedSeason) {
+        const epData = await api<{ episodes: ApiEpisode[] }>(
+          settings(),
+          `/api/seasons/${matchedSeason.id}/episodes`,
+        ).catch(() => ({ episodes: [] }));
+        const foundEp = epData.episodes.find((e) => e.episode_number === unit.episode);
+        if (foundEp) {
+          data = await api<{ streams: Stream[] }>(
+            settings(),
+            buildApiStreamsPath(
+              kind,
+              item.id,
+              { mode: "episodic", season: unit.season, episode: foundEp.episode_number },
+              { imdbId: item.imdbId, title: item.originalTitle || item.title },
+            ),
+          );
+        }
+      }
+    }
+    return data.streams;
   };
 
-  const handleWatch = async (target?: UnifiedTitle) => {
+  const handleWatch = async (
+    target?: UnifiedTitle,
+    explicitUnit?: PlaybackUnit,
+    opts?: { skipPush?: boolean; fromDetail?: boolean },
+  ) => {
     const item = target || detail();
     if (!item) return;
-    // Stop the trailer/preview before starting playback.
     stopModalVideo();
     if (item.isAnime && !animeMalId()) {
       const animeQuery = (item.originalTitle || item.title || "").trim();
@@ -666,39 +820,30 @@ export function App() {
           .catch(() => undefined);
       }
     }
-    const ep = selectedEpisode();
-    const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit = explicitUnit ?? currentUnitForItem(item, kind);
+    const epLabel =
+      unit.mode === "episodic" ? `T${unit.season}:E${unit.episode}` : undefined;
     recordWatch(item, epLabel, 0.35);
 
     setStreamsLoading(true);
     setStreamMessage("");
     setStreams([]);
-    const suffix = streamQueryParams(item);
     try {
-      if (item.mediaType === "movie") {
-        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams${suffix}`);
-        setStreams(data.streams);
-        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
-        else setStreamMessage("Nenhum arquivo disponível para este título no servidor.");
+      const found = await fetchContentStreams(item, unit);
+      setStreams(found);
+      if (found.length) {
+        openPlayer(pickPreferredStream(found), {
+          skipPush: opts?.skipPush,
+          unit,
+          fromDetail: opts?.fromDetail ?? true,
+        });
       } else {
-        const seasonNum = selectedSeason();
-        const epNum = ep?.episodeNumber || 1;
-        let data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${epNum}${suffix}`);
-        if (!data.streams.length && !item.isAnime) {
-          // Verify seasons/episodes exist on backend for a clearer message
-          const sData = await api<{ seasons: ApiSeason[] }>(settings(), `/api/series/${item.id}/seasons`).catch(() => ({ seasons: [] }));
-          const matchedSeason = sData.seasons.find((s) => s.season_number === seasonNum);
-          if (matchedSeason) {
-            const epData = await api<{ episodes: ApiEpisode[] }>(settings(), `/api/seasons/${matchedSeason.id}/episodes`).catch(() => ({ episodes: [] }));
-            const foundEp = epData.episodes.find((e) => e.episode_number === epNum);
-            if (foundEp) {
-              data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${foundEp.episode_number}${suffix}`);
-            }
-          }
-        }
-        setStreams(data.streams);
-        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
-        else setStreamMessage(`Nenhum arquivo retornado para T${seasonNum}:E${epNum}.`);
+        setStreamMessage(
+          unit.mode === "episodic"
+            ? `Nenhum arquivo retornado para T${unit.season}:E${unit.episode}.`
+            : "Nenhum arquivo disponível para este título no servidor.",
+        );
       }
     } catch (error) {
       setStreamMessage(error instanceof Error ? error.message : "Não foi possível consultar streams.");
@@ -711,17 +856,24 @@ export function App() {
     const item = detail();
     if (!item) return;
     setSelectedEpisode(ep);
-    const epLabel = `T${selectedSeason()}:E${ep.episodeNumber}`;
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit: PlaybackUnit = {
+      mode: "episodic",
+      season: selectedSeason(),
+      episode: ep.episodeNumber,
+    };
+    const epLabel = `T${unit.season}:E${unit.episode}`;
     recordWatch(item, epLabel, 0.1);
-    const suffix = streamQueryParams(item);
+    const currentSt = window.history.state as HistoryState | null;
+    historyPort().replaceState(
+      historyStateForWatch(kind, item.id, unit, Boolean(currentSt?.fromDetail)),
+      buildWatchPath(kind, item.id, unit),
+    );
     try {
-      const data = await api<{ streams: Stream[] }>(
-        settings(),
-        `/api/series/${item.id}/streams/${selectedSeason()}/${ep.episodeNumber}${suffix}`,
-      );
-      if (data.streams.length) {
-        setStreams(data.streams);
-        setActivePlayer(data.streams[0]);
+      const found = await fetchContentStreams(item, unit);
+      if (found.length) {
+        setStreams(found);
+        setActivePlayer(pickPreferredStream(found));
       } else {
         setActivePlayer(null);
         setStreamMessage(`Nenhum arquivo retornado para ${epLabel}.`);
@@ -732,41 +884,162 @@ export function App() {
     }
   };
 
-  const isKnownRoute = () => {
-    const path = window.location.pathname;
-    if (path === "/404") return "notfound";
-    if (path === "/admin") return "admin";
-    if (
-      path === "/" ||
-      path === "/index.html" ||
-      path === "/search" ||
-      path === "/watch" ||
-      path.startsWith("/title/")
-    ) {
-      return "known";
+  const openRouteTarget = async (route: ParsedRoute, opts?: { fromPopState?: boolean }) => {
+    if (route.view === "notfound") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
     }
-    return "notfound";
+    if (route.view === "admin") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      if (authUser()?.isAdmin) {
+        setView("admin");
+      } else {
+        setView("home");
+        historyPort().replaceState({ view: "home" }, "/");
+      }
+      return;
+    }
+    if (route.view === "search") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("search");
+      if (route.query !== query() || route.filter !== searchFilter() || searchResults().length === 0) {
+        setQuery(route.query);
+        setSearchFilter((["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
+        void runSearch(route.query, (["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
+      }
+      return;
+    }
+    if (route.view === "home") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("home");
+      return;
+    }
+    if (!route.implemented) {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
+    }
+
+    const spec = getContentSpec(route.kind);
+    if (!spec.tmdbType) {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
+    }
+
+    setView("home");
+    const existing = detail();
+    const sameLoaded = existing && existing.id === route.id && existing.mediaType === spec.tmdbType;
+
+    if (route.view === "detail") {
+      if (activePlayer()) setActivePlayer(null);
+      if (sameLoaded && opts?.fromPopState) {
+        setDetailModal(existing);
+        return;
+      }
+      const placeholder: UnifiedTitle = {
+        id: route.id,
+        mediaType: spec.tmdbType,
+        title: existing?.id === route.id ? existing.title : "Carregando...",
+        overview: "",
+        year: "",
+        yearLabel: "",
+        runtimeMinutes: null,
+        runtimeLabel: spec.label,
+        genres: [],
+        posterUrl: null,
+        backdropUrl: null,
+        logoUrl: null,
+        imdbId: null,
+        tvdbId: null,
+        imdbRating: null,
+        imdbRatingSource: null,
+        voteAverage: null,
+        isAnime: spec.isAnime,
+        seasons: [],
+        enriched: false,
+      };
+      const resolved = await openDetail(sameLoaded ? existing : placeholder, false, {
+        skipPush: true,
+        fromCatalog: false,
+      });
+      if (resolved && !opts?.fromPopState) {
+        const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+        historyPort().replaceState(
+          historyStateForDetail(canonicalKind, resolved.id, false),
+          buildDetailPath(canonicalKind, resolved.id, resolved.title),
+        );
+      }
+      return;
+    }
+
+    if (route.view === "watch") {
+      const sameUnit =
+        route.unit.mode !== "episodic" ||
+        (selectedSeason() === route.unit.season &&
+          selectedEpisode()?.episodeNumber === route.unit.episode);
+      if (sameLoaded && sameUnit && opts?.fromPopState && streams().length > 0) {
+        setDetailModal(existing);
+        setActivePlayer(pickPreferredStream(streams()));
+        return;
+      }
+      const placeholder: UnifiedTitle = {
+        id: route.id,
+        mediaType: spec.tmdbType,
+        title: existing?.id === route.id ? existing.title : "Carregando...",
+        overview: "",
+        year: "",
+        yearLabel: "",
+        runtimeMinutes: null,
+        runtimeLabel: spec.label,
+        genres: [],
+        posterUrl: null,
+        backdropUrl: null,
+        logoUrl: null,
+        imdbId: null,
+        tvdbId: null,
+        imdbRating: null,
+        imdbRatingSource: null,
+        voteAverage: null,
+        isAnime: spec.isAnime,
+        seasons: [],
+        enriched: false,
+      };
+      const resolved = await openDetail(sameLoaded ? existing : placeholder, true, {
+        skipPush: true,
+        fromCatalog: false,
+        preferredUnit: route.unit,
+      });
+      if (resolved && !opts?.fromPopState) {
+        const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+        historyPort().replaceState(
+          historyStateForWatch(canonicalKind, resolved.id, route.unit, false),
+          buildWatchPath(canonicalKind, resolved.id, route.unit),
+        );
+      }
+    }
   };
 
   const navigateHomeFromNotFound = () => {
     setView("home");
-    try {
-      window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
-    } catch {
-      // Ignore
-    }
-    if (!home().featured) refreshHome();
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
   };
 
   const openAdmin = () => {
     if (!authUser()?.isAdmin) return;
     setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
     setView("admin");
-    try {
-      window.history.pushState({ view: "admin" } satisfies HistoryState, "", "/admin");
-    } catch {
-      // Ignore
-    }
+    commitHistoryPush(historyPort(), { view: "admin" }, "/admin");
   };
 
   const handleAuthSuccess = (user: AuthUser) => {
@@ -777,24 +1050,13 @@ export function App() {
     };
     setAuthUser(normalized);
     setAuthStatus("authenticated");
-    const route = isKnownRoute();
-    if (route === "notfound") {
-      setView("notfound");
-      return;
+    const route = parseAppRoute(window.location.pathname, window.location.search);
+    void refreshHome();
+    if (route.view !== "home") {
+      void openRouteTarget(route);
+    } else if (window.location.pathname === "/index.html") {
+      historyPort().replaceState({ view: "home" }, "/");
     }
-    if (route === "admin") {
-      if (normalized.isAdmin) {
-        setView("admin");
-      } else {
-        setView("home");
-        try {
-          window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
-        } catch {
-          // Ignore
-        }
-      }
-    }
-    refreshHome();
   };
 
   const clearSessionState = () => {
@@ -824,13 +1086,11 @@ export function App() {
 
   // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
   onMount(() => {
-    const route = isKnownRoute();
-    try {
-      if (route === "known") {
-        window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
-      }
-    } catch {
-      // Ignore
+    const initialRoute = parseAppRoute(window.location.pathname, window.location.search);
+    if (initialRoute.view === "home" && window.location.pathname === "/index.html") {
+      historyPort().replaceState({ view: "home" }, "/");
+    } else if (!window.history.state && initialRoute.view === "home") {
+      historyPort().replaceState({ view: "home" }, "/");
     }
 
     fetch("/api/auth/me", { credentials: "same-origin" })
@@ -860,16 +1120,26 @@ export function App() {
       });
 
     const onPopState = (e: PopStateEvent) => {
-      const st = (e.state as HistoryState | null) || { view: "home" };
-      if (!st.playing && activePlayer()) {
+      if (authStatus() !== "authenticated") return;
+      const route = parseAppRoute(window.location.pathname, window.location.search);
+      const st = e.state as HistoryState | null;
+      if (route.view === "detail" && activePlayer()) {
         setActivePlayer(null);
-        return;
+        if (detail() && detail()!.id === route.id) {
+          setDetailModal(detail());
+          return;
+        }
       }
-      if (st.view === "admin" && !authUser()?.isAdmin) {
-        setView("home");
-        return;
+      if (route.view === "watch" && st?.playing && detail() && detail()!.id === route.id) {
+        const kind = contentKindFromMedia(detail()!.mediaType, detail()!.isAnime);
+        const unit = unitFromHistoryState(kind, st);
+        if (unit.mode === "episodic" && unit.episode === selectedEpisode()?.episodeNumber && streams().length) {
+          setDetailModal(detail());
+          setActivePlayer(pickPreferredStream(streams()));
+          return;
+        }
       }
-      setView(st.view || "home");
+      void openRouteTarget(route, { fromPopState: true });
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -878,6 +1148,10 @@ export function App() {
           setSettingsOpen(false);
           return;
         }
+      } else if (!activePlayer() && detailModal() && e.key === "Escape") {
+        e.preventDefault();
+        closeDetail();
+        return;
       } else if (!activePlayer() && e.key === "Escape" && view() !== "home") {
         e.preventDefault();
         goBack();
@@ -1178,14 +1452,7 @@ export function App() {
       <Show when={view() === "admin" && authUser()?.isAdmin}>
         <AdminDashboard
           currentUser={authUser()!}
-          onBack={() => {
-            setView("home");
-            try {
-              window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
-            } catch {
-              // Ignore
-            }
-          }}
+          onBack={goHome}
           onUnauthorized={() => clearSessionState()}
         />
       </Show>
@@ -2186,7 +2453,7 @@ export function App() {
                     const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
                     recordWatch(item(), epLabel, ratio);
                   }}
-                  onClose={() => setActivePlayer(null)}
+                  onClose={closePlayer}
                   onGoHome={goHome}
                 />
               );
