@@ -1,4 +1,5 @@
-/* Fontes locais para remover a cadeia bloqueante fonts.googleapis.com -> fonts.gstatic.com. */
+/* Fontes auto-hospedadas (subconjunto latin do Google Fonts) para remover a cadeia
+   render-blocking fonts.googleapis.com -> fonts.gstatic.com. */
 @font-face {
   font-family: "Inter";
   font-style: normal;

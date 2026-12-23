@@ -1311,6 +1311,123 @@ pub async fn cache_fill(
     Ok(response)
 }
 
+#[derive(Deserialize)]
+pub struct MyListAddQuery {
+    #[serde(rename = "type")]
+    media_type: String,
+    tmdb_id: i64,
+    title: String,
+    #[serde(default)]
+    poster_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct MyListRemoveQuery {
+    #[serde(rename = "type")]
+    media_type: String,
+    tmdb_id: i64,
+}
+
+pub async fn my_list_get(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+    let items = state.db.my_list_get_all()?;
+    let json_items: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|item| json!({
+            "id": item.id,
+            "type": item.media_type,
+            "tmdb_id": item.tmdb_id,
+            "title": item.title,
+            "poster_url": item.poster_url,
+            "added_at": item.added_at,
+        }))
+        .collect();
+    Ok(Json(json!({ "items": json_items })))
+}
+
+pub async fn my_list_get_by_type(
+    State(state): State<AppState>,
+    Path(media_type): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if media_type != "movie" && media_type != "series" {
+        return Err(AppError::BadRequest("type must be movie or series".into()));
+    }
+    let items = state.db.my_list_get_by_type(&media_type)?;
+    let json_items: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|item| json!({
+            "id": item.id,
+            "type": item.media_type,
+            "tmdb_id": item.tmdb_id,
+            "title": item.title,
+            "poster_url": item.poster_url,
+            "added_at": item.added_at,
+        }))
+        .collect();
+    Ok(Json(json!({ "items": json_items })))
+}
+
+pub async fn my_list_add(
+    State(state): State<AppState>,
+    Query(q): Query<MyListAddQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if q.media_type != "movie" && q.media_type != "series" {
+        return Err(AppError::BadRequest("type must be movie or series".into()));
+    }
+    if q.tmdb_id <= 0 {
+        return Err(AppError::BadRequest("invalid tmdb_id".into()));
+    }
+    if q.title.trim().is_empty() {
+        return Err(AppError::BadRequest("title cannot be empty".into()));
+    }
+    state.db.my_list_add(&q.media_type, q.tmdb_id, &q.title, q.poster_url.as_deref())?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "Item added to Minha Lista",
+        "type": q.media_type,
+        "tmdb_id": q.tmdb_id,
+    })))
+}
+
+pub async fn my_list_remove(
+    State(state): State<AppState>,
+    Query(q): Query<MyListRemoveQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if q.media_type != "movie" && q.media_type != "series" {
+        return Err(AppError::BadRequest("type must be movie or series".into()));
+    }
+    if q.tmdb_id <= 0 {
+        return Err(AppError::BadRequest("invalid tmdb_id".into()));
+    }
+    let removed = state.db.my_list_remove(&q.media_type, q.tmdb_id)?;
+    if removed == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(json!({
+        "success": true,
+        "message": "Item removed from Minha Lista",
+        "type": q.media_type,
+        "tmdb_id": q.tmdb_id,
+    })))
+}
+
+pub async fn my_list_check(
+    State(state): State<AppState>,
+    Query(q): Query<MyListRemoveQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if q.media_type != "movie" && q.media_type != "series" {
+        return Err(AppError::BadRequest("type must be movie or series".into()));
+    }
+    if q.tmdb_id <= 0 {
+        return Err(AppError::BadRequest("invalid tmdb_id".into()));
+    }
+    let exists = state.db.my_list_contains(&q.media_type, q.tmdb_id)?;
+    Ok(Json(json!({
+        "type": q.media_type,
+        "tmdb_id": q.tmdb_id,
+        "in_list": exists,
+    })))
+}
+
 pub async fn not_found() -> impl IntoResponse {
     (
         StatusCode::NOT_FOUND,

@@ -279,10 +279,11 @@ describe("autenticação e sessão D1", () => {
     assert.match(setCookie, /Max-Age=43200/);
   });
 
-  test("/api/auth/me exige cookie válido e limpa sessões expiradas", async () => {
+  test("/api/auth/me responde 200 sem sessão e limpa sessões expiradas", async () => {
     const env = makeEnv();
     const denied = await handleRequest(request("/api/auth/me"), env);
-    assert.equal(denied.status, 401);
+    assert.equal(denied.status, 200);
+    assert.deepEqual(await denied.json(), { user: null });
 
     const { cookie } = await login(env);
     const ok = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
@@ -292,14 +293,16 @@ describe("autenticação e sessão D1", () => {
     // Força expiração da sessão no D1
     env.DB.sqlite.prepare("UPDATE sessions SET expires_at = ?").run(Date.now() - 1000);
     const expired = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
-    assert.equal(expired.status, 401);
+    assert.equal(expired.status, 200);
+    assert.deepEqual(await expired.json(), { user: null });
     assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM sessions").get().c, 0);
 
     const fake = await handleRequest(
       request("/api/auth/me", { headers: { cookie: "samflix_session=invalido-invalido-invalido" } }),
       env,
     );
-    assert.equal(fake.status, 401);
+    assert.equal(fake.status, 200);
+    assert.deepEqual(await fake.json(), { user: null });
   });
 
   test("logout apaga a sessão no D1 e limpa o cookie", async () => {
@@ -317,7 +320,8 @@ describe("autenticação e sessão D1", () => {
     assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM sessions").get().c, 0);
 
     const me = await handleRequest(request("/api/auth/me", { headers: { cookie } }), env);
-    assert.equal(me.status, 401);
+    assert.equal(me.status, 200);
+    assert.deepEqual(await me.json(), { user: null });
   });
 
   test("bloqueia força bruta após 8 falhas", async () => {
@@ -591,9 +595,13 @@ describe("admin dashboard API (D1)", () => {
     const pwData = await pwRes.json();
     assert.equal(pwData.revoked_sessions, 2);
 
-    // Sessões antigas agora retornam 401
-    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: s1.cookie } }), env)).status, 401);
-    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: s2.cookie } }), env)).status, 401);
+    // Sessões antigas agora não autenticam mais (user: null)
+    const revoked1 = await handleRequest(request("/api/auth/me", { headers: { cookie: s1.cookie } }), env);
+    const revoked2 = await handleRequest(request("/api/auth/me", { headers: { cookie: s2.cookie } }), env);
+    assert.equal(revoked1.status, 200);
+    assert.equal(revoked2.status, 200);
+    assert.deepEqual(await revoked1.json(), { user: null });
+    assert.deepEqual(await revoked2.json(), { user: null });
 
     // Senha antiga falha, senha nova funciona
     const oldLogin = await loginAs(env, "ana", "senha-ana-111", { ip: "203.0.113.73" });
@@ -643,7 +651,9 @@ describe("admin dashboard API (D1)", () => {
     );
     assert.equal(demoteRes.status, 200);
     assert.equal((await demoteRes.json()).revoked_sessions, 1);
-    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin.cookie } }), env)).status, 401);
+    const demotedMe = await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin.cookie } }), env);
+    assert.equal(demotedMe.status, 200);
+    assert.deepEqual(await demotedMe.json(), { user: null });
 
     // Novo login e desativação
     const lucasLogin2 = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.81" });
@@ -657,7 +667,9 @@ describe("admin dashboard API (D1)", () => {
     );
     assert.equal(disableRes.status, 200);
     assert.equal((await disableRes.json()).revoked_sessions, 1);
-    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin2.cookie } }), env)).status, 401);
+    const disabledMe = await handleRequest(request("/api/auth/me", { headers: { cookie: lucasLogin2.cookie } }), env);
+    assert.equal(disabledMe.status, 200);
+    assert.deepEqual(await disabledMe.json(), { user: null });
 
     // Usuário desativado não consegue logar
     const blockedLogin = await loginAs(env, "lucas", "senha-lucas-123", { ip: "203.0.113.82" });
@@ -733,7 +745,9 @@ describe("admin dashboard API (D1)", () => {
     assert.equal(revokeAll.status, 200);
     assert.equal((await revokeAll.json()).revoked_sessions, 2);
     for (const c of [c1, c2, c3]) {
-      assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: c.cookie } }), env)).status, 401);
+      const revokedMe = await handleRequest(request("/api/auth/me", { headers: { cookie: c.cookie } }), env);
+      assert.equal(revokedMe.status, 200);
+      assert.deepEqual(await revokedMe.json(), { user: null });
     }
 
     // Novo login para verificar exclusão definitiva
@@ -776,7 +790,9 @@ describe("admin dashboard API (D1)", () => {
     assert.equal(delBody.deleted, "carla");
     assert.equal(delBody.revoked_sessions, 1);
 
-    assert.equal((await handleRequest(request("/api/auth/me", { headers: { cookie: c4.cookie } }), env)).status, 401);
+    const deletedMe = await handleRequest(request("/api/auth/me", { headers: { cookie: c4.cookie } }), env);
+    assert.equal(deletedMe.status, 200);
+    assert.deepEqual(await deletedMe.json(), { user: null });
     assert.equal((await loginAs(env, "carla", "senha-carla-123", { ip: "203.0.113.95" })).res.status, 401);
   });
 

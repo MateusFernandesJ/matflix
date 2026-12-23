@@ -1385,7 +1385,9 @@ async function handleApi(request, env, url) {
     if (path === "/api/auth/me") {
       if (!methodAllowed(request, ["GET"])) return methodNotAllowed("GET");
       const session = await readSession(request, env);
-      if (!session) return jsonResponse({ error: "Não autenticado." }, 401);
+      // Anonymous visitors get 200 { user: null } instead of 401 so the login page
+      // does not log a failed network request in the browser console.
+      if (!session) return jsonResponse({ user: null }, 200);
       const role = roleOfSession(session);
       return jsonResponse({
         user: session.user,

@@ -1,7 +1,88 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+
+// Global queue: each mount job (a small batch of cards) runs in its own task,
+// so one IntersectionObserver callback cannot mount a whole row at once.
+const mountQueue: Array<() => void> = [];
+let mountTimer = 0;
+function enqueueMount(fn: () => void): void {
+  mountQueue.push(fn);
+  if (mountTimer) return;
+  const run = () => {
+    mountTimer = 0;
+    const job = mountQueue.shift();
+    if (job) job();
+    if (mountQueue.length) mountTimer = window.setTimeout(run, 16);
+  };
+  mountTimer = window.setTimeout(run, 16);
+}
+
+/**
+ * Renders its children in small batches only when the container gets close to
+ * the viewport. `children` receives the current limit so callers can slice
+ * their item list (e.g. `items.slice(0, limit)`). The first batch paints
+ * before later batches mount, keeping each main-thread task small (TBT).
+ */
+export function LazyZone(props: {
+  class?: string;
+  rootMargin?: string;
+  total?: number;
+  batchSize?: number;
+  children: (limit: number) => JSX.Element;
+}) {
+  const batch = () => Math.max(1, props.batchSize ?? 6);
+  const [limit, setLimit] = createSignal(0);
+  const [active, setActive] = createSignal(false);
+  let pumping = false;
+  let el!: HTMLDivElement;
+
+  const pump = () => {
+    if (pumping) return;
+    const total = props.total ?? 0;
+    if (!active() || limit() >= total) return;
+    pumping = true;
+    enqueueMount(() => {
+      pumping = false;
+      const nowTotal = props.total ?? 0;
+      setLimit(Math.min(nowTotal, limit() + batch()));
+      if (limit() < (props.total ?? 0)) pump();
+    });
+  };
+
+  createEffect(() => {
+    if (active()) pump();
+  });
+  createEffect(() => {
+    const t = props.total ?? 0;
+    if (active() && limit() < t) pump();
+  });
+
+  onMount(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setActive(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        setActive(true);
+      },
+      { rootMargin: props.rootMargin ?? "240px 0px" },
+    );
+    observer.observe(el);
+    onCleanup(() => observer.disconnect());
+  });
+
+  return (
+    <div ref={el} class={props.class} classList={{ "is-lazy": limit() === 0 }}>
+      {props.children(limit())}
+    </div>
+  );
+}
 import { fetchTitledBackdrop, fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
 import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
 
+// One shared IntersectionObserver for every card: 200+ observers are expensive on first paint.
 const backdropWatchers = new Map<Element, () => void>();
 let sharedBackdropObserver: IntersectionObserver | null = null;
 
@@ -11,16 +92,19 @@ function observeBackdrop(el: Element, cb: () => void): () => void {
     return () => undefined;
   }
   if (!sharedBackdropObserver) {
-    sharedBackdropObserver = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const fn = backdropWatchers.get(entry.target);
-        if (!fn) continue;
-        backdropWatchers.delete(entry.target);
-        sharedBackdropObserver?.unobserve(entry.target);
-        fn();
-      }
-    }, { rootMargin: "250px" });
+    sharedBackdropObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const fn = backdropWatchers.get(entry.target);
+          if (!fn) continue;
+          backdropWatchers.delete(entry.target);
+          sharedBackdropObserver?.unobserve(entry.target);
+          fn();
+        }
+      },
+      { rootMargin: "250px" },
+    );
   }
   backdropWatchers.set(el, cb);
   sharedBackdropObserver.observe(el);
@@ -46,6 +130,7 @@ type NetflixCardProps = {
   tmdbToken: string;
   showProgress?: boolean;
   inMyList?: boolean;
+  imgSizes?: string;
   onOpen: () => void;
   onPlay?: () => void;
   onToggleList?: () => void;
@@ -57,30 +142,35 @@ export function NetflixCard(props: NetflixCardProps) {
   const [extras, setExtras] = createSignal<TitleExtras | null>(null);
   const [liked, setLiked] = createSignal(false);
   const [titledBackdrop, setTitledBackdrop] = createSignal<string | null>(null);
-  const [titledBackdropReady, setTitledBackdropReady] = createSignal(false);
   let slotEl!: HTMLDivElement;
   let video: HTMLVideoElement | undefined;
   let hoverTimer: number | undefined;
   let hoverVersion = 0;
 
   onMount(() => {
-    if (!props.tmdbToken.trim()) {
-      setTitledBackdropReady(true);
-      return;
-    }
+    if (!props.tmdbToken.trim()) return;
     const stop = observeBackdrop(slotEl, () => {
-      fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken, "w780")
-        .then((url) => setTitledBackdrop(url))
-        .catch(() => undefined)
-        .finally(() => setTitledBackdropReady(true));
+      fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
+        .then((url) => {
+          if (url) setTitledBackdrop(url);
+        })
+        .catch(() => undefined);
     });
     onCleanup(stop);
   });
 
-  const backdrop = () => titledBackdrop() || (titledBackdropReady() ? props.item.backdropUrl || props.item.posterUrl : null);
+  const backdrop = () => titledBackdrop() || props.item.backdropUrl || props.item.posterUrl;
+  // Cards are ~175–240 px wide: request the w342 variant instead of the w780 hero size.
   const cardImage = () => {
     const url = backdrop();
-    return url?.includes("/w780/") ? url.replace("/w780/", "/w342/") : url;
+    if (!url) return null;
+    return url.includes("/w780/") ? url.replace("/w780/", "/w342/") : url;
+  };
+  const cardSrcSet = () => {
+    const url = backdrop();
+    if (!url || !/\/t\/p\/[^/]+\//.test(url)) return undefined;
+    const base = url.replace(/\/t\/p\/[^/]+\//, "/t/p/");
+    return `${base.replace("/t/p/", "/t/p/w185/")} 185w, ${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w`;
   };
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {
@@ -116,18 +206,16 @@ export function NetflixCard(props: NetflixCardProps) {
     hoverTimer = window.setTimeout(() => {
       if (current !== hoverVersion) return;
       setExpanded(true);
+      // The video element mounts with the expanded panel, so play after expanding.
       if (extras()) playTrailer();
     }, 600);
 
-    if (extras()) {
-      playTrailer();
-      return;
-    }
-    fetchTitleExtras({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken, { includeTitledBackdrop: false })
+    if (extras()) return;
+    fetchTitleExtras({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
       .then((data) => {
         if (current !== hoverVersion) return;
         setExtras(data);
-        playTrailer();
+        if (expanded()) playTrailer();
       })
       .catch(() => undefined);
   };
@@ -149,23 +237,14 @@ export function NetflixCard(props: NetflixCardProps) {
       ref={slotEl}
       class="card-slot"
       classList={{ "is-expanded": expanded() }}
+      onMouseEnter={handleEnter}
+      onMouseLeave={handleLeave}
     >
       <div
-        class="nf-card nav-item"
-        role="button"
-        tabIndex={0}
-        aria-label={props.item.title}
-        onMouseEnter={handleEnter}
-        onMouseLeave={handleLeave}
+        class="nf-card"
         onClick={(event) => {
           event.stopPropagation();
           props.onOpen();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            props.onOpen();
-          }
         }}
       >
         <div class="media-box">
@@ -183,7 +262,17 @@ export function NetflixCard(props: NetflixCardProps) {
             fallback={<div class="poster-card__fallback nf-fallback">{props.item.title}</div>}
           >
             {(src) => (
-              <img class="backdrop" src={src()} alt={props.item.title} width="342" height="192" loading="lazy" decoding="async" />
+              <img
+                class="backdrop"
+                src={src()}
+                srcset={cardSrcSet()}
+                sizes={props.imgSizes ?? "(max-width: 600px) 45vw, 175px"}
+                alt={props.item.title}
+                width="342"
+                height="192"
+                loading="lazy"
+                decoding="async"
+              />
             )}
           </Show>
 
@@ -205,11 +294,6 @@ export function NetflixCard(props: NetflixCardProps) {
 
           <div class="media-gradient" />
 
-          <Show when={props.item.isAnime}>
-            <div class="anime-card-title-shade" aria-hidden="true" />
-            <div class="anime-card-title">{props.item.title}</div>
-          </Show>
-
           <Show when={props.showProgress && progressPct() > 0}>
             <div class="poster-card__progress">
               <div style={{ transform: `scaleX(${progressPct() / 100})` }} />
@@ -217,6 +301,7 @@ export function NetflixCard(props: NetflixCardProps) {
           </Show>
         </div>
 
+        <Show when={expanded()}>
         <div class="info-panel">
           <div class="action-row">
             <div class="action-left">
@@ -268,7 +353,7 @@ export function NetflixCard(props: NetflixCardProps) {
               type="button"
               class="circle-btn more-btn"
               title="Mais informações"
-              aria-label={`Mais informações sobre ${props.item.title}`}
+              aria-label={`Mais informações: ${props.item.title}`}
               onClick={(event) => {
                 event.stopPropagation();
                 props.onOpen();
@@ -315,6 +400,7 @@ export function NetflixCard(props: NetflixCardProps) {
             </span>
           </div>
         </div>
+        </Show>
       </div>
     </div>
   );

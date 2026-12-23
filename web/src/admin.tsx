@@ -1,3 +1,4 @@
+import "./styles/admin.css";
 import { For, Show, createSignal, onMount } from "solid-js";
 import { ArrowBackIcon, CloseIcon, PlusIcon, RetryIcon } from "./icons";
 import type { AuthUser } from "./login";

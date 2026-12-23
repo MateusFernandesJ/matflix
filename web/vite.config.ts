@@ -10,16 +10,20 @@ function inlineCss(): Plugin {
     enforce: "post",
     generateBundle(_options, bundle) {
       const htmlAsset = bundle["index.html"];
-      const cssAsset = Object.values(bundle).find(
+      if (!htmlAsset || htmlAsset.type !== "asset") return;
+      const html = String(htmlAsset.source);
+      const cssAssets = Object.values(bundle).filter(
         (file) => file.type === "asset" && file.fileName.endsWith(".css"),
       );
-      if (!htmlAsset || htmlAsset.type !== "asset" || !cssAsset || cssAsset.type !== "asset") return;
+      // Only inline the stylesheet actually referenced by index.html (the main
+      // bundle). Lazy route CSS (player/admin) keeps its own <link>.
+      const cssAsset = cssAssets.find((file) => html.includes(file.fileName));
+      if (!cssAsset || cssAsset.type !== "asset") return;
       const rawCss =
         typeof cssAsset.source === "string" ? cssAsset.source : new TextDecoder().decode(cssAsset.source);
       const css = rawCss.replace(/\/\*# sourceMappingURL=.*?\*\//g, "").replace(/<\/style/gi, "<\\/style");
       const escapedName = cssAsset.fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const linkRe = new RegExp(`<link[^>]*href="[^"]*${escapedName}"[^>]*>`);
-      const html = String(htmlAsset.source);
       if (!linkRe.test(html)) return;
       htmlAsset.source = html.replace(linkRe, `<style>${css}</style>`);
       delete bundle[cssAsset.fileName];
@@ -32,7 +36,7 @@ export default defineConfig({
   base: "/",
   build: {
     target: "es2022",
-    cssCodeSplit: false,
+    cssCodeSplit: true,
     sourcemap: true,
     modulePreload: { polyfill: false },
   },

@@ -71,8 +71,8 @@ export type WatchEntry = {
   durationSeconds?: number;
   season?: number;
   episode?: number;
-  episodeLabel?: string;
   streamId?: string;
+  episodeLabel?: string;
   user?: string;
   isAnime?: boolean;
   at: number;
@@ -231,18 +231,19 @@ export function getCacheStats(): { entries: number; memoryEntries: number } {
   return { entries, memoryEntries: memoryCache.size };
 }
 
-export function preloadImage(url: string | null | undefined): void {
+export function preloadImage(url: string | null | undefined, priority: "high" | "low" = "low"): void {
   if (!url || preloadedImages.has(url) || typeof Image === "undefined") return;
   preloadedImages.add(url);
   const img = new Image();
   img.decoding = "async";
+  img.fetchPriority = priority;
   img.src = url;
 }
 
-export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w342") =>
+export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w500") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
-export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w780") =>
+export const tmdbBackdrop = (path: string | null | undefined, size: "w342" | "w780" | "w1280" | "original" = "w1280") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
 function stripHtml(input: string | null | undefined): string {
@@ -386,7 +387,7 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = 
   };
 }
 
-function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType, imageQuality: "card" | "detail" = "detail"): UnifiedTitle {
+function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
   const title = raw.title || raw.name || "Sem título";
   const startYear = (raw.release_date || raw.first_air_date || "").slice(0, 4);
   const endYear = (raw.last_air_date || "").slice(0, 4);
@@ -410,8 +411,6 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType, imageQuality: "card
       episodeCount: s.episode_count,
       episodes: [],
     }));
-  const posterSize = imageQuality === "detail" ? "w780" : "w342";
-  const backdropSize = imageQuality === "detail" ? "w1280" : "w780";
   return {
     id: raw.id,
     mediaType,
@@ -423,8 +422,8 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType, imageQuality: "card
     runtimeMinutes,
     runtimeLabel: formatRuntime(runtimeMinutes, mediaType),
     genres: (raw.genres || []).map((g) => g.name).filter(Boolean),
-    posterUrl: tmdbPoster(raw.poster_path, posterSize),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, backdropSize),
+    posterUrl: tmdbPoster(raw.poster_path, "w500"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: raw.external_ids?.imdb_id || null,
     tvdbId: raw.external_ids?.tvdb_id || null,
@@ -453,7 +452,7 @@ export async function fetchFanartLogo(
   const lookupId = mediaType === "movie" ? tmdbId : tvdbId;
   if (!lookupId) return null;
 
-  const cacheKey = `fanart:${mediaType}:${lookupId}`;
+  const cacheKey = `fanart:v2:${mediaType}:${lookupId}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -490,6 +489,7 @@ export async function fetchFanartLogo(
     };
 
     const picked = pick(candidates);
+    // A versão /preview/ do CDN do Fanart.tv tem ~29 KB contra ~590 KB da original.
     const logo = picked ? picked.replace(/^(https:\/\/assets\.fanart\.tv\/)fanart\//, "$1preview/") : null;
     writeCache(cacheKey, logo, logo ? TTL.fanartHit : TTL.fanartMiss);
     if (logo) preloadImage(logo);
@@ -502,7 +502,15 @@ export async function fetchFanartLogo(
 
 type TmdbLogoRaw = { file_path?: string; iso_639_1?: string | null; vote_average?: number };
 
-export async function fetchTmdbLogo(mediaType: MediaType, tmdbId: number, token: string): Promise<string | null> {
+/**
+ * Fetch a transparent title logo from TMDB (image.tmdb.org, cache longo e arquivo leve).
+ * Prefere pt-BR/pt, depois en, depois sem idioma.
+ */
+export async function fetchTmdbLogo(
+  mediaType: MediaType,
+  tmdbId: number,
+  token: string,
+): Promise<string | null> {
   if (!token.trim()) return null;
   const cacheKey = `tmdb:logo:${mediaType}:${tmdbId}`;
   const cached = readCache<string | null>(cacheKey);
@@ -513,17 +521,29 @@ export async function fetchTmdbLogo(mediaType: MediaType, tmdbId: number, token:
       { include_image_language: "pt,en,null" },
       token,
     );
+    const logos = (data.logos || []).filter((logo) => typeof logo.file_path === "string" && logo.file_path);
     const langScore = (lang?: string | null) => {
-      const value = (lang || "").toLowerCase();
-      return value === "pt" || value === "pt-br" ? 3 : value === "en" ? 2 : value === "" ? 1 : 0;
+      const l = (lang || "").toLowerCase();
+      if (l === "pt" || l === "pt-br") return 3;
+      if (l === "en") return 2;
+      if (l === "") return 1;
+      return 0;
     };
-    const best = (data.logos || [])
-      .filter((logo) => typeof logo.file_path === "string" && logo.file_path)
-      .sort((a, b) => langScore(b.iso_639_1) - langScore(a.iso_639_1) || (b.vote_average || 0) - (a.vote_average || 0))[0]
-      ?.file_path;
-    const logo = best ? `https://image.tmdb.org/t/p/${/\.svg$/i.test(best) ? "original" : "w500"}${best}` : null;
-    writeCache(cacheKey, logo, logo ? TTL.detail : TTL.fanartMiss);
-    return logo;
+    logos.sort((a, b) => {
+      const diff = langScore(b.iso_639_1) - langScore(a.iso_639_1);
+      if (diff !== 0) return diff;
+      return (b.vote_average || 0) - (a.vote_average || 0);
+    });
+    const best = logos[0]?.file_path || null;
+    if (!best) {
+      writeCache(cacheKey, null, TTL.fanartMiss);
+      return null;
+    }
+    const url = /\.svg$/i.test(best)
+      ? `https://image.tmdb.org/t/p/original${best}`
+      : `https://image.tmdb.org/t/p/w500${best}`;
+    writeCache(cacheKey, url, TTL.detail);
+    return url;
   } catch {
     return null;
   }
@@ -780,7 +800,6 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
   }
 
   writeCache(cacheKey, rows, TTL.search);
-  for (const item of rows.slice(0, 12)) preloadImage(item.posterUrl);
   return rows;
 }
 
@@ -807,6 +826,11 @@ export async function resolveCatalogTitle(
 
   if (!id) return null;
 
+  // Start the TMDB logo fetch in parallel with the detail fetch (no dependency).
+  let earlyLogoPromise: Promise<string | null> | null = mediaType
+    ? fetchTmdbLogo(mediaType, id, keys.tmdbToken)
+    : null;
+
   // Resolve mediaType if caller only passed an id
   let detailRaw: TmdbDetailRaw | null = null;
   if (mediaType) {
@@ -819,17 +843,19 @@ export async function resolveCatalogTitle(
       throw error;
     }
   } else {
-    try {
-      detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
-      mediaType = "movie";
-    } catch (firstErr) {
+          try {
+        detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+        mediaType = "movie";
+        if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("movie", id, keys.tmdbToken);
+      } catch (firstErr) {
       if (!(firstErr instanceof CatalogHttpError && firstErr.status === 404)) {
         throw firstErr;
       }
-      try {
-        detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
-        mediaType = "tv";
-      } catch (secondErr) {
+              try {
+          detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
+          mediaType = "tv";
+          if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("tv", id, keys.tmdbToken);
+        } catch (secondErr) {
         if (secondErr instanceof CatalogHttpError && secondErr.status === 404) {
           return null;
         }
@@ -838,23 +864,25 @@ export async function resolveCatalogTitle(
     }
   }
 
-  const imageQuality = options?.imageQuality || "detail";
-  const unified = mapDetail(detailRaw, mediaType, imageQuality);
-  if (imageQuality === "detail") {
-    preloadImage(unified.backdropUrl);
-    preloadImage(unified.posterUrl);
+  const unified = mapDetail(detailRaw, mediaType);
+  if (options?.imageQuality === "card") {
+    unified.posterUrl = tmdbPoster(detailRaw.poster_path, "w342");
+    unified.backdropUrl = tmdbBackdrop(detailRaw.backdrop_path, "w342");
   }
+  preloadImage(unified.backdropUrl);
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
-  // Prefer the cacheable TMDB logo and use the smaller Fanart preview as fallback.
-  const logoPromise = fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken).then(
-    (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
-  );
+  // Run TMDB logo (CDN cacheável e leve), OMDb and TVMaze in parallel using TMDB external_ids.
+  // Fanart.tv (preview) is only the fallback when TMDB has no logo.
+  const tmdbLogoPromise = earlyLogoPromise ?? fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken);
+  const logoPromise = options?.includeLogo === false
+    ? Promise.resolve(null)
+    : tmdbLogoPromise.then(
+        (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+      );
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
-    options?.includeLogo === false
-      ? Promise.resolve(null)
-      : logoPromise,
+    logoPromise,
     fetchOmdbRating(unified.imdbId, keys.omdbKey),
     includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
   ]);
@@ -915,7 +943,6 @@ export async function loadCatalogPage(
       if (tvAnimes[i]) items.push(tvAnimes[i]);
       if (movieAnimes[i]) items.push(movieAnimes[i]);
     }
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -926,7 +953,6 @@ export async function loadCatalogPage(
       "tv",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -937,7 +963,6 @@ export async function loadCatalogPage(
       "movie",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -953,7 +978,6 @@ export async function loadCatalogPage(
     if (series[i]) items.push(series[i]);
     if (animes[i] && i % 2 === 0) items.push(animes[i]);
   }
-  for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
   return { items, hasMore: items.length > 0 && page < 25 };
 }
 
@@ -1060,7 +1084,7 @@ export async function loadHomeCatalog(
       const enriched = await resolveCatalogTitle(
         { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
         keys,
-        { includeEpisodes: false, imageQuality: "card" },
+        { includeEpisodes: false },
       );
       if (enriched) featured = enriched;
     } catch {
@@ -1103,10 +1127,9 @@ export const videoUrl = (key: string) => `/api/video?id=${encodeURIComponent(key
 export async function fetchTitledBackdrop(
   item: { id: number; mediaType: MediaType },
   token: string,
-  size: "w780" | "w1280" = "w1280",
 ): Promise<string | null> {
   if (!token.trim()) return null;
-  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}:${size}`;
+  const cacheKey = `tmdb:titled2:${item.mediaType}:${item.id}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
   try {
@@ -1116,7 +1139,7 @@ export async function fetchTitledBackdrop(
       token,
     );
     const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
-    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, size) : null;
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w342") : null;
     writeCache(cacheKey, url, TTL.detail);
     return url;
   } catch {
@@ -1150,11 +1173,9 @@ const EMPTY_EXTRAS: TitleExtras = {
 export async function fetchTitleExtras(
   item: { id: number; mediaType: MediaType },
   token: string,
-  options?: { includeTitledBackdrop?: boolean },
 ): Promise<TitleExtras> {
   if (!token.trim()) return EMPTY_EXTRAS;
-  const includeTitledBackdrop = options?.includeTitledBackdrop !== false;
-  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}:${includeTitledBackdrop ? "detail" : "card"}`;
+  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}`;
   const cached = readCache<TitleExtras>(cacheKey);
   if (cached) return cached;
 
@@ -1191,7 +1212,7 @@ export async function fetchTitleExtras(
     }
 
     const crew = details.credits?.crew || [];
-    const titledBackdrop = includeTitledBackdrop ? await fetchTitledBackdrop(item, token) : null;
+    const titledBackdrop = await fetchTitledBackdrop(item, token);
     const extras: TitleExtras = {
       trailerKey: bestVideo?.key || null,
       titledBackdrop,
