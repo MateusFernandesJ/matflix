@@ -50,6 +50,7 @@ type Props = {
   user?: string;
   stream: Stream;
   streams?: Stream[];
+  isAnime?: boolean;
   title: string;
   subtitle?: string;
   posterUrl?: string | null;
@@ -970,6 +971,9 @@ export function Player(props: Props) {
 
   const episodeBadge = () => props.subtitle || props.stream.title;
   const qualityBadge = () => props.stream.quality || "Original";
+  const animeAudioStreams = createMemo(() =>
+    (props.streams || []).filter((stream) => stream.kind === "dub" || stream.kind === "sub"),
+  );
 
   return (
     <div
@@ -1138,7 +1142,9 @@ export function Player(props: Props) {
 
         <div class="player-top__badges">
           <span class="player-badge">{episodeBadge()}</span>
-          <span class="player-badge player-badge--mono">{qualityBadge()}</span>
+          <Show when={!props.isAnime}>
+            <span class="player-badge player-badge--mono">{qualityBadge()}</span>
+          </Show>
         </div>
       </header>
 
@@ -1402,7 +1408,7 @@ export function Player(props: Props) {
               </div>
             </Show>
 
-            <Show when={(props.streams || []).length > 1}>
+            <Show when={!props.isAnime && (props.streams || []).length > 1}>
               <div class="player-popover-wrap">
                 <button
                   type="button"
@@ -1459,18 +1465,39 @@ export function Player(props: Props) {
                   <div class="player-popover__col">
                     <span class="player-popover__title">Áudio</span>
                     <Show
-                      when={audioTracksList().length > 0}
-                      fallback={<span class="popover-note">Faixa original do arquivo</span>}
+                      when={animeAudioStreams().length > 0}
+                      fallback={
+                        <Show
+                          when={audioTracksList().length > 0}
+                          fallback={<span class="popover-note">Faixa original do arquivo</span>}
+                        >
+                          <For each={audioTracksList()}>
+                            {(name, idx) => (
+                              <button
+                                type="button"
+                                class="popover-item nav-item focusable"
+                                classList={{ "is-active": audioIndex() === idx() }}
+                                onClick={() => selectAudio(idx())}
+                              >
+                                <span>{name}</span>
+                              </button>
+                            )}
+                          </For>
+                        </Show>
+                      }
                     >
-                      <For each={audioTracksList()}>
-                        {(name, idx) => (
+                      <For each={animeAudioStreams()}>
+                        {(stream) => (
                           <button
                             type="button"
                             class="popover-item nav-item focusable"
-                            classList={{ "is-active": audioIndex() === idx() }}
-                            onClick={() => selectAudio(idx())}
+                            classList={{ "is-active": stream.file_name === props.stream.file_name }}
+                            onClick={() => {
+                              setOpenPopover(null);
+                              props.onSelectStream?.(stream);
+                            }}
                           >
-                            <span>{name}</span>
+                            <span>{stream.kind === "dub" ? "Dublado PT-BR" : "Legendado Original"}</span>
                           </button>
                         )}
                       </For>

@@ -299,6 +299,17 @@ async fn resolve_content_streams(
             if is_episodic { episode } else { 1 },
         )
         .await;
+        if is_episodic {
+            attach_episode_subtitles_url(
+                &mut result.streams,
+                item_id,
+                season,
+                episode,
+                q.imdb_id.as_deref(),
+            );
+        } else {
+            attach_movie_subtitles_url(&mut result.streams, item_id, q.imdb_id.as_deref());
+        }
         attach_r2_cache_bindings(
             state,
             &mut result.streams,
@@ -1323,6 +1334,7 @@ mod tests {
             playback_url: "/stream/aaa".into(),
             subtitles_url: None,
             provider: None,
+            kind: None,
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,
@@ -1529,6 +1541,7 @@ mod tests {
             playback_url: format!("/stream/ext/{ext_token}"),
             subtitles_url: None,
             provider: None,
+            kind: None,
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,
@@ -1847,6 +1860,7 @@ mod tests {
             playback_url: format!("/stream/ext/{mp4_token}"),
             subtitles_url: None,
             provider: None,
+            kind: None,
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,
@@ -1870,6 +1884,7 @@ mod tests {
             playback_url: format!("/stream/hls/{hls_token}"),
             subtitles_url: None,
             provider: None,
+            kind: None,
             is_hls: true,
             subtitles: Vec::new(),
             skip_times: None,

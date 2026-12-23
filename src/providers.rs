@@ -1356,6 +1356,30 @@ fn animesfhd_quality(text: &str) -> String {
         .unwrap_or_default()
 }
 
+fn animesfhd_title_base(title: &str) -> String {
+    normalize_title_key(title).replace("dublado", "")
+}
+
+fn animesfhd_title_score(name: &str, terms: &[String]) -> u8 {
+    let key = normalize_title_key(name);
+    terms
+        .iter()
+        .map(|term| {
+            let query = normalize_title_key(term);
+            if !query.is_empty() && key == query {
+                0
+            } else if !query.is_empty() && (key.starts_with(&query) || query.starts_with(&key)) {
+                1
+            } else if !query.is_empty() && (key.contains(&query) || query.contains(&key)) {
+                2
+            } else {
+                3
+            }
+        })
+        .min()
+        .unwrap_or(3)
+}
+
 async fn resolve_animesfhd(
     http: &Client,
     store: &ExtStore,
@@ -1375,8 +1399,9 @@ async fn resolve_animesfhd(
     } else {
         "afhd-populares"
     };
+    let search_terms = animesfhd_search_terms(http, title).await;
     let mut metas = Vec::new();
-    for term in animesfhd_search_terms(http, title).await {
+    for term in &search_terms {
         let search_url = format!(
             "{base}/catalog/{resource}/{catalog}/search={}.json",
             url_encode(&term)
@@ -1395,10 +1420,19 @@ async fn resolve_animesfhd(
         metas.extend(response.metas);
     }
     let mut seen = std::collections::HashSet::new();
-    let selected: Vec<AnimesFhdMetaItem> = metas
+    let mut ranked: Vec<AnimesFhdMetaItem> = metas
         .into_iter()
         .filter(|item| seen.insert(item.id.clone()))
-        .take(8)
+        .collect();
+    ranked.sort_by_key(|item| animesfhd_title_score(&item.name, &search_terms));
+    let best_base = ranked
+        .first()
+        .map(|item| animesfhd_title_base(&item.name))
+        .unwrap_or_default();
+    let selected: Vec<AnimesFhdMetaItem> = ranked
+        .into_iter()
+        .filter(|item| animesfhd_title_base(&item.name) == best_base)
+        .take(4)
         .collect();
     if selected.is_empty() {
         return Err("AnimesFHD returned no catalog results".into());
@@ -1470,6 +1504,9 @@ async fn resolve_animesfhd(
                         let is_hls = source_url.contains(".m3u8")
                             || source_url.contains("master.txt")
                             || source_url.contains("hls.php");
+                        if is_hls {
+                            continue;
+                        }
                         let token = store
                             .insert(ExtStream {
                                 url: source_url,
@@ -1501,15 +1538,7 @@ async fn resolve_animesfhd(
                                 }
                             ),
                             description: "AnimesFHD".into(),
-                            quality: if quality.is_empty() {
-                                if is_hls {
-                                    "HLS".into()
-                                } else {
-                                    "Original".into()
-                                }
-                            } else {
-                                quality.clone()
-                            },
+                            quality: String::new(),
                             mime_type: if is_hls {
                                 "application/vnd.apple.mpegurl"
                             } else {
@@ -2755,10 +2784,7 @@ pub async fn resolve_anime_streams(
         stream.skip_times = Some(final_skip.clone());
     }
     let stream_url = selected.streams.first().map(|s| s.playback_url.clone());
-    let media_type = selected
-        .streams
-        .first()
-        .map(|s| if s.is_hls { "hls" } else { "mp4" }.to_string());
+    let media_type = (!selected.streams.is_empty()).then(|| "mp4".to_string());
     AnimeStreamsResult {
         provider_used: selected.provider,
         stream_url,

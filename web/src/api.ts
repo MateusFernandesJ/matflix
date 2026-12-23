@@ -54,6 +54,7 @@ export type Stream = {
   playback_url: string;
   subtitles_url?: string;
   provider?: string;
+  kind?: "dub" | "sub" | string;
   is_hls?: boolean;
   subtitles?: { url: string; lang: string; label: string; default?: boolean }[];
   skipTimes?: {

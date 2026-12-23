@@ -2496,6 +2496,7 @@ export function App() {
                   user={authUser()?.user || ""}
                   stream={stream}
                   streams={streams()}
+                  isAnime={item.isAnime}
                   title={item.title}
                   subtitle={subtitle}
                   posterUrl={ep?.thumbnailUrl || item.backdropUrl || item.posterUrl}
