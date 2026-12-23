@@ -1168,7 +1168,7 @@ export function Player(props: Props) {
             </Show>
           </div>
           <div class="playback-finish__history-target">
-            <ClockIcon size={34} />
+            <span class="playback-finish__history-icon"><ClockIcon size={34} /></span>
             <span class="playback-finish__complete"><CheckIcon size={26} /></span>
           </div>
           <span class="playback-finish__label">Adicionado ao histórico</span>

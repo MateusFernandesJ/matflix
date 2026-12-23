@@ -1327,7 +1327,13 @@
   color: #fff;
   opacity: 0;
   transform: scale(0.6);
-  animation: playback-history-complete 500ms 4.05s cubic-bezier(0.2, 0, 0, 1) forwards;
+  animation: playback-history-complete 700ms 3.95s cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.playback-finish__history-icon {
+  display: grid;
+  place-items: center;
+  animation: playback-history-dismiss 700ms 3.8s cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .playback-finish__label {
@@ -1353,7 +1359,14 @@
 }
 
 @keyframes playback-history-complete {
-  to { opacity: 1; transform: scale(1); }
+  0% { opacity: 0; transform: scale(0.55); filter: blur(8px); }
+  65% { opacity: 1; transform: scale(1.16); filter: blur(0); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+
+@keyframes playback-history-dismiss {
+  from { opacity: 1; transform: scale(1); filter: blur(0); }
+  to { opacity: 0; transform: scale(0.48); filter: blur(9px); }
 }
 
 @keyframes playback-label-in {
