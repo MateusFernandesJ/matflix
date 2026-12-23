@@ -26,6 +26,17 @@ pub struct CatalogStats {
     pub series: i64,
 }
 
+/// Represents an item in the user's "Minha Lista" (My List)
+#[derive(Debug, Clone)]
+pub struct MyListItem {
+    pub id: i64,
+    pub media_type: String, // "movie" or "series"
+    pub tmdb_id: i64,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub added_at: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct R2StreamRecord {
     pub cache_token: String,
@@ -88,6 +99,17 @@ impl Db {
                 result_json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_selections_created ON selections(created_at);
+            CREATE TABLE IF NOT EXISTS my_list (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_type TEXT NOT NULL,
+                tmdb_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                poster_url TEXT,
+                added_at INTEGER NOT NULL,
+                UNIQUE(media_type, tmdb_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_my_list_media_type ON my_list(media_type);
+            CREATE INDEX IF NOT EXISTS idx_my_list_added_at ON my_list(added_at);
             CREATE TABLE IF NOT EXISTS r2_streams (
                 cache_token TEXT PRIMARY KEY,
                 stream_token TEXT NOT NULL DEFAULT '',
@@ -554,6 +576,83 @@ impl Db {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// Add an item to the user's "Minha Lista"
+    pub fn my_list_add(
+        &self,
+        media_type: &str,
+        tmdb_id: i64,
+        title: &str,
+        poster_url: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let now = crate::selection::now_secs() as i64;
+        conn.execute(
+            "INSERT OR REPLACE INTO my_list(media_type, tmdb_id, title, poster_url, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![media_type, tmdb_id, title, poster_url, now],
+        )?;
+        Ok(())
+    }
+
+    /// Remove an item from the user's "Minha Lista"
+    pub fn my_list_remove(&self, media_type: &str, tmdb_id: i64) -> Result<usize, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM my_list WHERE media_type = ?1 AND tmdb_id = ?2",
+            params![media_type, tmdb_id],
+        )?;
+        Ok(n)
+    }
+
+    /// Check if an item is in the user's "Minha Lista"
+    pub fn my_list_contains(&self, media_type: &str, tmdb_id: i64) -> Result<bool, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn.query_row(
+            "SELECT 1 FROM my_list WHERE media_type = ?1 AND tmdb_id = ?2 LIMIT 1",
+            params![media_type, tmdb_id],
+            |_| Ok(true),
+        ).optional()?.is_some();
+        Ok(exists)
+    }
+
+    /// Get all items in the user's "Minha Lista"
+    pub fn my_list_get_all(&self) -> Result<Vec<MyListItem>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, media_type, tmdb_id, title, poster_url, added_at FROM my_list ORDER BY added_at DESC"
+        )?;
+        let items = stmt.query_map([], |r| {
+            Ok(MyListItem {
+                id: r.get(0)?,
+                media_type: r.get(1)?,
+                tmdb_id: r.get(2)?,
+                title: r.get(3)?,
+                poster_url: r.get(4)?,
+                added_at: r.get(5)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    /// Get items in the user's "Minha Lista" filtered by media type
+    pub fn my_list_get_by_type(&self, media_type: &str) -> Result<Vec<MyListItem>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, media_type, tmdb_id, title, poster_url, added_at FROM my_list WHERE media_type = ?1 ORDER BY added_at DESC"
+        )?;
+        let items = stmt.query_map(params![media_type], |r| {
+            Ok(MyListItem {
+                id: r.get(0)?,
+                media_type: r.get(1)?,
+                tmdb_id: r.get(2)?,
+                title: r.get(3)?,
+                poster_url: r.get(4)?,
+                added_at: r.get(5)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
 }
 
 fn row_to_r2_stream(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2StreamRecord> {
@@ -589,4 +688,90 @@ fn row_to_r2_segment(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2SegmentRecord>
         last_accessed: r.get(7)?,
         expires_at: r.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod my_list_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn create_test_db() -> Db {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        // Leak the tempdir to keep it alive for the test
+        std::mem::forget(dir);
+        Db::open(&db_path).unwrap()
+    }
+
+    #[test]
+    fn my_list_add_and_get() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Test Movie", Some("https://example.com/poster.jpg"))
+            .unwrap();
+        db.my_list_add("series", 456, "Test Series", None).unwrap();
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].media_type, "series"); // Most recent first
+        assert_eq!(all[0].tmdb_id, 456);
+        assert_eq!(all[1].media_type, "movie");
+        assert_eq!(all[1].tmdb_id, 123);
+        assert_eq!(all[1].poster_url, Some("https://example.com/poster.jpg".to_string()));
+    }
+
+    #[test]
+    fn my_list_contains() {
+        let db = create_test_db();
+        assert!(!db.my_list_contains("movie", 123).unwrap());
+
+        db.my_list_add("movie", 123, "Test Movie", None).unwrap();
+        assert!(db.my_list_contains("movie", 123).unwrap());
+        assert!(!db.my_list_contains("movie", 456).unwrap());
+        assert!(!db.my_list_contains("series", 123).unwrap());
+    }
+
+    #[test]
+    fn my_list_remove() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Test Movie", None).unwrap();
+        db.my_list_add("series", 456, "Test Series", None).unwrap();
+
+        let removed = db.my_list_remove("movie", 123).unwrap();
+        assert_eq!(removed, 1);
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].tmdb_id, 456);
+
+        let removed = db.my_list_remove("movie", 123).unwrap();
+        assert_eq!(removed, 0); // Already removed
+    }
+
+    #[test]
+    fn my_list_get_by_type() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Movie 1", None).unwrap();
+        db.my_list_add("movie", 456, "Movie 2", None).unwrap();
+        db.my_list_add("series", 789, "Series 1", None).unwrap();
+
+        let movies = db.my_list_get_by_type("movie").unwrap();
+        assert_eq!(movies.len(), 2);
+        assert!(movies.iter().all(|m| m.media_type == "movie"));
+
+        let series = db.my_list_get_by_type("series").unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].tmdb_id, 789);
+    }
+
+    #[test]
+    fn my_list_duplicate_replaces() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Original Title", None).unwrap();
+        db.my_list_add("movie", 123, "Updated Title", Some("https://new-poster.jpg")).unwrap();
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].title, "Updated Title");
+        assert_eq!(all[0].poster_url, Some("https://new-poster.jpg".to_string()));
+    }
 }

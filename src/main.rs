@@ -271,6 +271,12 @@ async fn serve() -> anyhow::Result<()> {
             get(api::cache_segment).head(api::cache_segment),
         )
         .route("/cache/fill/{token}", post(api::cache_fill))
+        // Minha Lista endpoints
+        .route("/my-list", get(api::my_list_get))
+        .route("/my-list/{type}", get(api::my_list_get_by_type))
+        .route("/my-list/add", post(api::my_list_add))
+        .route("/my-list/remove", post(api::my_list_remove))
+        .route("/my-list/check", get(api::my_list_check))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
