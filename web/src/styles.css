@@ -45,6 +45,8 @@
 .hero-scrim-v {
   position: absolute;
   inset: 0;
+  z-index: 0;
+  pointer-events: none;
   background: linear-gradient(
     to bottom,
     var(--scrim-strong) 0%,
@@ -57,6 +59,8 @@
 .hero-scrim-h {
   position: absolute;
   inset: 0;
+  z-index: 0;
+  pointer-events: none;
   background: linear-gradient(
     to right,
     var(--scrim-heavy) 0%,
@@ -366,6 +370,8 @@
 }
 
 .hero-actions {
+  position: relative;
+  z-index: var(--z-raised);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
