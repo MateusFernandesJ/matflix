@@ -182,7 +182,8 @@ async function fetchAnimeCanonicalTitle(query: string): Promise<string | null> {
   }
 }
 
-const CACHE_PREFIX = "samflix:cache:v1:";
+// Search ranking and anime canonicalization changed; invalidate results produced by v1.
+const CACHE_PREFIX = "samflix:cache:v2:";
 const TTL = {
   search: 30 * 60 * 1000, // 30m
   discover: 60 * 60 * 1000, // 1h
