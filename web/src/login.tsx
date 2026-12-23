@@ -92,14 +92,18 @@ export function LoginScreen(props: LoginScreenProps) {
           src="/login-backdrop.webp"
           alt=""
           class="login-wall__image"
+          width="1280"
+          height="720"
           decoding="async"
+          loading="eager"
+          fetchpriority="high"
         />
         <div class="login-wall__scrim" />
       </div>
 
       <header class="login-header">
         <div class="login-header__inner">
-          <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+          <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" width="500" height="153" />
         </div>
       </header>
 

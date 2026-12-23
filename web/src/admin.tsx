@@ -545,7 +545,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
             onClick={props.onBack}
             aria-label="Voltar ao catálogo SAMFLIX"
           >
-            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" width="500" height="153" />
           </button>
           <span class="admin-head-title">Painel Admin</span>
         </div>

@@ -1,0 +1,7 @@
+# SAMFLIX — https://filme.ascenda.digital
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+
+Sitemap: https://filme.ascenda.digital/sitemap.xml

@@ -225,18 +225,19 @@ export function getCacheStats(): { entries: number; memoryEntries: number } {
   return { entries, memoryEntries: memoryCache.size };
 }
 
-export function preloadImage(url: string | null | undefined): void {
+export function preloadImage(url: string | null | undefined, priority: "high" | "low" = "low"): void {
   if (!url || preloadedImages.has(url) || typeof Image === "undefined") return;
   preloadedImages.add(url);
   const img = new Image();
   img.decoding = "async";
+  img.fetchPriority = priority;
   img.src = url;
 }
 
 export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w500") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
-export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w1280") =>
+export const tmdbBackdrop = (path: string | null | undefined, size: "w342" | "w780" | "w1280" | "original" = "w1280") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
 function stripHtml(input: string | null | undefined): string {
@@ -366,8 +367,8 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = 
     runtimeMinutes: null,
     runtimeLabel: mediaType === "tv" ? "Série" : "Filme",
     genres: (raw.genre_ids || []).map((id) => GENRE_MAP_PT[id]).filter(Boolean).slice(0, 3),
-    posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    posterUrl: tmdbPoster(raw.poster_path, "w342"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: null,
     tvdbId: null,
@@ -416,7 +417,7 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
     runtimeLabel: formatRuntime(runtimeMinutes, mediaType),
     genres: (raw.genres || []).map((g) => g.name).filter(Boolean),
     posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: raw.external_ids?.imdb_id || null,
     tvdbId: raw.external_ids?.tvdb_id || null,
@@ -445,7 +446,7 @@ export async function fetchFanartLogo(
   const lookupId = mediaType === "movie" ? tmdbId : tvdbId;
   if (!lookupId) return null;
 
-  const cacheKey = `fanart:${mediaType}:${lookupId}`;
+  const cacheKey = `fanart:v2:${mediaType}:${lookupId}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -481,12 +482,63 @@ export async function fetchFanartLogo(
       return scored[0]?.url || null;
     };
 
-    const logo = pick(candidates);
+    const picked = pick(candidates);
+    // A versão /preview/ do CDN do Fanart.tv tem ~29 KB contra ~590 KB da original.
+    const logo = picked ? picked.replace(/^(https:\/\/assets\.fanart\.tv\/)fanart\//, "$1preview/") : null;
     writeCache(cacheKey, logo, logo ? TTL.fanartHit : TTL.fanartMiss);
     if (logo) preloadImage(logo);
     return logo;
   } catch {
     writeCache(cacheKey, null, TTL.fanartMiss);
+    return null;
+  }
+}
+
+type TmdbLogoRaw = { file_path?: string; iso_639_1?: string | null; vote_average?: number };
+
+/**
+ * Fetch a transparent title logo from TMDB (image.tmdb.org, cache longo e arquivo leve).
+ * Prefere pt-BR/pt, depois en, depois sem idioma.
+ */
+export async function fetchTmdbLogo(
+  mediaType: MediaType,
+  tmdbId: number,
+  token: string,
+): Promise<string | null> {
+  if (!token.trim()) return null;
+  const cacheKey = `tmdb:logo:${mediaType}:${tmdbId}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const data = await tmdbFetch<{ logos?: TmdbLogoRaw[] }>(
+      `/${mediaType}/${tmdbId}/images`,
+      { include_image_language: "pt,en,null" },
+      token,
+    );
+    const logos = (data.logos || []).filter((logo) => typeof logo.file_path === "string" && logo.file_path);
+    const langScore = (lang?: string | null) => {
+      const l = (lang || "").toLowerCase();
+      if (l === "pt" || l === "pt-br") return 3;
+      if (l === "en") return 2;
+      if (l === "") return 1;
+      return 0;
+    };
+    logos.sort((a, b) => {
+      const diff = langScore(b.iso_639_1) - langScore(a.iso_639_1);
+      if (diff !== 0) return diff;
+      return (b.vote_average || 0) - (a.vote_average || 0);
+    });
+    const best = logos[0]?.file_path || null;
+    if (!best) {
+      writeCache(cacheKey, null, TTL.fanartMiss);
+      return null;
+    }
+    const url = /\.svg$/i.test(best)
+      ? `https://image.tmdb.org/t/p/original${best}`
+      : `https://image.tmdb.org/t/p/w500${best}`;
+    writeCache(cacheKey, url, TTL.detail);
+    return url;
+  } catch {
     return null;
   }
 }
@@ -742,7 +794,6 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
   }
 
   writeCache(cacheKey, rows, TTL.search);
-  for (const item of rows.slice(0, 12)) preloadImage(item.posterUrl);
   return rows;
 }
 
@@ -806,9 +857,13 @@ export async function resolveCatalogTitle(
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
-  // Run Fanart.tv, OMDb and TVMaze in parallel using TMDB external_ids
+  // Run TMDB logo (CDN cacheável e leve), OMDb and TVMaze in parallel using TMDB external_ids.
+  // Fanart.tv (preview) is only the fallback when TMDB has no logo.
+  const logoPromise = fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken).then(
+    (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+  );
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
-    fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+    logoPromise,
     fetchOmdbRating(unified.imdbId, keys.omdbKey),
     includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
   ]);
@@ -869,7 +924,6 @@ export async function loadCatalogPage(
       if (tvAnimes[i]) items.push(tvAnimes[i]);
       if (movieAnimes[i]) items.push(movieAnimes[i]);
     }
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -880,7 +934,6 @@ export async function loadCatalogPage(
       "tv",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -891,7 +944,6 @@ export async function loadCatalogPage(
       "movie",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -907,7 +959,6 @@ export async function loadCatalogPage(
     if (series[i]) items.push(series[i]);
     if (animes[i] && i % 2 === 0) items.push(animes[i]);
   }
-  for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
   return { items, hasMore: items.length > 0 && page < 25 };
 }
 
@@ -1059,7 +1110,7 @@ export async function fetchTitledBackdrop(
   token: string,
 ): Promise<string | null> {
   if (!token.trim()) return null;
-  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}`;
+  const cacheKey = `tmdb:titled2:${item.mediaType}:${item.id}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
   try {
@@ -1069,7 +1120,7 @@ export async function fetchTitledBackdrop(
       token,
     );
     const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
-    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w780") : null;
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w342") : null;
     writeCache(cacheKey, url, TTL.detail);
     return url;
   } catch {

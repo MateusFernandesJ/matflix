@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
@@ -39,10 +39,7 @@ import {
   VolumeOffIcon,
   VolumeUpIcon,
 } from "./icons";
-import { AdminDashboard } from "./admin";
-import { LoginScreen, type AuthUser } from "./login";
-import { NotFoundPage } from "./not-found";
-import { Player } from "./player";
+import type { AuthUser } from "./login";
 import { contentKindFromMedia, getContentSpec, type ContentKind, type PlaybackUnit } from "./content";
 import {
   buildApiStreamsPath,
@@ -58,6 +55,12 @@ import {
   type HistoryState,
   type ParsedRoute,
 } from "./routing";
+
+// Componentes pesados entram sob demanda (code splitting), fora do bundle inicial.
+const AdminDashboard = lazy(() => import("./admin").then((m) => ({ default: m.AdminDashboard })));
+const Player = lazy(() => import("./player").then((m) => ({ default: m.Player })));
+const LoginScreen = lazy(() => import("./login").then((m) => ({ default: m.LoginScreen })));
+const NotFoundPage = lazy(() => import("./not-found").then((m) => ({ default: m.NotFoundPage })));
 
 type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
 
@@ -268,7 +271,36 @@ export function App() {
     localStorage.setItem(WATCH_KEY, JSON.stringify(next));
   };
 
-  const refreshHome = async () => {
+  const enqueueIdle = (fn: () => void) => {
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof ric === "function") ric(fn, { timeout: 200 });
+    else window.setTimeout(fn, 16);
+  };
+
+  const appendRowsInIdle = (rows: HomeCatalog["rows"]) => {
+    if (!rows.length) return;
+    const addAt = (index: number) => {
+      if (index >= rows.length) return;
+      const row = rows[index];
+      setHome((prev) =>
+        prev.rows.some((r) => r.key === row.key) ? prev : { ...prev, rows: [...prev.rows, row] },
+      );
+      if (index + 1 < rows.length) enqueueIdle(() => addAt(index + 1));
+    };
+    enqueueIdle(() => addAt(0));
+  };
+
+  let homeRequest: Promise<void> | null = null;
+  const refreshHome = (): Promise<void> => {
+    if (homeRequest) return homeRequest;
+    homeRequest = loadHomeData().finally(() => {
+      homeRequest = null;
+    });
+    return homeRequest;
+  };
+
+  const loadHomeData = async () => {
     if (!hasTmdb()) {
       setHomeError("Não foi possível iniciar o catálogo.");
       return;
@@ -278,46 +310,30 @@ export function App() {
     const keys = apiKeys();
     const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      // Phase 1: load only what is visible first (hero + first rows).
-      const [trendingAll, trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
-        searchCatalog("", "all", keys),
-        searchCatalog("", "movie", keys),
-        searchCatalog("", "tv", keys),
-        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
-      ]);
+      // Phase 1a: o hero depende só de trending/all; renderiza antes dos outros pedidos.
+      const trendingAll = await searchCatalog("", "all", keys);
 
       const continueWatching: UnifiedTitle[] = watchHistory().length
         ? watchHistory().slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
         : trendingAll.slice(0, 10);
       const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
 
-      const rows = [
-        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
-      ].filter((r) => r.items.length > 0);
-
       const heroCandidate =
         trendingAll.find((t) => t.backdropUrl) ||
-        trendingMovies.find((t) => t.backdropUrl) ||
-        sciFiMovies.find((t) => t.backdropUrl) ||
         continueWatching.find((t) => t.backdropUrl) ||
         trendingAll[0] ||
-        trendingMovies[0] ||
-        sciFiMovies[0] ||
         continueWatching[0] ||
         null;
 
-      // Release loading screen as soon as the first view is ready.
-      setHome({
-        featured: heroCandidate,
-        continueWatching,
-        myList: myListEntries,
-        sciFiAdventure: sciFiMovies.slice(0, 6),
-        rows,
-      });
-      setHomeLoading(false);
+      if (heroCandidate?.backdropUrl) preloadImage(heroCandidate.backdropUrl, "high");
+
+      // Paint the hero alone first; the card rows mount in idle tasks so the first
+      // render task stays short (no long blocking task on the main thread).
+      setHome((prev) => ({ ...prev, featured: heroCandidate }));
       if (!catalogReady()) setCatalogReady(true);
+      enqueueIdle(() => {
+        setHome((prev) => ({ ...prev, continueWatching, myList: myListEntries }));
+      });
 
       // Enrich the hero in the background so the splash releases sooner.
       if (heroCandidate) {
@@ -338,6 +354,24 @@ export function App() {
             // Keep un-enriched candidate
           });
       }
+
+      // Phase 1b: primeiras fileiras (chegam depois do hero).
+      const [trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+        searchCatalog("", "movie", keys),
+        searchCatalog("", "tv", keys),
+        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+      ]);
+
+      const rows = [
+        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+      ].filter((r) => r.items.length > 0);
+
+      setHome((prev) => ({ ...prev, sciFiAdventure: sciFiMovies.slice(0, 6) }));
+      setHomeLoading(false);
+      // Add rows one per idle task so the first render does not block the main thread.
+      appendRowsInIdle(rows);
 
       const featuredCards = sciFiMovies.slice(0, 6);
       Promise.allSettled(
@@ -371,12 +405,7 @@ export function App() {
             { key: "horror", title: "Terror", items: horrorMovies.slice(0, 18) },
             { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
           ].filter((r) => r.items.length > 0);
-          setHome((prev) => {
-            const existing = new Set(prev.rows.map((r) => r.key));
-            const merged = [...prev.rows];
-            for (const r of extraRows) if (!existing.has(r.key)) merged.push(r);
-            return { ...prev, rows: merged };
-          });
+          appendRowsInIdle(extraRows);
         } catch {
           // Ignore background load errors
         }
@@ -529,6 +558,7 @@ export function App() {
   };
 
   const openPlayer = (stream: Stream, opts?: { skipPush?: boolean; unit?: PlaybackUnit; fromDetail?: boolean }) => {
+    void Player.preload().catch(() => undefined);
     setActivePlayer(stream);
     const item = detail();
     if (!item || opts?.skipPush) return;
@@ -662,6 +692,7 @@ export function App() {
     autoWatch = false,
     opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
   ) => {
+    void Player.preload().catch(() => undefined);
     setProfileOpen(false);
     setActivePlayer(null);
     stopModalVideo();
@@ -1052,6 +1083,7 @@ export function App() {
 
   const openAdmin = () => {
     if (!authUser()?.isAdmin) return;
+    void AdminDashboard.preload().catch(() => undefined);
     setProfileOpen(false);
     setActivePlayer(null);
     closeDetailStateOnly();
@@ -1067,6 +1099,11 @@ export function App() {
     };
     setAuthUser(normalized);
     setAuthStatus("authenticated");
+    try {
+      localStorage.setItem("samflix:authed", "1");
+    } catch {
+      // Ignore unavailable storage
+    }
     const route = parseAppRoute(window.location.pathname, window.location.search);
     void refreshHome();
     if (route.view !== "home") {
@@ -1090,6 +1127,11 @@ export function App() {
     setNavStack(["home"]);
     setAuthUser(null);
     setAuthStatus("unauthenticated");
+    try {
+      localStorage.removeItem("samflix:authed");
+    } catch {
+      // Ignore unavailable storage
+    }
   };
 
   const handleLogout = async () => {
@@ -1109,6 +1151,15 @@ export function App() {
     } else if (!window.history.state && initialRoute.view === "home") {
       historyPort().replaceState({ view: "home" }, "/");
     }
+
+    // Repeat visit: start the catalog data now, in parallel with /api/auth/me.
+    let hasSessionHint = false;
+    try {
+      hasSessionHint = localStorage.getItem("samflix:authed") === "1";
+    } catch {
+      // Ignore unavailable storage
+    }
+    if (hasSessionHint && initialRoute.view === "home" && !home().featured) void refreshHome();
 
     fetch("/api/auth/me", { credentials: "same-origin" })
       .then(async (response) => {
@@ -1279,18 +1330,31 @@ export function App() {
       if (reqId !== infiniteRequestId) return;
       setInfinitePage(nextPage);
       setInfiniteHasMore(res.hasMore);
-      setInfiniteItems((prev) => {
-        const seen = new Set(prev.map((i) => `${i.mediaType}:${i.id}`));
-        const merged = [...prev];
-        for (const item of res.items) {
-          const k = `${item.mediaType}:${item.id}`;
-          if (!seen.has(k)) {
-            seen.add(k);
-            merged.push(item);
+      const appendItems = (batch: UnifiedTitle[]) => {
+        if (!batch.length) return;
+        setInfiniteItems((prev) => {
+          const seen = new Set(prev.map((i) => `${i.mediaType}:${i.id}`));
+          const merged = [...prev];
+          for (const item of batch) {
+            const k = `${item.mediaType}:${item.id}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              merged.push(item);
+            }
           }
+          return merged;
+        });
+      };
+      // Add the first page in small idle batches so the grid does not mount ~50 cards at once.
+      if (reset && res.items.length > 12) {
+        for (let i = 0; i < res.items.length; i += 12) {
+          const batch = res.items.slice(i, i + 12);
+          if (i === 0) appendItems(batch);
+          else enqueueIdle(() => appendItems(batch));
         }
-        return merged;
-      });
+      } else {
+        appendItems(res.items);
+      }
     } catch {
       if (reqId === infiniteRequestId) setInfiniteHasMore(false);
     } finally {
@@ -1419,23 +1483,23 @@ export function App() {
   });
 
   // Animate the splash logo into the topbar and fade the black background.
+  // Runs when only the hero and topbar are mounted; the card rows come later in
+  // idle tasks, so measuring here does not force a reflow of the whole catalog.
   createEffect(() => {
     if (!catalogReady() || splashExiting() || splashHidden()) return;
+    const logo = splashLogoRef;
+    const target = document.querySelector(".brand-logo") as HTMLElement | null;
+    if (logo && target) {
+      const a = logo.getBoundingClientRect();
+      const b = target.getBoundingClientRect();
+      const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+      const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+      const scale = a.height ? b.height / a.height : 1;
+      logo.style.setProperty("--boot-dx", `${dx}px`);
+      logo.style.setProperty("--boot-dy", `${dy}px`);
+      logo.style.setProperty("--boot-scale", `${scale}`);
+    }
     setSplashExiting(true);
-    requestAnimationFrame(() => {
-      const logo = splashLogoRef;
-      const target = document.querySelector(".brand-logo") as HTMLElement | null;
-      if (logo && target) {
-        const a = logo.getBoundingClientRect();
-        const b = target.getBoundingClientRect();
-        const dx = b.left + b.width / 2 - (a.left + a.width / 2);
-        const dy = b.top + b.height / 2 - (a.top + a.height / 2);
-        const scale = a.height ? b.height / a.height : 1;
-        logo.style.setProperty("--boot-dx", `${dx}px`);
-        logo.style.setProperty("--boot-dy", `${dy}px`);
-        logo.style.setProperty("--boot-scale", `${scale}`);
-      }
-    });
     window.setTimeout(() => setSplashHidden(true), 650);
   });
 
@@ -1445,7 +1509,9 @@ export function App() {
       when={authStatus() === "authenticated"}
       fallback={
         <Show when={authStatus() === "unauthenticated"}>
-          <LoginScreen onSuccess={handleAuthSuccess} />
+          <Suspense fallback={null}>
+            <LoginScreen onSuccess={handleAuthSuccess} />
+          </Suspense>
         </Show>
       }
     >
@@ -1454,24 +1520,28 @@ export function App() {
           VIEW -1: 404 NOT FOUND
           ======================= */}
       <Show when={view() === "notfound"}>
-        <NotFoundPage
-          onGoHome={navigateHomeFromNotFound}
-          onGoBack={() => {
-            if (window.history.length > 1) window.history.back();
-            else navigateHomeFromNotFound();
-          }}
-        />
+        <Suspense fallback={null}>
+          <NotFoundPage
+            onGoHome={navigateHomeFromNotFound}
+            onGoBack={() => {
+              if (window.history.length > 1) window.history.back();
+              else navigateHomeFromNotFound();
+            }}
+          />
+        </Suspense>
       </Show>
 
       {/* =======================
           VIEW 0: ADMIN DASHBOARD
           ======================= */}
       <Show when={view() === "admin" && authUser()?.isAdmin}>
-        <AdminDashboard
-          currentUser={authUser()!}
-          onBack={goHome}
-          onUnauthorized={() => clearSessionState()}
-        />
+        <Suspense fallback={null}>
+          <AdminDashboard
+            currentUser={authUser()!}
+            onBack={goHome}
+            onUnauthorized={() => clearSessionState()}
+          />
+        </Suspense>
       </Show>
 
       {/* =======================
@@ -1480,7 +1550,17 @@ export function App() {
       <Show when={view() === "home"}>
         <div class="hero-wrapper">
           <Show when={featured()?.backdropUrl || featured()?.posterUrl}>
-            {(src) => <img class="hero-bg" src={src()} alt={featured()?.title || ""} />}
+            {(src) => (
+              <img
+                class="hero-bg"
+                src={src()}
+                alt={featured()?.title || ""}
+                width="780"
+                height="439"
+                decoding="async"
+                fetchpriority="high"
+              />
+            )}
           </Show>
           <div class="hero-scrim-v" />
           <div class="hero-scrim-h" />
@@ -1488,7 +1568,7 @@ export function App() {
           <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
             <div class="topbar-left">
               <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="SAMFLIX">
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" width="500" height="153" />
               </button>
               <nav class="top-nav" aria-label="Navegação principal">
                 <For
@@ -1619,7 +1699,7 @@ export function App() {
               fallback={
                 <div class="hero-info">
                   <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
+                    <img src="/icon.svg" alt="" width="16" height="16" />
                     <span>SAMFLIX</span>
                   </div>
                   <h1 class="hero-title">{homeLoading() ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
@@ -1640,7 +1720,7 @@ export function App() {
               {(hero) => (
                 <div class="hero-info">
                   <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
+                    <img src="/icon.svg" alt="" width="16" height="16" />
                     <span>{hero().mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
                     <Show when={hero().imdbRating}>
                       <span class="hero-badge__rating">★ {hero().imdbRating}</span>
@@ -1651,7 +1731,9 @@ export function App() {
                     when={hero().logoUrl}
                     fallback={<h1 class="hero-title">{hero().title}</h1>}
                   >
-                    {(logo) => <img class="hero-logo" src={logo()} alt={hero().title} />}
+                    {(logo) => (
+                      <img class="hero-logo" src={logo()} alt={hero().title} width="420" height="132" decoding="async" />
+                    )}
                   </Show>
 
                   <div class="hero-meta">
@@ -1955,7 +2037,7 @@ export function App() {
                 onClick={goHome}
                 aria-label="SAMFLIX"
               >
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" width="500" height="153" />
               </button>
             </div>
 
@@ -2152,7 +2234,17 @@ export function App() {
                 onError={() => setVideoReady(false)}
               />
               <Show when={extras()?.titledBackdrop || item().backdropUrl || item().posterUrl}>
-                {(src) => <img class="nm-banner" classList={{ "is-hidden": videoReady() }} src={src()} alt="" />}
+                {(src) => (
+                  <img
+                    class="nm-banner"
+                    classList={{ "is-hidden": videoReady() }}
+                    src={src()}
+                    alt=""
+                    width="780"
+                    height="439"
+                    decoding="async"
+                  />
+                )}
               </Show>
               <div class="nm-gradient" />
               <div class="nm-controls" classList={{ idle: modalIdle() }}>
@@ -2161,7 +2253,9 @@ export function App() {
                     when={item().logoUrl}
                     fallback={<h2 class="nm-logo-text">{item().title}</h2>}
                   >
-                    {(logo) => <img class="nm-logo" src={logo()} alt={item().title} />}
+                    {(logo) => (
+                      <img class="nm-logo" src={logo()} alt={item().title} width="420" height="132" decoding="async" />
+                    )}
                   </Show>
                   <div class="nm-buttons">
                     <button
@@ -2388,7 +2482,10 @@ export function App() {
                                     <img
                                       src={src()}
                                       alt={`Episódio ${ep.episodeNumber}: ${ep.name}`}
+                                      width="320"
+                                      height="180"
                                       loading="lazy"
+                                      decoding="async"
                                     />
                                   )}
                                 </Show>
@@ -2447,32 +2544,34 @@ export function App() {
                   ? `T${selectedSeason()}:E${ep.episodeNumber} · ${ep.name}`
                   : item().yearLabel || stream().quality || "Original";
               return (
-                <Player
-                  settings={settings()}
-                  stream={stream()}
-                  streams={streams()}
-                  title={item().title}
-                  subtitle={subtitle}
-                  posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
-                  episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
-                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
-                  seasonNumber={selectedSeason()}
-                  malId={item().isAnime ? animeMalId() : null}
-                  cacheContext={{
-                    mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
-                    id: item().id,
-                    season: item().mediaType === "tv" ? selectedSeason() : undefined,
-                    episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
-                  }}
-                  onSelectStream={(nextStream) => setActivePlayer(nextStream)}
-                  onSelectEpisode={playEpisodeFromPlayer}
-                  onProgress={(ratio) => {
-                    const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
-                    recordWatch(item(), epLabel, ratio);
-                  }}
-                  onClose={closePlayer}
-                  onGoHome={goHome}
-                />
+                <Suspense fallback={null}>
+                  <Player
+                    settings={settings()}
+                    stream={stream()}
+                    streams={streams()}
+                    title={item().title}
+                    subtitle={subtitle}
+                    posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
+                    episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
+                    currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
+                    seasonNumber={selectedSeason()}
+                    malId={item().isAnime ? animeMalId() : null}
+                    cacheContext={{
+                      mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
+                      id: item().id,
+                      season: item().mediaType === "tv" ? selectedSeason() : undefined,
+                      episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
+                    }}
+                    onSelectStream={(nextStream) => setActivePlayer(nextStream)}
+                    onSelectEpisode={playEpisodeFromPlayer}
+                    onProgress={(ratio) => {
+                      const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
+                      recordWatch(item(), epLabel, ratio);
+                    }}
+                    onClose={closePlayer}
+                    onGoHome={goHome}
+                  />
+                </Suspense>
               );
             }}
           </Show>
@@ -2497,6 +2596,8 @@ export function App() {
           src="/logo.svg"
           alt="SAMFLIX"
           class="boot-splash__logo"
+          width="500"
+          height="153"
           decoding="async"
           loading="eager"
           ref={(el) => (splashLogoRef = el)}
