@@ -2419,8 +2419,20 @@
 }
 
 .catalog-main .carousel-track {
+  position: relative;
+  z-index: 1;
   padding: 118px 64px 200px;
   margin: -114px -64px -192px;
+}
+
+.catalog-main .catalog-row {
+  position: relative;
+  z-index: 1;
+}
+
+.catalog-main .catalog-row:has(.card-slot.is-expanded),
+.catalog-main .carousel-track:has(.card-slot.is-expanded) {
+  z-index: 40;
 }
 
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
@@ -2439,7 +2451,7 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, .6);
   cursor: pointer;
 }
-.card-slot.is-expanded .nf-card { transform: scale(1.42) translateY(-15%); box-shadow: 0 14px 36px rgba(0, 0, 0, .92); }
+.card-slot.is-expanded .nf-card { transform: scale(1.42) translateY(-15%); box-shadow: 0 14px 36px rgba(0, 0, 0, .92); z-index: 100; pointer-events: auto; }
 .nf-card:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .nf-card--skeleton {
   height: 100%;

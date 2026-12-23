@@ -120,14 +120,14 @@ export function NetflixCard(props: NetflixCardProps) {
       ref={slotEl}
       class="card-slot"
       classList={{ "is-expanded": expanded() }}
-      onMouseEnter={handleEnter}
-      onMouseLeave={handleLeave}
     >
       <div
         class="nf-card nav-item"
         role="button"
         tabIndex={0}
         aria-label={props.item.title}
+        onMouseEnter={handleEnter}
+        onMouseLeave={handleLeave}
         onClick={(event) => {
           event.stopPropagation();
           props.onOpen();
