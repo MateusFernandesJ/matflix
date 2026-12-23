@@ -4,6 +4,7 @@
 /* waive 64: Spline Sans Mono used only for stream metadata, duration, and quality figures */
 @import "./tokens.css";
 @import "./base.css";
+@import "./fonts.css";
 
 .app-shell {
   min-height: 100vh;
@@ -2464,6 +2465,18 @@
 }
 .card-slot.is-expanded .nf-card { transform: scale(1.42) translateY(-15%); box-shadow: 0 14px 36px rgba(0, 0, 0, .92); z-index: 100; pointer-events: auto; }
 .nf-card:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.nf-card__open {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.nf-card__open:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
 .nf-card--skeleton {
   height: 100%;
   pointer-events: none;

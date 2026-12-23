@@ -4,5 +4,10 @@ import solid from "vite-plugin-solid";
 export default defineConfig({
   plugins: [solid()],
   base: "/",
-  build: { target: "es2022", cssCodeSplit: false },
+  build: {
+    target: "es2022",
+    cssCodeSplit: false,
+    sourcemap: true,
+    modulePreload: { polyfill: false },
+  },
 });

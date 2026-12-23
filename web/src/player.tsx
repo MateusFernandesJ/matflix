@@ -1,4 +1,4 @@
-import Hls from "hls.js";
+import type HlsType from "hls.js";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import {
   api,
@@ -149,7 +149,8 @@ export function Player(props: Props) {
   let trackEl!: HTMLDivElement;
   let volTrackEl!: HTMLDivElement;
   let barPlayBtn!: HTMLButtonElement;
-  let hlsInstance: Hls | null = null;
+  let hlsInstance: HlsType | null = null;
+  let attachSeq = 0;
   let hideTimer: number | undefined;
   let retries = 0;
   let pendingResume: number | null = null;
@@ -625,7 +626,8 @@ export function Player(props: Props) {
     scheduleHide();
   };
 
-  const attachVideoSource = (source: string) => {
+  const attachVideoSource = async (source: string) => {
+    const seq = ++attachSeq;
     if (hlsInstance) {
       hlsInstance.destroy();
       hlsInstance = null;
@@ -634,28 +636,38 @@ export function Player(props: Props) {
       source.includes("/stream/hls/") ||
       props.stream.mime_type.toLowerCase().includes("mpegurl") ||
       source.includes(".m3u8");
-    if (isHls && !video.canPlayType("application/vnd.apple.mpegurl") && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
-      hlsInstance = hls;
-      hls.loadSource(source);
-      hls.attachMedia(video);
-      // hls.js finishes attaching the media asynchronously. Calling play only
-      // immediately after attachMedia can be rejected before the manifest is
-      // ready, leaving anime playback stuck on the player screen.
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        playVideo();
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          if (retries < 3) retryPlayback(false);
-          else {
-            setBuffering(false);
-            setPlaying(false);
-            setErrorMsg("Falha ao reproduzir stream HLS. Tente outra fonte.");
-          }
+    if (isHls && !video.canPlayType("application/vnd.apple.mpegurl")) {
+      try {
+        // hls.js é carregado sob demanda: só entra no bundle quando o stream é HLS.
+        const { default: Hls } = await import("hls.js");
+        if (seq !== attachSeq || !video) return;
+        if (Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+          hlsInstance = hls;
+          hls.loadSource(source);
+          hls.attachMedia(video);
+          // hls.js finishes attaching the media asynchronously. Calling play only
+          // immediately after attachMedia can be rejected before the manifest is
+          // ready, leaving anime playback stuck on the player screen.
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            playVideo();
+          });
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) {
+              if (retries < 3) retryPlayback(false);
+              else {
+                setBuffering(false);
+                setPlaying(false);
+                setErrorMsg("Falha ao reproduzir stream HLS. Tente outra fonte.");
+              }
+            }
+          });
+          return;
         }
-      });
-      return;
+      } catch {
+        // Falha ao carregar hls.js: cai para o src direto abaixo.
+      }
+      if (seq !== attachSeq || !video) return;
     }
     video.src = source;
     video.load();
@@ -1206,7 +1218,7 @@ export function Player(props: Props) {
               aria-label="Ir para início"
               onClick={() => props.onGoHome?.()}
             >
-              <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+              <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" width="500" height="153" />
             </button>
           </Show>
         </div>
@@ -1426,7 +1438,9 @@ export function Player(props: Props) {
                           when={next().thumbnailUrl || props.posterUrl}
                           fallback={<div class="next-ep-card__thumb next-ep-card__thumb--empty">{next().episodeNumber}</div>}
                         >
-                          {(src) => <img class="next-ep-card__thumb" src={src()} alt={next().name} />}
+                          {(src) => (
+                            <img class="next-ep-card__thumb" src={src()} alt={next().name} width="320" height="180" decoding="async" />
+                          )}
                         </Show>
                         <div class="next-ep-card__meta">
                           <strong>{next().episodeNumber} - {next().name}</strong>

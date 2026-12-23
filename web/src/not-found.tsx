@@ -21,7 +21,7 @@ export function NotFoundPage(props: NotFoundPageProps) {
             onClick={props.onGoHome}
             aria-label="Voltar ao SAMFLIX"
           >
-            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" width="500" height="153" />
           </button>
         </div>
       </header>
