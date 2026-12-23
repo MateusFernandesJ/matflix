@@ -2218,6 +2218,14 @@
   margin: -114px -64px -192px;
 }
 
+/* Lazy zones keep one hidden card slot so the row keeps its height before mount. */
+.carousel-track.is-lazy::before,
+.netflix-grid.is-lazy::before {
+  content: "";
+  aspect-ratio: 16 / 9;
+  visibility: hidden;
+}
+
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
 

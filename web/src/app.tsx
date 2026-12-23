@@ -23,7 +23,7 @@ import {
   type UnifiedTitle,
   type WatchEntry,
 } from "./catalog";
-import { NetflixCard, ageColor, ageTextColor } from "./cards";
+import { LazyZone, NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
   CheckIcon,
@@ -1487,20 +1487,29 @@ export function App() {
   // idle tasks, so measuring here does not force a reflow of the whole catalog.
   createEffect(() => {
     if (!catalogReady() || splashExiting() || splashHidden()) return;
-    const logo = splashLogoRef;
-    const target = document.querySelector(".brand-logo") as HTMLElement | null;
-    if (logo && target) {
-      const a = logo.getBoundingClientRect();
-      const b = target.getBoundingClientRect();
-      const dx = b.left + b.width / 2 - (a.left + a.width / 2);
-      const dy = b.top + b.height / 2 - (a.top + a.height / 2);
-      const scale = a.height ? b.height / a.height : 1;
-      logo.style.setProperty("--boot-dx", `${dx}px`);
-      logo.style.setProperty("--boot-dy", `${dy}px`);
-      logo.style.setProperty("--boot-scale", `${scale}`);
-    }
-    setSplashExiting(true);
-    window.setTimeout(() => setSplashHidden(true), 650);
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const logo = splashLogoRef;
+        const target = document.querySelector(".brand-logo") as HTMLElement | null;
+        if (logo && target) {
+          const a = logo.getBoundingClientRect();
+          const b = target.getBoundingClientRect();
+          const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+          const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+          const scale = a.height ? b.height / a.height : 1;
+          logo.style.setProperty("--boot-dx", `${dx}px`);
+          logo.style.setProperty("--boot-dy", `${dy}px`);
+          logo.style.setProperty("--boot-scale", `${scale}`);
+        }
+        setSplashExiting(true);
+        window.setTimeout(() => setSplashHidden(true), 650);
+      });
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    });
   });
 
   return (
@@ -1805,7 +1814,7 @@ export function App() {
                   </div>
                 }
               >
-                <div class="carousel-track no-scrollbar">
+                <LazyZone class="carousel-track no-scrollbar">
                   <For each={filterByNav(home().continueWatching)}>
                     {(item) => (
                       <NetflixCard
@@ -1819,7 +1828,7 @@ export function App() {
                       />
                     )}
                   </For>
-                </div>
+                </LazyZone>
               </Show>
             </section>
           </Show>
@@ -1845,20 +1854,21 @@ export function App() {
                   </div>
                 }
               >
-                <div class="netflix-grid">
+                <LazyZone class="netflix-grid">
                   <For each={filterByNav(home().myList)}>
                     {(item) => (
                       <NetflixCard
                         item={item}
                         tmdbToken={settings().tmdbToken}
                         inMyList={isInMyList(item)}
+                        imgSizes="(max-width: 600px) 45vw, 280px"
                         onOpen={() => openDetail(item)}
                         onPlay={() => openDetail(item, true)}
                         onToggleList={() => toggleMyList(item)}
                       />
                     )}
                   </For>
-                </div>
+                </LazyZone>
               </Show>
             </section>
           </Show>
@@ -1920,7 +1930,7 @@ export function App() {
                       </div>
                     }
                   >
-                    <div class="carousel-track no-scrollbar">
+                    <LazyZone class="carousel-track no-scrollbar">
                       <For each={filterByNav(row.items)}>
                         {(item) => (
                           <NetflixCard
@@ -1933,7 +1943,7 @@ export function App() {
                           />
                         )}
                       </For>
-                    </div>
+                    </LazyZone>
                   </Show>
                 </section>
               </Show>
@@ -1947,13 +1957,14 @@ export function App() {
                 <h2 class="catalog-row__title">{infiniteSectionTitle()}</h2>
               </div>
 
-              <div class="netflix-grid">
+              <LazyZone class="netflix-grid">
                 <For each={infiniteItems()}>
                   {(item) => (
                     <NetflixCard
                       item={item}
                       tmdbToken={settings().tmdbToken}
                       inMyList={isInMyList(item)}
+                      imgSizes="(max-width: 600px) 45vw, 280px"
                       onOpen={() => openDetail(item)}
                       onPlay={() => openDetail(item, true)}
                       onToggleList={() => toggleMyList(item)}
@@ -1970,7 +1981,7 @@ export function App() {
                     )}
                   </For>
                 </Show>
-              </div>
+              </LazyZone>
 
               <div
                 ref={(el) => {

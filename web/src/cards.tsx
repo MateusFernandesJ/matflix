@@ -1,4 +1,35 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+
+/**
+ * Renders its children only when the container gets close to the viewport.
+ * Off-screen rows and grids keep their height (placeholder cell via .is-lazy)
+ * without creating hundreds of cards during the first paint.
+ */
+export function LazyZone(props: { class?: string; rootMargin?: string; children: JSX.Element }) {
+  const [visible, setVisible] = createSignal(false);
+  let el!: HTMLDivElement;
+  onMount(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        setVisible(true);
+      },
+      { rootMargin: props.rootMargin ?? "240px 0px" },
+    );
+    observer.observe(el);
+    onCleanup(() => observer.disconnect());
+  });
+  return (
+    <div ref={el} class={props.class} classList={{ "is-lazy": !visible() }}>
+      <Show when={visible()}>{props.children}</Show>
+    </div>
+  );
+}
 import { fetchTitledBackdrop, fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
 import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
 
@@ -50,6 +81,7 @@ type NetflixCardProps = {
   tmdbToken: string;
   showProgress?: boolean;
   inMyList?: boolean;
+  imgSizes?: string;
   onOpen: () => void;
   onPlay?: () => void;
   onToggleList?: () => void;
@@ -89,7 +121,7 @@ export function NetflixCard(props: NetflixCardProps) {
     const url = backdrop();
     if (!url || !/\/t\/p\/[^/]+\//.test(url)) return undefined;
     const base = url.replace(/\/t\/p\/[^/]+\//, "/t/p/");
-    return `${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w`;
+    return `${base.replace("/t/p/", "/t/p/w185/")} 185w, ${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w`;
   };
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {
@@ -185,7 +217,7 @@ export function NetflixCard(props: NetflixCardProps) {
                 class="backdrop"
                 src={src()}
                 srcset={cardSrcSet()}
-                sizes="(max-width: 600px) 45vw, 190px"
+                sizes={props.imgSizes ?? "(max-width: 600px) 45vw, 175px"}
                 alt={props.item.title}
                 width="342"
                 height="192"

@@ -853,7 +853,6 @@ export async function resolveCatalogTitle(
 
   const unified = mapDetail(detailRaw, mediaType);
   preloadImage(unified.backdropUrl);
-  preloadImage(unified.posterUrl);
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
