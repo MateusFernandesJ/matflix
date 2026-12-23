@@ -75,6 +75,8 @@ pub struct AnimeMeta {
     pub mal_id: Option<i64>,
     pub anilist_id: Option<i64>,
     pub episode_count: Option<u32>,
+    #[serde(default)]
+    pub titles: Vec<String>,
     #[serde(skip_serializing)]
     pub cached_at: u64,
 }
@@ -474,9 +476,12 @@ fn extract_u32_field(haystack: &str, prefix: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
-async fn resolve_anilist_fallback(http: &Client, query: &str) -> Option<(i64, i64, Option<u32>)> {
+async fn resolve_anilist_fallback(
+    http: &Client,
+    query: &str,
+) -> Option<(i64, i64, Option<u32>, Vec<String>)> {
     let payload = serde_json::json!({
-        "query": "query ($s: String) { Media(search: $s, type: ANIME, sort: POPULARITY_DESC) { id idMal episodes } }",
+        "query": "query ($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME, sort: SEARCH_MATCH) { id idMal episodes title { english romaji native } } } }",
         "variables": { "s": query }
     });
     let resp = http
@@ -490,14 +495,33 @@ async fn resolve_anilist_fallback(http: &Client, query: &str) -> Option<(i64, i6
         return None;
     }
     let val: serde_json::Value = resp.json().await.ok()?;
-    let media = val.get("data")?.get("Media")?;
+    let media = val
+        .get("data")?
+        .get("Page")?
+        .get("media")?
+        .as_array()?
+        .first()?;
     let id = media.get("id")?.as_i64()?;
     let mal_id = media.get("idMal").and_then(|v| v.as_i64())?;
     let eps = media
         .get("episodes")
         .and_then(|v| v.as_u64())
         .map(|n| n as u32);
-    Some((id, mal_id, eps))
+    let mut titles = Vec::new();
+    for field in ["english", "romaji", "native"] {
+        if let Some(title) = media
+            .get("title")
+            .and_then(|v| v.get(field))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if !titles.iter().any(|known: &String| known.eq_ignore_ascii_case(title)) {
+                titles.push(title.to_string());
+            }
+        }
+    }
+    Some((id, mal_id, eps, titles))
 }
 
 pub async fn resolve_anime_meta(
@@ -507,7 +531,7 @@ pub async fn resolve_anime_meta(
     tmdb_id: Option<i64>,
 ) -> AnimeMeta {
     let clean_q = query.trim();
-    let cache_key = format!("{}:{}", tmdb_id.unwrap_or(0), clean_q.to_lowercase());
+    let cache_key = format!("anime-meta-v2:{}:{}", tmdb_id.unwrap_or(0), clean_q.to_lowercase());
     if let Some(cached) = store.get_meta(&cache_key).await {
         return cached;
     }
@@ -516,6 +540,7 @@ pub async fn resolve_anime_meta(
     let mut mal_id: Option<i64> = None;
     let mut anilist_id: Option<i64> = None;
     let mut episode_count: Option<u32> = None;
+    let mut titles = Vec::new();
 
     if !clean_q.is_empty() {
         let search_url = format!("https://miruro.cx/search?q={}", url_encode(clean_q));
@@ -560,11 +585,12 @@ pub async fn resolve_anime_meta(
         }
     }
 
-    if mal_id.is_none() && !clean_q.is_empty() {
-        if let Some((al_id, m_id, eps)) = resolve_anilist_fallback(http, clean_q).await {
+    if (mal_id.is_none() || titles.is_empty()) && !clean_q.is_empty() {
+        if let Some((al_id, m_id, eps, canonical_titles)) = resolve_anilist_fallback(http, clean_q).await {
             anilist_id = anilist_id.or(Some(al_id));
             mal_id = Some(m_id);
             episode_count = episode_count.or(eps);
+            titles = canonical_titles;
         }
     }
 
@@ -573,6 +599,7 @@ pub async fn resolve_anime_meta(
         mal_id,
         anilist_id,
         episode_count,
+        titles,
         cached_at: now_secs(),
     };
     store.put_meta(cache_key, meta.clone()).await;
@@ -1273,48 +1300,13 @@ struct AnimesFhdStreamsResponse {
     streams: Vec<AnimesFhdStreamEntry>,
 }
 
-async fn animesfhd_search_terms(http: &Client, title: &str) -> Vec<String> {
+async fn animesfhd_search_terms(http: &Client, store: &ExtStore, title: &str) -> Vec<String> {
     let original = title.trim().to_string();
-    let mut terms: Vec<String> = Vec::new();
-    if title.trim().is_empty() || title.is_ascii() {
-        return vec![original];
+    if original.is_empty() {
+        return Vec::new();
     }
-
-    let payload = serde_json::json!({
-        "query": "query ($search: String) { Media(search: $search, type: ANIME) { title { romaji english native } } }",
-        "variables": { "search": title.trim() }
-    });
-    let Ok(response) = http
-        .post("https://graphql.anilist.co")
-        .timeout(Duration::from_secs(4))
-        .json(&payload)
-        .send()
-        .await
-    else {
-        return vec![original];
-    };
-    if !response.status().is_success() {
-        return vec![original];
-    }
-    let Ok(value) = response.json::<serde_json::Value>().await else {
-        return vec![original];
-    };
-    let Some(titles) = value
-        .get("data")
-        .and_then(|data| data.get("Media"))
-        .and_then(|media| media.get("title"))
-    else {
-        return vec![original];
-    };
-    for field in ["english", "romaji", "native"] {
-        if let Some(value) = titles.get(field).and_then(|value| value.as_str()) {
-            if !value.trim().is_empty()
-                && !terms.iter().any(|term| term.eq_ignore_ascii_case(value))
-            {
-                terms.push(value.trim().to_string());
-            }
-        }
-    }
+    let meta = resolve_anime_meta(http, store, &original, None).await;
+    let mut terms = meta.titles;
     if !terms
         .iter()
         .any(|term| term.eq_ignore_ascii_case(&original))
@@ -1399,7 +1391,7 @@ async fn resolve_animesfhd(
     } else {
         "afhd-populares"
     };
-    let search_terms = animesfhd_search_terms(http, title).await;
+    let search_terms = animesfhd_search_terms(http, store, title).await;
     let mut metas = Vec::new();
     for term in &search_terms {
         let search_url = format!(

@@ -99,7 +99,38 @@ function searchKey(value: string | undefined): string {
     .trim();
 }
 
-/** Keep exact title matches ahead of broad TMDB multi-search matches. */
+function searchTokens(value: string | undefined): string[] {
+  return searchKey(value).split(" ").filter(Boolean);
+}
+
+function editDistance(a: string, b: string): number {
+  const previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = previous[0];
+    previous[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const above = previous[j];
+      previous[j] = a[i - 1] === b[j - 1]
+        ? diagonal
+        : Math.min(diagonal, previous[j - 1], above) + 1;
+      diagonal = above;
+    }
+  }
+  return previous[b.length];
+}
+
+function tokenMatchScore(queryToken: string, titleTokens: string[]): number {
+  return titleTokens.reduce((best, titleToken) => {
+    if (titleToken === queryToken || titleToken.includes(queryToken) || queryToken.includes(titleToken)) return 1;
+    if (queryToken.length >= 5 && titleToken.length >= 5) {
+      const distance = editDistance(queryToken, titleToken);
+      return Math.max(best, distance <= 2 ? 0.8 : 0);
+    }
+    return best;
+  }, 0);
+}
+
+/** Rank complete title matches above broad TMDB results and tolerate small typos. */
 function searchRank(item: UnifiedTitle, query: string, filter: SearchFilter): number {
   const q = searchKey(query);
   const title = searchKey(item.title);
@@ -108,9 +139,21 @@ function searchRank(item: UnifiedTitle, query: string, filter: SearchFilter): nu
   const exact = values.some((value) => value === q);
   const starts = values.some((value) => value.startsWith(q));
   const contains = values.some((value) => value.includes(q));
+  const queryTokens = searchTokens(query);
+  const tokenCoverage = Math.max(
+    ...values.map((value) => {
+      const tokens = searchTokens(value);
+      return queryTokens.length
+        ? queryTokens.reduce((sum, token) => sum + tokenMatchScore(token, tokens), 0) / queryTokens.length
+        : 0;
+    }),
+    0,
+  );
+  const missingTokens = Math.max(0, queryTokens.length - Math.round(tokenCoverage * queryTokens.length));
   const typePenalty = filter === "tv" && item.mediaType !== "tv" || filter === "movie" && item.mediaType !== "movie" ? 20 : 0;
   const animePenalty = filter === "anime" && !item.isAnime ? 100 : 0;
-  return (exact ? 0 : starts ? 10 : contains ? 20 : 40) + typePenalty + animePenalty;
+  const titlePenalty = exact ? 0 : tokenCoverage >= 0.99 ? 4 : starts ? 10 : contains ? 20 : 40;
+  return titlePenalty + missingTokens * 35 + Math.round((1 - tokenCoverage) * 10) + typePenalty + animePenalty;
 }
 
 // All external APIs are called through same-origin worker proxies (keys stay on the server).
@@ -119,6 +162,25 @@ const TMDB_IMG = "https://image.tmdb.org/t/p";
 const FANART_BASE = "/api/fanart";
 const OMDB_BASE = "/api/omdb";
 const TVMAZE_BASE = "/api/tvmaze";
+
+async function fetchAnimeCanonicalTitle(query: string): Promise<string | null> {
+  const normalized = query.replace(/shipudden/gi, "shippuden").trim();
+  try {
+    const response = await fetch(`/api/anime/resolve?q=${encodeURIComponent(normalized)}`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(response);
+    if (!response.ok) return null;
+    const data = (await response.json()) as { titles?: unknown };
+    const titles = Array.isArray(data.titles)
+      ? data.titles.filter((title): title is string => typeof title === "string" && title.trim().length > 0)
+      : [];
+    return titles[0] || normalized;
+  } catch {
+    return normalized !== query.trim() ? normalized : null;
+  }
+}
 
 const CACHE_PREFIX = "samflix:cache:v1:";
 const TTL = {
@@ -811,16 +873,26 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
     }
   } else {
     const path = filter === "all" || filter === "anime" ? "/search/multi" : `/search/${filter}`;
-    const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(
-      path,
-      { query: q, include_adult: "false" },
-      keys.tmdbToken,
+    const canonicalQuery = filter === "anime" ? await fetchAnimeCanonicalTitle(q) : null;
+    const queries = Array.from(new Set([q, canonicalQuery].filter((value): value is string => Boolean(value?.trim()))));
+    const responses = await Promise.all(
+      queries.map((query) => tmdbFetch<{ results: TmdbSummaryRaw[] }>(
+        path,
+        { query, include_adult: "false" },
+        keys.tmdbToken,
+      )),
     );
-    rows = (data.results || [])
+    const seen = new Set<string>();
+    rows = responses
+      .flatMap((data) => data.results || [])
       .map((raw) => mapSummary(raw, filter === "all" || filter === "anime" ? undefined : filter))
-      .filter((item): item is UnifiedTitle => Boolean(item));
+      .filter((item): item is UnifiedTitle => {
+        if (!item || seen.has(`${item.mediaType}:${item.id}`)) return false;
+        seen.add(`${item.mediaType}:${item.id}`);
+        return true;
+      });
     if (filter === "anime") rows = rows.filter((item) => item.isAnime);
-    rows.sort((a, b) => searchRank(a, q, filter) - searchRank(b, q, filter));
+    rows.sort((a, b) => searchRank(a, canonicalQuery || q, filter) - searchRank(b, canonicalQuery || q, filter));
   }
 
   writeCache(cacheKey, rows, TTL.search);
