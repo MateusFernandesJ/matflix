@@ -2426,20 +2426,13 @@
 
 .catalog-main .carousel-track {
   position: relative;
-  z-index: 1;
-  padding: 118px 64px 200px;
-  margin: -114px -64px -192px;
+  z-index: -1;
+  pointer-events: none;
+  padding: 44px 64px 200px;
+  margin: -40px -64px -192px;
 }
 
-.catalog-main .catalog-row {
-  position: relative;
-  z-index: 1;
-}
-
-.catalog-main .catalog-row:has(.card-slot.is-expanded),
-.catalog-main .carousel-track:has(.card-slot.is-expanded) {
-  z-index: 40;
-}
+.catalog-main .carousel-track > .card-slot { pointer-events: auto; }
 
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
