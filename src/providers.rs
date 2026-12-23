@@ -1273,6 +1273,57 @@ struct AnimesFhdStreamsResponse {
     streams: Vec<AnimesFhdStreamEntry>,
 }
 
+async fn animesfhd_search_terms(http: &Client, title: &str) -> Vec<String> {
+    let original = title.trim().to_string();
+    let mut terms: Vec<String> = Vec::new();
+    if title.trim().is_empty() || title.is_ascii() {
+        return vec![original];
+    }
+
+    let payload = serde_json::json!({
+        "query": "query ($search: String) { Media(search: $search, type: ANIME) { title { romaji english native } } }",
+        "variables": { "search": title.trim() }
+    });
+    let Ok(response) = http
+        .post("https://graphql.anilist.co")
+        .timeout(Duration::from_secs(4))
+        .json(&payload)
+        .send()
+        .await
+    else {
+        return vec![original];
+    };
+    if !response.status().is_success() {
+        return vec![original];
+    }
+    let Ok(value) = response.json::<serde_json::Value>().await else {
+        return vec![original];
+    };
+    let Some(titles) = value
+        .get("data")
+        .and_then(|data| data.get("Media"))
+        .and_then(|media| media.get("title"))
+    else {
+        return vec![original];
+    };
+    for field in ["english", "romaji", "native"] {
+        if let Some(value) = titles.get(field).and_then(|value| value.as_str()) {
+            if !value.trim().is_empty()
+                && !terms.iter().any(|term| term.eq_ignore_ascii_case(value))
+            {
+                terms.push(value.trim().to_string());
+            }
+        }
+    }
+    if !terms
+        .iter()
+        .any(|term| term.eq_ignore_ascii_case(&original))
+    {
+        terms.push(original);
+    }
+    terms
+}
+
 fn animesfhd_base(manifest: &str) -> String {
     manifest
         .trim()
@@ -1324,32 +1375,34 @@ async fn resolve_animesfhd(
     } else {
         "afhd-populares"
     };
-    let search_url = format!(
-        "{base}/catalog/{resource}/{catalog}/search={}.json",
-        url_encode(title.trim())
-    );
-    let metas = http
-        .get(search_url)
-        .timeout(Duration::from_secs(6))
-        .send()
-        .await
-        .map_err(|e| format!("catalog request: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("catalog status: {e}"))?
-        .json::<AnimesFhdCatalogResponse>()
-        .await
-        .map_err(|e| format!("catalog json: {e}"))?
-        .metas;
-    let first_name = metas
-        .first()
-        .ok_or("AnimesFHD returned no catalog results")?
-        .name
-        .clone();
+    let mut metas = Vec::new();
+    for term in animesfhd_search_terms(http, title).await {
+        let search_url = format!(
+            "{base}/catalog/{resource}/{catalog}/search={}.json",
+            url_encode(&term)
+        );
+        let response = http
+            .get(search_url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .map_err(|e| format!("catalog request: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("catalog status: {e}"))?
+            .json::<AnimesFhdCatalogResponse>()
+            .await
+            .map_err(|e| format!("catalog json: {e}"))?;
+        metas.extend(response.metas);
+    }
+    let mut seen = std::collections::HashSet::new();
     let selected: Vec<AnimesFhdMetaItem> = metas
         .into_iter()
-        .filter(|item| item.name == first_name || item.name == format!("{} (Dublado)", first_name))
-        .take(4)
+        .filter(|item| seen.insert(item.id.clone()))
+        .take(8)
         .collect();
+    if selected.is_empty() {
+        return Err("AnimesFHD returned no catalog results".into());
+    }
 
     let candidates: Vec<(String, String)> = if is_movie {
         selected
