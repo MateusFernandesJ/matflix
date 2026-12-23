@@ -294,6 +294,11 @@ export function NetflixCard(props: NetflixCardProps) {
 
           <div class="media-gradient" />
 
+          <Show when={props.item.isAnime}>
+            <div class="anime-card-title-shade" aria-hidden="true" />
+            <div class="anime-card-title">{props.item.title}</div>
+          </Show>
+
           <Show when={props.showProgress && progressPct() > 0}>
             <div class="poster-card__progress">
               <div style={{ transform: `scaleX(${progressPct() / 100})` }} />
