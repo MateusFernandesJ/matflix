@@ -544,9 +544,9 @@ export function AdminDashboard(props: AdminDashboardProps) {
             type="button"
             class="brand-btn focusable"
             onClick={props.onBack}
-            aria-label="Voltar ao catálogo SAMFLIX"
+            aria-label="Voltar ao catálogo MSflix"
           >
-            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" width="500" height="153" />
+            <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="153" />
           </button>
           <span class="admin-head-title">Painel Admin</span>
         </div>

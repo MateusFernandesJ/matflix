@@ -1,7 +1,7 @@
 {
-  "name": "SAMFLIX",
-  "short_name": "SAMFLIX",
-  "description": "SAMFLIX — catálogo privado de filmes, séries e animes com player próprio.",
+  "name": "MSflix",
+  "short_name": "MSflix",
+  "description": "MSflix — catálogo privado de filmes, séries e animes com player próprio.",
   "lang": "pt-BR",
   "dir": "ltr",
   "start_url": "/",

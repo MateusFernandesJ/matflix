@@ -1,4 +1,4 @@
-# SAMFLIX — https://filme.ascenda.digital
+# MSflix — https://filme.ascenda.digital
 User-agent: *
 Allow: /
 Disallow: /api/
