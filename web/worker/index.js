@@ -1279,9 +1279,36 @@ function handleAdminCosts(env) {
   });
 }
 
-async function handleAdminLogs(env) {
-  if (!env.AUTH_KV) return jsonResponse({ logs: [] });
-  const raw = await env.AUTH_KV.get("admin:logs");
+function logText(entry) {
+  return [entry.event, entry.provider, entry.content_type, entry.title, entry.user, entry.query, entry.detail, entry.path]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function filterAdminLogs(logs, url) {
+  const params = url.searchParams;
+  const user = (params.get("user") || "").trim().toLowerCase();
+  const event = (params.get("event") || "").trim().toLowerCase();
+  const provider = (params.get("provider") || "").trim().toLowerCase();
+  const contentType = (params.get("content_type") || "").trim().toLowerCase();
+  const level = (params.get("level") || "").trim().toLowerCase();
+  const text = (params.get("q") || "").trim().toLowerCase();
+  const filtered = logs.filter((entry) => {
+    if (user && String(entry.user || "").toLowerCase() !== user) return false;
+    if (event && String(entry.event || "").toLowerCase() !== event) return false;
+    if (provider && String(entry.provider || "").toLowerCase() !== provider) return false;
+    if (contentType && String(entry.content_type || "").toLowerCase() !== contentType) return false;
+    if (level && String(entry.level || "info").toLowerCase() !== level) return false;
+    if (text && !logText(entry).includes(text)) return false;
+    return true;
+  });
+  const limit = Math.min(Math.max(Number(params.get("limit") || 500), 1), 500);
+  return filtered.slice(0, limit);
+}
+
+async function handleAdminLogs(env, url) {
+  const raw = env.AUTH_KV ? await env.AUTH_KV.get("admin:logs") : null;
   let logs = [];
   if (raw) {
     try {
@@ -1291,7 +1318,28 @@ async function handleAdminLogs(env) {
       // Ignore malformed log store
     }
   }
-  return jsonResponse({ logs: logs.slice().reverse() });
+  const pending = pendingLogs.slice();
+  const seen = new Set();
+  const combined = [...pending.reverse(), ...logs.slice().reverse()].filter((entry) => {
+    const key = `${entry.ts}|${entry.method}|${entry.path}|${entry.user || ""}|${entry.status}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const visible = filterAdminLogs(combined, url);
+  const values = (field) => [...new Set(combined.map((entry) => entry[field]).filter(Boolean))].sort();
+  return jsonResponse({
+    logs: visible,
+    count: visible.length,
+    total: combined.length,
+    filters: {
+      users: values("user"),
+      events: values("event"),
+      providers: values("provider"),
+      content_types: values("content_type"),
+      levels: values("level"),
+    },
+  });
 }
 
 async function handleAdminLogsClear(env) {
@@ -1362,7 +1410,7 @@ async function handleAdminApi(request, env, url) {
     return handleAdminCosts(env);
   }
   if (path === "/api/admin/logs") {
-    if (request.method === "GET") return handleAdminLogs(env);
+    if (request.method === "GET") return handleAdminLogs(env, url);
     if (request.method === "DELETE") return handleAdminLogsClear(env);
     return methodNotAllowed("GET, DELETE");
   }
@@ -1445,8 +1493,11 @@ export async function handleRequest(request, env, ctx) {
 
   if (url.pathname.startsWith("/api/")) {
     const cacheStatus = response.headers.get("x-cache-status");
+    const playContext = playbackLogContext(url);
     const entry = {
       ts: new Date().toISOString(),
+      level: playContext?.level || (response.status >= 500 ? "error" : response.status >= 400 ? "warn" : "info"),
+      event: playContext?.event || "api_request",
       method: request.method,
       path: url.pathname + url.search,
       status: response.status,
@@ -1454,11 +1505,18 @@ export async function handleRequest(request, env, ctx) {
       ip: clientIp(request),
       user: null,
       cache: cacheStatus || null,
+      provider: playContext?.provider || null,
+      content_type: playContext?.content_type || null,
+      title: playContext?.title || null,
+      query: playContext?.query || null,
+      detail: response.status >= 400 ? `HTTP ${response.status}` : null,
     };
     if (shouldPersistLog(entry)) {
       const persistLog = async () => {
         try {
-          const flushNow = !logFlushInFlight && Date.now() - lastLogFlushAt >= LOG_FLUSH_INTERVAL_MS;
+          const flushNow =
+            !logFlushInFlight &&
+            (entry.event === "play_attempt" || Date.now() - lastLogFlushAt >= LOG_FLUSH_INTERVAL_MS);
           if (flushNow) {
             logFlushInFlight = true;
             lastLogFlushAt = Date.now();
@@ -1495,11 +1553,32 @@ export async function handleRequest(request, env, ctx) {
 
 function shouldPersistLog(entry) {
   const path = entry.path.split("?")[0];
+  if (entry.event === "play_attempt") return true;
   if (path === "/api/admin" || path.startsWith("/api/admin/")) return true;
   if (entry.status >= 500 || entry.status === 403 || entry.status === 429) return true;
   if (path === "/api/auth/login" && entry.status === 200) return true;
   if (path === "/api/auth/logout") return true;
   return false;
+}
+
+function playbackLogContext(url) {
+  const path = url.pathname;
+  if (!path.includes("/streams")) return null;
+  const anime = url.searchParams.get("anime") === "1" || path.includes("/anime/");
+  const title = (url.searchParams.get("title") || "").trim().slice(0, 160);
+  const query = new URLSearchParams();
+  for (const key of ["season", "episode", "module", "lesson", "chapter", "anime", "tmdb_id", "imdb_id"]) {
+    const value = url.searchParams.get(key);
+    if (value) query.set(key, value.slice(0, 80));
+  }
+  return {
+    event: "play_attempt",
+    level: "info",
+    provider: "fenix",
+    content_type: anime ? "anime" : path.includes("/movies/") ? "movie" : "series",
+    title: title || null,
+    query: query.toString() || null,
+  };
 }
 
 async function flushPendingLogs(env) {

@@ -469,6 +469,12 @@ describe("proxies autenticados", () => {
     assert.equal(cacheFill.status, 200);
     assert.equal(fetchCalls.at(-1).url, "https://fenix.example/api/cache/fill/tok123");
     assert.equal(fetchCalls.at(-1).headers.get("x-fenix-user"), "mateus");
+
+    const logs = await authed(env, "/api/admin/logs?user=mateus&content_type=movie");
+    assert.equal(logs.status, 200);
+    const payload = await logs.json();
+    assert.ok(payload.logs.some((entry) => entry.event === "play_attempt" && entry.title === null));
+    assert.ok(payload.filters.events.includes("play_attempt"));
   });
 
   test("trailer: proxy autenticado com Range e validação do id", async () => {

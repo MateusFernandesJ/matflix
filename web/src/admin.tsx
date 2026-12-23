@@ -1,5 +1,5 @@
 import "./styles/admin.css";
-import { For, Show, createSignal, onMount } from "solid-js";
+import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import { ArrowBackIcon, CloseIcon, PlusIcon, RetryIcon } from "./icons";
 import type { AuthUser } from "./login";
 
@@ -28,6 +28,16 @@ type AdminLog = {
   user: string | null;
   cache?: string | null;
 };
+
+type LogFilters = {
+  users?: string[];
+  events?: string[];
+  providers?: string[];
+  content_types?: string[];
+  levels?: string[];
+};
+
+type LogColumn = "time" | "level" | "event" | "content" | "provider" | "user" | "query" | "duration";
 
 type VpsMetrics = {
   host: string;
@@ -173,6 +183,34 @@ export function AdminDashboard(props: AdminDashboardProps) {
   const [logsLoading, setLogsLoading] = createSignal(false);
   const [logsError, setLogsError] = createSignal("");
   const [logsFilter, setLogsFilter] = createSignal<"all" | "errors">("all");
+  const [logUser, setLogUser] = createSignal("");
+  const [logEvent, setLogEvent] = createSignal("");
+  const [logProvider, setLogProvider] = createSignal("");
+  const [logContentType, setLogContentType] = createSignal("");
+  const [logLevel, setLogLevel] = createSignal("");
+  const [logSearch, setLogSearch] = createSignal("");
+  const [logOptions, setLogOptions] = createSignal<LogFilters>({});
+  const [logColumns, setLogColumns] = createSignal<Record<LogColumn, boolean>>({
+    time: true, level: true, event: true, content: true, provider: true, user: true, query: true, duration: true,
+  });
+
+  const filteredLogs = createMemo(() => {
+    const search = logSearch().trim().toLowerCase();
+    return logs().filter((l) => {
+      if (logsFilter() === "errors" && !((l.status || 0) >= 400 || l.level === "error" || l.level === "warn")) return false;
+      if (logUser() && (l.user || "") !== logUser()) return false;
+      if (logEvent() && (l.event || "") !== logEvent()) return false;
+      if (logProvider() && (l.provider || "") !== logProvider()) return false;
+      if (logContentType() && (l.content_type || "") !== logContentType()) return false;
+      if (logLevel() && (l.level || "info") !== logLevel()) return false;
+      if (search) {
+        const haystack = [l.event, l.provider, l.content_type, l.title, l.user, l.query, l.detail, l.path, l.method]
+          .filter(Boolean).join(" ").toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    });
+  });
 
   // Create user modal state
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -276,8 +314,11 @@ export function AdminDashboard(props: AdminDashboardProps) {
     setLogsLoading(true);
     setLogsError("");
     try {
-      const data = await fetchJson<{ logs: AdminLog[] }>("/api/admin/logs");
-      if (data) setLogs(data.logs || []);
+      const data = await fetchJson<{ logs: AdminLog[]; filters?: LogFilters }>("/api/admin/logs?limit=500");
+      if (data) {
+        setLogs(data.logs || []);
+        setLogOptions(data.filters || {});
+      }
     } catch (err) {
       setLogsError(err instanceof Error ? err.message : "Falha ao carregar logs.");
     } finally {
@@ -295,6 +336,20 @@ export function AdminDashboard(props: AdminDashboardProps) {
     } catch (err) {
       setLogsError(err instanceof Error ? err.message : "Falha ao limpar logs.");
     }
+  };
+
+  const clearLogFilters = () => {
+    setLogsFilter("all");
+    setLogUser("");
+    setLogEvent("");
+    setLogProvider("");
+    setLogContentType("");
+    setLogLevel("");
+    setLogSearch("");
+  };
+
+  const toggleLogColumn = (column: LogColumn) => {
+    setLogColumns((current) => ({ ...current, [column]: !current[column] }));
   };
 
   const refreshActiveTab = () => {
@@ -1074,7 +1129,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
               <div class="admin-costs-head">
                 <div>
                   <h2 class="admin-section__title">Logs de acesso e erros</h2>
-                  <p class="admin-muted">Últimas 500 requisições à API.</p>
+                  <p class="admin-muted">{filteredLogs().length} de {logs().length} eventos carregados.</p>
                 </div>
                 <div class="admin-intro__actions">
                   <select
@@ -1105,62 +1160,73 @@ export function AdminDashboard(props: AdminDashboardProps) {
                 </div>
               </div>
 
+              <div class="admin-log-filters" aria-label="Filtros de logs">
+                <input class="admin-input focusable" value={logSearch()} onInput={(e) => setLogSearch(e.currentTarget.value)} placeholder="Buscar texto, título ou rota" aria-label="Buscar nos logs" />
+                <select class="admin-select focusable" value={logUser()} onChange={(e) => setLogUser(e.currentTarget.value)} aria-label="Filtrar por usuário">
+                  <option value="">Todos os usuários</option>
+                  <For each={logOptions().users || []}>{(value) => <option value={value}>{value}</option>}</For>
+                </select>
+                <select class="admin-select focusable" value={logEvent()} onChange={(e) => setLogEvent(e.currentTarget.value)} aria-label="Filtrar por evento">
+                  <option value="">Todos os eventos</option>
+                  <For each={logOptions().events || []}>{(value) => <option value={value}>{value}</option>}</For>
+                </select>
+                <select class="admin-select focusable" value={logProvider()} onChange={(e) => setLogProvider(e.currentTarget.value)} aria-label="Filtrar por provider">
+                  <option value="">Todos os providers</option>
+                  <For each={logOptions().providers || []}>{(value) => <option value={value}>{value}</option>}</For>
+                </select>
+                <select class="admin-select focusable" value={logContentType()} onChange={(e) => setLogContentType(e.currentTarget.value)} aria-label="Filtrar por tipo de conteúdo">
+                  <option value="">Todos os conteúdos</option>
+                  <For each={logOptions().content_types || []}>{(value) => <option value={value}>{value}</option>}</For>
+                </select>
+                <select class="admin-select focusable" value={logLevel()} onChange={(e) => setLogLevel(e.currentTarget.value)} aria-label="Filtrar por nível">
+                  <option value="">Todos os níveis</option>
+                  <For each={logOptions().levels || []}>{(value) => <option value={value}>{value}</option>}</For>
+                </select>
+                <button type="button" class="btn btn--secondary btn--sm focusable" onClick={clearLogFilters}>Limpar filtros</button>
+                <details class="admin-log-columns">
+                  <summary class="admin-select">Escolher colunas</summary>
+                  <div class="admin-log-columns__menu">
+                    <For each={[["time", "Quando"], ["level", "Nível"], ["event", "Evento"], ["content", "Conteúdo"], ["provider", "Provider"], ["user", "Usuário"], ["query", "Consulta"], ["duration", "Duração"]] as [LogColumn, string][]}>
+                      {([column, label]) => <label><input type="checkbox" checked={logColumns()[column]} onChange={() => toggleLogColumn(column)} /> {label}</label>}
+                    </For>
+                  </div>
+                </details>
+              </div>
+
               <Show when={logsLoading() && logs().length === 0}>
                 <p class="admin-empty">Carregando logs...</p>
               </Show>
 
               <Show
-                when={
-                  (logsFilter() === "errors"
-                    ? logs().filter((l) => (l.status || 0) >= 400 || l.level === "error" || l.level === "warn")
-                    : logs()
-                  ).length > 0
-                }
+                when={filteredLogs().length > 0}
                 fallback={<p class="admin-empty">Nenhum log registrado.</p>}
               >
                 <div class="admin-table-wrap">
                   <table class="admin-table">
                     <thead>
                       <tr>
-                        <th>Quando</th>
-                        <th>Nível</th>
-                        <th>Evento</th>
-                        <th>Conteúdo</th>
-                        <th>Provider</th>
-                        <th>Usuário</th>
-                        <th>Consulta</th>
-                        <th class="admin-table__num">ms</th>
+                        <Show when={logColumns().time}><th>Quando</th></Show>
+                        <Show when={logColumns().level}><th>Nível</th></Show>
+                        <Show when={logColumns().event}><th>Evento</th></Show>
+                        <Show when={logColumns().content}><th>Conteúdo</th></Show>
+                        <Show when={logColumns().provider}><th>Provider</th></Show>
+                        <Show when={logColumns().user}><th>Usuário</th></Show>
+                        <Show when={logColumns().query}><th>Consulta</th></Show>
+                        <Show when={logColumns().duration}><th class="admin-table__num">ms</th></Show>
                       </tr>
                     </thead>
                     <tbody>
-                      <For
-                        each={
-                          logsFilter() === "errors"
-                            ? logs().filter((l) => (l.status || 0) >= 400 || l.level === "error" || l.level === "warn")
-                            : logs()
-                        }
-                      >
+                      <For each={filteredLogs()}>
                         {(l) => (
                           <tr>
-                            <td class="admin-mono admin-muted">{formatDate(l.ts)}</td>
-                            <td>
-                              <span class={`admin-pill ${l.level === "error" || l.level === "warn" || (l.status || 0) >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>
-                                {l.level || l.status || "info"}
-                              </span>
-                            </td>
-                            <td class="admin-mono">{l.event || l.method || "—"}</td>
-                            <td class="admin-muted">
-                              {l.content_type || l.path || "—"}
-                              <Show when={l.title}>
-                                <div class="admin-mono">{l.title}</div>
-                              </Show>
-                            </td>
-                            <td>{l.provider || "—"}</td>
-                            <td class="admin-mono">{l.user_hash || (l.user ? `@${l.user}` : "—")}</td>
-                            <td class="admin-muted" style={{ "max-width": "260px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} title={l.query || l.detail || ""}>
-                              {l.query || l.detail || l.cache || "—"}
-                            </td>
-                            <td class="admin-table__num admin-mono">{l.duration_ms ?? "—"}</td>
+                            <Show when={logColumns().time}><td class="admin-mono admin-muted">{formatDate(l.ts)}</td></Show>
+                            <Show when={logColumns().level}><td><span class={`admin-pill ${l.level === "error" || l.level === "warn" || (l.status || 0) >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>{l.level || l.status || "info"}</span></td></Show>
+                            <Show when={logColumns().event}><td class="admin-mono">{l.event || l.method || "—"}</td></Show>
+                            <Show when={logColumns().content}><td class="admin-muted">{l.content_type || l.path || "—"}<Show when={l.title}><div class="admin-mono">{l.title}</div></Show></td></Show>
+                            <Show when={logColumns().provider}><td>{l.provider || "—"}</td></Show>
+                            <Show when={logColumns().user}><td class="admin-mono">{l.user_hash || (l.user ? `@${l.user}` : "—")}</td></Show>
+                            <Show when={logColumns().query}><td class="admin-muted" style={{ "max-width": "260px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} title={l.query || l.detail || ""}>{l.query || l.detail || l.cache || "—"}</td></Show>
+                            <Show when={logColumns().duration}><td class="admin-table__num admin-mono">{l.duration_ms ?? "—"}</td></Show>
                           </tr>
                         )}
                       </For>
