@@ -182,6 +182,7 @@ export function NetflixCard(props: NetflixCardProps) {
                 type="button"
                 class="circle-btn play"
                 title="Assistir"
+                aria-label={`Assistir ${props.item.title}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   hoverVersion += 1;
@@ -223,6 +224,7 @@ export function NetflixCard(props: NetflixCardProps) {
               type="button"
               class="circle-btn more-btn"
               title="Mais informações"
+              aria-label={`Mais informações sobre ${props.item.title}`}
               onClick={(event) => {
                 event.stopPropagation();
                 props.onOpen();

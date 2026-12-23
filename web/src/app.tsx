@@ -779,10 +779,11 @@ export function App() {
           : Promise.resolve(null),
       ]);
 
+      // Cards and the hero already have enough data to open the detail/player.
+      // Keep that data usable when optional catalog enrichment is unavailable.
       if (!resolved) {
-        closeDetailStateOnly();
-        setView("notfound");
-        return null;
+        if (autoWatch) await handleWatch(item, opts?.preferredUnit);
+        return item;
       }
 
       if (animeMeta?.mal_id) {
@@ -850,11 +851,21 @@ export function App() {
       return resolved;
     } catch (error) {
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
+      // A transient TMDB/Fanart/OMDb failure must not make the hero/card appear dead.
+      // Playback can still use the title payload that came from the catalog.
+      if (autoWatch) await handleWatch(item, opts?.preferredUnit);
+      else setDetail(item);
       return null;
     } finally {
       setDetailLoading(false);
       if (!catalogReady()) setCatalogReady(true);
     }
+  };
+
+  const activateTitle = (event: MouseEvent, item: UnifiedTitle, autoWatch = false) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void openDetail(item, autoWatch);
   };
 
   const fetchContentStreams = async (
@@ -1770,7 +1781,8 @@ export function App() {
                     <button
                       type="button"
                       class="btn btn--primary nav-item focusable"
-                      onClick={() => openDetail(hero(), true)}
+                      aria-label={`Assistir ${hero().title}`}
+                      onClick={(event) => activateTitle(event, hero(), true)}
                     >
                       <PlayIcon size={22} />
                       <span>Assistir</span>
@@ -1778,7 +1790,8 @@ export function App() {
                     <button
                       type="button"
                       class="btn btn--secondary nav-item focusable"
-                      onClick={() => openDetail(hero(), false)}
+                      aria-label={`Mais informações sobre ${hero().title}`}
+                      onClick={(event) => activateTitle(event, hero())}
                     >
                       <InfoIcon size={20} />
                       <span>Mais informações</span>
