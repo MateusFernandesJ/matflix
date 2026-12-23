@@ -1617,8 +1617,8 @@ export function App() {
 
           <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
             <div class="topbar-left">
-              <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="SAMFLIX">
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
+              <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="MSflix">
+                <img src="/logo.svg" alt="MSflix" class="brand-logo" />
               </button>
               <nav class="top-nav" aria-label="Navegação principal">
                 <For
@@ -1760,7 +1760,7 @@ export function App() {
                 <div class="hero-info">
                   <div class="hero-badge">
                     <img src="/icon.svg" alt="" />
-                    <span>SAMFLIX</span>
+                    <span>MSflix</span>
                   </div>
                   <h1 class="hero-title">{homeLoading() ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
                   <p class="hero-overview">
@@ -2098,7 +2098,7 @@ export function App() {
               <a href="#" class="site-footer__link">Contact Us</a>
             </div>
           </div>
-          <p class="site-footer__copy">© 1997-2026 SAMFLIX, Inc.</p>
+          <p class="site-footer__copy">© 1997-2026 MSflix, Inc.</p>
         </footer>
       </Show>
 
@@ -2121,9 +2121,9 @@ export function App() {
                 type="button"
                 class="brand-btn nav-item focusable"
                 onClick={goHome}
-                aria-label="SAMFLIX"
+                aria-label="MSflix"
               >
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+                <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" />
               </button>
             </div>
 
@@ -2676,7 +2676,7 @@ export function App() {
         <div class="boot-splash__bg" />
         <img
           src="/logo.svg"
-          alt="SAMFLIX"
+          alt="MSflix"
           class="boot-splash__logo"
           decoding="async"
           loading="eager"

@@ -1190,7 +1190,7 @@ export function Player(props: Props) {
 
       <Show when={endTransition() === "episode"}>
         <div class="playback-finish playback-finish--episode" role="status" aria-live="polite">
-          <img src="/logo.svg" alt="SAMFLIX" class="playback-finish__logo" />
+          <img src="/logo.svg" alt="MSflix" class="playback-finish__logo" />
           <span class="player-spinner player-spinner--lg" aria-label="Carregando próximo episódio" />
         </div>
       </Show>
@@ -1218,7 +1218,7 @@ export function Player(props: Props) {
               aria-label="Ir para início"
               onClick={() => props.onGoHome?.()}
             >
-              <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" width="500" height="153" />
+              <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="153" />
             </button>
           </Show>
         </div>

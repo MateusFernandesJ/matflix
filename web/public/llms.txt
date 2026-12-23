@@ -1,10 +1,10 @@
-# SAMFLIX
+# MSflix
 
 > Catálogo privado de filmes, séries e animes com player próprio (HLS e streams diretos). O conteúdo do catálogo exige login.
 
 ## Site
 
-- Nome: SAMFLIX
+- Nome: MSflix
 - URL: https://filme.ascenda.digital/
 - Idioma: pt-BR
 - Interface: aplicativo web instalável (PWA) feito em SolidJS.

@@ -103,7 +103,7 @@ export function LoginScreen(props: LoginScreenProps) {
 
       <header class="login-header">
         <div class="login-header__inner">
-          <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" width="500" height="153" />
+          <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="153" />
         </div>
       </header>
 
@@ -112,7 +112,7 @@ export function LoginScreen(props: LoginScreenProps) {
           <h1 id="login-heading" class="login-card__title">
             Entrar
           </h1>
-          <p class="login-card__subtitle">Acesse o catálogo privado do SAMFLIX.</p>
+          <p class="login-card__subtitle">Acesse o catálogo privado do MSflix.</p>
 
           <Show when={error()}>
             <div class="login-error" role="alert">
