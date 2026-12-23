@@ -38,6 +38,7 @@ import {
   RetryIcon,
   SkipNextIcon,
   SpeedIcon,
+  ClockIcon,
   SubtitlesIcon,
   VolumeOffIcon,
   VolumeUpIcon,
@@ -182,6 +183,8 @@ export function Player(props: Props) {
   const [subConfigOpen, setSubConfigOpen] = createSignal(false);
   const [subStyle, setSubStyle] = createSignal<SubtitleStyle>(loadSubStyle());
   const [cacheStatus, setCacheStatus] = createSignal<"off" | "checking" | "origin" | "partial" | "hit">("off");
+  const [endingSoon, setEndingSoon] = createSignal(false);
+  const [endTransition, setEndTransition] = createSignal<"film" | "episode" | null>(null);
   let subsController: AbortController | undefined;
   let cacheLookupAbort: AbortController | undefined;
   let usingCacheSource = false;
@@ -297,6 +300,8 @@ export function Player(props: Props) {
     if (idx < 0 || idx + 1 >= eps.length) return null;
     return eps[idx + 1];
   });
+
+  const hasEpisodeFlow = createMemo(() => (props.episodes?.length ?? 0) > 0);
 
   const maxDuration = () => {
     if (video && Number.isFinite(video.duration) && video.duration > 0) return video.duration;
@@ -764,6 +769,8 @@ export function Player(props: Props) {
         lastExitFillKey = "";
         setErrorMsg("");
         setBuffering(true);
+        setEndingSoon(false);
+        setEndTransition(null);
 
         if (preserveTime !== null) {
           pendingResume = preserveTime;
@@ -979,7 +986,7 @@ export function Player(props: Props) {
     <div
       ref={rootEl}
       class="cinema-player"
-      classList={{ "cinema-player--idle": !showChrome() }}
+      classList={{ "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
       role="region"
       aria-label={`Player: ${props.title}`}
       onMouseMove={scheduleHide}
@@ -1045,14 +1052,28 @@ export function Player(props: Props) {
         onEnded={() => {
           setPlaying(false);
           saveLocalPosition();
+          triggerExitSaveAndFill(false);
           const next = nextEpisode();
-          if (next && props.onSelectEpisode) props.onSelectEpisode(next);
+          if (next && props.onSelectEpisode) {
+            setEndTransition("episode");
+            window.setTimeout(() => {
+              if (!isClosing) props.onSelectEpisode?.(next);
+            }, 1100);
+          } else {
+            setEndTransition("film");
+            window.setTimeout(() => {
+              if (!isClosing) props.onClose();
+            }, 1500);
+          }
         }}
         onTimeUpdate={() => {
           if (isClosing) return;
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
+            const d = maxDuration();
+            const remaining = d > 0 ? d - video.currentTime : Infinity;
+            setEndingSoon(remaining > 0.5 && remaining <= 10);
             if (Date.now() - lastSaveAt > 5000) {
               saveLocalPosition();
             }
@@ -1111,6 +1132,33 @@ export function Player(props: Props) {
       {/* Cinema Scrims */}
       <div class="cinema-player__scrim-top" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
       <div class="cinema-player__scrim-bottom" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
+
+      <Show when={endingSoon() && !endTransition()}>
+        <div class="playback-ending-soon" role="status" aria-live="polite">
+          <span class="playback-ending-soon__dot" aria-hidden="true" />
+          <span>{hasEpisodeFlow() ? "Próximo episódio em breve" : "O filme está terminando"}</span>
+          <strong>{Math.max(1, Math.ceil(maxDuration() - current()))}s</strong>
+        </div>
+      </Show>
+
+      <Show when={endTransition() === "film"}>
+        <div class="playback-finish playback-finish--film" role="status" aria-live="polite">
+          <div class="playback-finish__poster-wrap">
+            <Show when={props.posterUrl}>
+              {(poster) => <img class="playback-finish__poster" src={poster()} alt="" />}
+            </Show>
+          </div>
+          <div class="playback-finish__history-target"><ClockIcon size={30} /></div>
+          <span class="playback-finish__label">Adicionado ao histórico</span>
+        </div>
+      </Show>
+
+      <Show when={endTransition() === "episode"}>
+        <div class="playback-finish playback-finish--episode" role="status" aria-live="polite">
+          <img src="/logo.svg" alt="SAMFLIX" class="playback-finish__logo" />
+          <span class="player-spinner player-spinner--lg" aria-label="Carregando próximo episódio" />
+        </div>
+      </Show>
 
       {/* Top Bar */}
       <header class="player-top" classList={{ "is-hidden": !showChrome() }}>

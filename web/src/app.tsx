@@ -98,6 +98,9 @@ function loadSettings(): Settings {
 const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
   a.id === b.id && a.mediaType === b.mediaType;
 
+const isCompletedMovie = (entry: Pick<WatchEntry, "mediaType" | "progress">) =>
+  entry.mediaType === "movie" && (entry.progress ?? 0) >= 0.95;
+
 const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
   if (!streams.length) return streams[0];
   if (preferredStreamId) {
@@ -127,6 +130,7 @@ export function App() {
 
   const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>([]);
   const [myList, setMyList] = createSignal<ListEntry[]>([]);
+  const completedHistory = createMemo(() => watchHistory().filter(isCompletedMovie));
 
   // Home state
   const [home, setHome] = createSignal<HomeCatalog>({
@@ -294,7 +298,7 @@ export function App() {
     }
     setHome((prev) => ({
       ...prev,
-      continueWatching: next.map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel)),
+      continueWatching: next.filter((w) => !isCompletedMovie(w)).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel)),
     }));
   };
 
@@ -316,8 +320,9 @@ export function App() {
         fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
       ]);
 
-      const continueWatching: UnifiedTitle[] = watchHistory().length
-        ? watchHistory().slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
+      const activeWatches = watchHistory().filter((w) => !isCompletedMovie(w));
+      const continueWatching: UnifiedTitle[] = activeWatches.length
+        ? activeWatches.slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
         : trendingAll.slice(0, 10);
       const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
 
@@ -1783,6 +1788,32 @@ export function App() {
                   </For>
                 </div>
               </Show>
+            </section>
+          </Show>
+
+          <Show when={showRow("continue") && filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel))).length > 0}>
+            <section class="catalog-row" aria-label="Histórico">
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">Histórico</h2>
+                <div class="row-indicators" aria-hidden="true">
+                  <span class="is-active" />
+                  <span />
+                </div>
+              </div>
+              <div class="carousel-track no-scrollbar">
+                <For each={filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel)))}>
+                  {(item) => (
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
+                  )}
+                </For>
+              </div>
             </section>
           </Show>
 
