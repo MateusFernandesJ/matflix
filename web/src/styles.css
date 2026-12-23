@@ -2269,15 +2269,15 @@
 
 .anime-card-title-shade {
   position: absolute;
-  inset: 0 0 auto;
+  inset: auto 0 0;
   height: 25%;
-  background: linear-gradient(to bottom, rgba(0, 0, 0, .62), rgba(0, 0, 0, .2) 62%, transparent);
+  background: linear-gradient(to top, rgba(0, 0, 0, .82), rgba(0, 0, 0, .34) 62%, transparent);
   pointer-events: none;
   z-index: 4;
 }
 .anime-card-title {
   position: absolute;
-  top: 10px;
+  bottom: 10px;
   left: 12px;
   right: 12px;
   color: #fff;
