@@ -71,6 +71,7 @@ type Props = {
     episode: number;
     stream: Stream;
   }) => void;
+  onFilmFinished?: () => void;
   onClose: () => void;
   onGoHome?: () => void;
 };
@@ -1062,7 +1063,10 @@ export function Player(props: Props) {
           } else {
             setEndTransition("film");
             window.setTimeout(() => {
-              if (!isClosing) props.onClose();
+              if (!isClosing) {
+                props.onFilmFinished?.();
+                props.onClose();
+              }
             }, 1500);
           }
         }}

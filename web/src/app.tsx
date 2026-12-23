@@ -27,6 +27,7 @@ import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
   CheckIcon,
+  ClockIcon,
   CloseIcon,
   DropDownIcon,
   InfoIcon,
@@ -171,9 +172,11 @@ export function App() {
   const [videoReady, setVideoReady] = createSignal(false);
   const [modalIdle, setModalIdle] = createSignal(false);
   const [likedTitle, setLikedTitle] = createSignal(false);
+  const [recommendationsHighlight, setRecommendationsHighlight] = createSignal(false);
   let modalVideoEl: HTMLVideoElement | undefined;
   let modalBackdropEl: HTMLDivElement | undefined;
   let modalScrollTimer: number | undefined;
+  let recommendationsHighlightTimer: number | undefined;
 
   const handleModalScroll = () => {
     if (!modalBackdropEl) return;
@@ -496,6 +499,28 @@ export function App() {
     commitHistoryPush(historyPort(), { view: "home" }, "/");
     if (!home().featured) void refreshHome();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const openHistory = () => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
+    setNavFilter("all");
+    setView("home");
+    setNavStack(["home"]);
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    requestAnimationFrame(() => {
+      document.querySelector("#watch-history")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const focusRecommendations = () => {
+    window.clearTimeout(recommendationsHighlightTimer);
+    setRecommendationsHighlight(true);
+    requestAnimationFrame(() => {
+      document.querySelector(".detail-recommendations")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    recommendationsHighlightTimer = window.setTimeout(() => setRecommendationsHighlight(false), 1500);
   };
 
   const closePlayer = () => {
@@ -1573,6 +1598,16 @@ export function App() {
                 <SearchIcon size={22} />
               </button>
 
+              <button
+                type="button"
+                class="icon-btn nav-item focusable"
+                aria-label="Abrir histórico"
+                title="Histórico"
+                onClick={openHistory}
+              >
+                <ClockIcon size={22} />
+              </button>
+
               <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
@@ -1792,7 +1827,7 @@ export function App() {
           </Show>
 
           <Show when={showRow("continue") && filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel))).length > 0}>
-            <section class="catalog-row" aria-label="Histórico">
+            <section id="watch-history" class="catalog-row" aria-label="Histórico">
               <div class="catalog-row__head">
                 <h2 class="catalog-row__title">Histórico</h2>
                 <div class="row-indicators" aria-hidden="true">
@@ -2484,6 +2519,11 @@ export function App() {
                 </main>
               </Show>
 
+              <section
+                class="detail-recommendations"
+                classList={{ "detail-recommendations--highlight": recommendationsHighlight() }}
+                aria-label="Filmes recomendados"
+              >
               <h3 class="nm-section-title">Mais como este</h3>
               <Show
                 when={similarTitles().length > 0}
@@ -2504,6 +2544,7 @@ export function App() {
                   </For>
                 </div>
               </Show>
+              </section>
             </div>
           </div>
           </div>
@@ -2512,10 +2553,12 @@ export function App() {
       </Show>
 
       {/* Player Modal */}
-      <Show when={activePlayer()} keyed>
-        {(stream) => (
-          <Show when={detail()} keyed>
-            {(item) => {
+      <Show when={activePlayer()}>
+          <Show when={detail()}>
+              <>
+              {(() => {
+              const stream = activePlayer()!;
+              const item = detail()!;
               const ep = selectedEpisode();
               const subtitle =
                 item.mediaType === "tv" && ep
@@ -2558,13 +2601,14 @@ export function App() {
                       stream: info.stream,
                     });
                   }}
+                  onFilmFinished={focusRecommendations}
                   onClose={closePlayer}
                   onGoHome={goHome}
                 />
               );
-            }}
+              })()}
+              </>
           </Show>
-        )}
       </Show>
 
       {/* Settings Modal */}
