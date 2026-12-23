@@ -27,6 +27,7 @@ import {
 } from "./cache-client";
 import {
   ArrowBackIcon,
+  CheckIcon,
   EpisodesIcon,
   Forward10Icon,
   FullscreenExitIcon,
@@ -196,6 +197,19 @@ export function Player(props: Props) {
   let userPaused = false;
   let playIntent = 0;
   let isClosing = false;
+
+  const alignHistoryTarget = () => {
+    if (!rootEl) return;
+    const target = document.querySelector('[aria-label="Abrir histórico"]') as HTMLElement | null;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    rootEl.style.setProperty("--history-target-x", `${x}px`);
+    rootEl.style.setProperty("--history-target-y", `${y}px`);
+    rootEl.style.setProperty("--history-dx", `${x - window.innerWidth / 2}px`);
+    rootEl.style.setProperty("--history-dy", `${y - window.innerHeight / 2}px`);
+  };
 
   const allSubtitleTracks = createMemo(() => {
     const embedded = (props.stream.subtitles || []).map((t) => ({
@@ -1061,13 +1075,14 @@ export function Player(props: Props) {
               if (!isClosing) props.onSelectEpisode?.(next);
             }, 1100);
           } else {
+            alignHistoryTarget();
             setEndTransition("film");
             window.setTimeout(() => {
               if (!isClosing) {
                 props.onFilmFinished?.();
                 props.onClose();
               }
-            }, 1500);
+            }, 5200);
           }
         }}
         onTimeUpdate={() => {
@@ -1152,7 +1167,10 @@ export function Player(props: Props) {
               {(poster) => <img class="playback-finish__poster" src={poster()} alt="" />}
             </Show>
           </div>
-          <div class="playback-finish__history-target"><ClockIcon size={30} /></div>
+          <div class="playback-finish__history-target">
+            <ClockIcon size={34} />
+            <span class="playback-finish__complete"><CheckIcon size={26} /></span>
+          </div>
           <span class="playback-finish__label">Adicionado ao histórico</span>
         </div>
       </Show>

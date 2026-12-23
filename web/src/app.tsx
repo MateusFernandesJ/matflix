@@ -2554,50 +2554,48 @@ export function App() {
 
       {/* Player Modal */}
       <Show when={activePlayer()}>
+        {(stream) => (
           <Show when={detail()}>
-              <>
-              {(() => {
-              const stream = activePlayer()!;
-              const item = detail()!;
+            {(item) => {
               const ep = selectedEpisode();
               const subtitle =
-                item.mediaType === "tv" && ep
+                item().mediaType === "tv" && ep
                   ? `T${selectedSeason()}:E${ep.episodeNumber} · ${ep.name}`
-                  : item.yearLabel || stream.quality || "Original";
+                  : item().yearLabel || stream().quality || "Original";
               return (
                 <Player
                   settings={settings()}
                   user={authUser()?.user || ""}
-                  stream={stream}
+                  stream={stream()}
                   streams={streams()}
-                  isAnime={item.isAnime}
-                  title={item.title}
+                  isAnime={item().isAnime}
+                  title={item().title}
                   subtitle={subtitle}
-                  posterUrl={ep?.thumbnailUrl || item.backdropUrl || item.posterUrl}
-                  episodes={item.mediaType === "tv" ? seasonEpisodes() : []}
-                  currentEpisodeNumber={ep?.episodeNumber ?? (item.mediaType === "tv" ? 1 : undefined)}
+                  posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
+                  episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
+                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
                   seasonNumber={selectedSeason()}
-                  malId={item.isAnime ? animeMalId() : null}
+                  malId={item().isAnime ? animeMalId() : null}
                   cacheContext={{
-                    mediaType: item.isAnime ? "anime" : item.mediaType === "movie" ? "movie" : "series",
-                    id: item.id,
-                    season: item.mediaType === "tv" ? selectedSeason() : undefined,
-                    episode: item.mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
+                    mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
+                    id: item().id,
+                    season: item().mediaType === "tv" ? selectedSeason() : undefined,
+                    episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
                   }}
                   onSelectStream={(nextStream) => setActivePlayer(nextStream)}
                   onSelectEpisode={playEpisodeFromPlayer}
                   onExitSave={(info) => {
                     const epLabel =
-                      item.mediaType === "tv" && ep
+                      item().mediaType === "tv" && ep
                         ? `T${info.season || selectedSeason()}:E${info.episode || ep.episodeNumber}`
                         : undefined;
-                    recordWatch(item, {
+                    recordWatch(item(), {
                       episodeLabel: epLabel,
                       progress: info.progress,
                       positionSeconds: info.positionSeconds,
                       durationSeconds: info.durationSeconds,
-                      season: item.mediaType === "tv" ? (info.season || selectedSeason()) : undefined,
-                      episode: item.mediaType === "tv" ? (info.episode || ep?.episodeNumber) : undefined,
+                      season: item().mediaType === "tv" ? (info.season || selectedSeason()) : undefined,
+                      episode: item().mediaType === "tv" ? (info.episode || ep?.episodeNumber) : undefined,
                       stream: info.stream,
                     });
                   }}
@@ -2606,9 +2604,9 @@ export function App() {
                   onGoHome={goHome}
                 />
               );
-              })()}
-              </>
+            }}
           </Show>
+        )}
       </Show>
 
       {/* Settings Modal */}
