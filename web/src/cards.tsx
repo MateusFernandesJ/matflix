@@ -1,32 +1,81 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+
+// Global queue: each mount job (a small batch of cards) runs in its own task,
+// so one IntersectionObserver callback cannot mount a whole row at once.
+const mountQueue: Array<() => void> = [];
+let mountTimer = 0;
+function enqueueMount(fn: () => void): void {
+  mountQueue.push(fn);
+  if (mountTimer) return;
+  const run = () => {
+    mountTimer = 0;
+    const job = mountQueue.shift();
+    if (job) job();
+    if (mountQueue.length) mountTimer = window.setTimeout(run, 16);
+  };
+  mountTimer = window.setTimeout(run, 16);
+}
 
 /**
- * Renders its children only when the container gets close to the viewport.
- * Off-screen rows and grids keep their height (placeholder cell via .is-lazy)
- * without creating hundreds of cards during the first paint.
+ * Renders its children in small batches only when the container gets close to
+ * the viewport. `children` receives the current limit so callers can slice
+ * their item list (e.g. `items.slice(0, limit)`). The first batch paints
+ * before later batches mount, keeping each main-thread task small (TBT).
  */
-export function LazyZone(props: { class?: string; rootMargin?: string; children: JSX.Element }) {
-  const [visible, setVisible] = createSignal(false);
+export function LazyZone(props: {
+  class?: string;
+  rootMargin?: string;
+  total?: number;
+  batchSize?: number;
+  children: (limit: number) => JSX.Element;
+}) {
+  const batch = () => Math.max(1, props.batchSize ?? 6);
+  const [limit, setLimit] = createSignal(0);
+  const [active, setActive] = createSignal(false);
+  let pumping = false;
   let el!: HTMLDivElement;
+
+  const pump = () => {
+    if (pumping) return;
+    const total = props.total ?? 0;
+    if (!active() || limit() >= total) return;
+    pumping = true;
+    enqueueMount(() => {
+      pumping = false;
+      const nowTotal = props.total ?? 0;
+      setLimit(Math.min(nowTotal, limit() + batch()));
+      if (limit() < (props.total ?? 0)) pump();
+    });
+  };
+
+  createEffect(() => {
+    if (active()) pump();
+  });
+  createEffect(() => {
+    const t = props.total ?? 0;
+    if (active() && limit() < t) pump();
+  });
+
   onMount(() => {
     if (typeof IntersectionObserver === "undefined") {
-      setVisible(true);
+      setActive(true);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
-        setVisible(true);
+        setActive(true);
       },
       { rootMargin: props.rootMargin ?? "240px 0px" },
     );
     observer.observe(el);
     onCleanup(() => observer.disconnect());
   });
+
   return (
-    <div ref={el} class={props.class} classList={{ "is-lazy": !visible() }}>
-      <Show when={visible()}>{props.children}</Show>
+    <div ref={el} class={props.class} classList={{ "is-lazy": limit() === 0 }}>
+      {props.children(limit())}
     </div>
   );
 }

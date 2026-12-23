@@ -113,6 +113,7 @@ export function App() {
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
   const [catalogReady, setCatalogReady] = createSignal(false);
   const [splashExiting, setSplashExiting] = createSignal(false);
+  const [splashNoFlight, setSplashNoFlight] = createSignal(false);
   const [splashHidden, setSplashHidden] = createSignal(false);
   let splashLogoRef: HTMLImageElement | undefined;
   const [settings] = createSignal<Settings>(loadSettings());
@@ -138,7 +139,7 @@ export function App() {
   });
   const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
   const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
-  const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
+
   const [homeLoading, setHomeLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
 
@@ -340,7 +341,7 @@ export function App() {
         void resolveCatalogTitle(
           { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
           keys,
-          { includeEpisodes: true },
+          { includeEpisodes: false },
         )
           .then((enriched) => {
             if (!enriched) return;
@@ -372,16 +373,6 @@ export function App() {
       setHomeLoading(false);
       // Add rows one per idle task so the first render does not block the main thread.
       appendRowsInIdle(rows);
-
-      const featuredCards = sciFiMovies.slice(0, 6);
-      Promise.allSettled(
-        featuredCards.map(async (card) => {
-          const logo = await fetchFanartLogo("movie", card.id, null, keys.fanartKey);
-          if (logo) {
-            setHomeLogos((prev) => ({ ...prev, [`movie:${card.id}`]: logo }));
-          }
-        }),
-      );
 
       // Phase 2: load the rest in the background.
       void (async () => {
@@ -1367,9 +1358,20 @@ export function App() {
     if (authStatus() !== "authenticated" || view() !== "home") return;
     if (tab === "mylist") {
       setInfiniteItems([]);
+      setInfinitePage(0);
+      setInfiniteHasMore(false);
       return;
     }
-    void loadNextCatalogPage(true);
+    // Reset the grid on tab change; the sentinel below loads the first page when
+    // the grid approaches the viewport, so the initial load does not block boot.
+    setInfiniteItems([]);
+    setInfinitePage(0);
+    setInfiniteHasMore(true);
+    // If the grid is already on screen, kick off the first page now.
+    if (infiniteSentinelEl) {
+      const r = infiniteSentinelEl.getBoundingClientRect();
+      if (r.top < window.innerHeight + 600 && r.bottom > -600) void loadNextCatalogPage(true);
+    }
   });
 
   createEffect(() => {
@@ -1379,7 +1381,7 @@ export function App() {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          void loadNextCatalogPage(false);
+          void loadNextCatalogPage(infinitePage() === 0);
         }
       },
       { rootMargin: "600px 0px" },
@@ -1487,28 +1489,46 @@ export function App() {
   // idle tasks, so measuring here does not force a reflow of the whole catalog.
   createEffect(() => {
     if (!catalogReady() || splashExiting() || splashHidden()) return;
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        const logo = splashLogoRef;
-        const target = document.querySelector(".brand-logo") as HTMLElement | null;
-        if (logo && target) {
-          const a = logo.getBoundingClientRect();
-          const b = target.getBoundingClientRect();
-          const dx = b.left + b.width / 2 - (a.left + a.width / 2);
-          const dy = b.top + b.height / 2 - (a.top + a.height / 2);
-          const scale = a.height ? b.height / a.height : 1;
-          logo.style.setProperty("--boot-dx", `${dx}px`);
-          logo.style.setProperty("--boot-dy", `${dy}px`);
-          logo.style.setProperty("--boot-scale", `${scale}`);
-        }
+    let cancelled = false;
+    const safety = window.setTimeout(() => {
+      if (cancelled || splashExiting()) return;
+      // No navbar logo ever appeared (e.g. login / 404 view): fade out in place.
+      setSplashNoFlight(true);
+      setSplashExiting(true);
+      window.setTimeout(() => setSplashHidden(true), 620);
+    }, 1800);
+
+    const tryStart = () => {
+      if (cancelled || splashExiting()) return;
+      const logo = splashLogoRef;
+      const target = document.querySelector(".brand-logo") as HTMLElement | null;
+      if (logo && target) {
+        window.clearTimeout(safety);
+        // Measure in the same frame the UI is already laid out, then fly.
+        const a = logo.getBoundingClientRect();
+        const b = target.getBoundingClientRect();
+        const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+        const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+        const scale = a.height ? b.height / a.height : 1;
+        logo.style.setProperty("--boot-dx", `${dx}px`);
+        logo.style.setProperty("--boot-dy", `${dy}px`);
+        logo.style.setProperty("--boot-scale", `${scale}`);
+        // Hide the real navbar logo while the splash logo travels, so the two
+        // never overlap; it reappears the frame the splash is removed.
+        document.querySelector(".app-shell")?.classList.add("is-splash");
         setSplashExiting(true);
-        window.setTimeout(() => setSplashHidden(true), 650);
-      });
-    });
+        window.setTimeout(() => {
+          document.querySelector(".app-shell")?.classList.remove("is-splash");
+          setSplashHidden(true);
+        }, 620);
+      } else {
+        requestAnimationFrame(tryStart);
+      }
+    };
+    requestAnimationFrame(tryStart);
     onCleanup(() => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
+      cancelled = true;
+      window.clearTimeout(safety);
     });
   });
 
@@ -1740,9 +1760,26 @@ export function App() {
                     when={hero().logoUrl}
                     fallback={<h1 class="hero-title">{hero().title}</h1>}
                   >
-                    {(logo) => (
-                      <img class="hero-logo" src={logo()} alt={hero().title} width="420" height="132" decoding="async" />
-                    )}
+                    {(logo) => {
+                      const url = logo();
+                      const srcset = url.includes("/t/p/w500")
+                        ? `${url.replace("/t/p/w500", "/t/p/w300")} 300w, ${url} 500w`
+                        : undefined;
+                      return (
+                        <img
+                          class="hero-logo"
+                          src={url}
+                          srcset={srcset}
+                          sizes={srcset ? "(max-width: 600px) 60vw, 420px" : undefined}
+                          alt={hero().title}
+                          width="420"
+                          height="132"
+                          fetchpriority="high"
+                          loading="eager"
+                          decoding="async"
+                        />
+                      );
+                    }}
                   </Show>
 
                   <div class="hero-meta">
@@ -1814,20 +1851,22 @@ export function App() {
                   </div>
                 }
               >
-                <LazyZone class="carousel-track no-scrollbar">
-                  <For each={filterByNav(home().continueWatching)}>
-                    {(item) => (
-                      <NetflixCard
-                        item={item}
-                        tmdbToken={settings().tmdbToken}
-                        showProgress
-                        inMyList={isInMyList(item)}
-                        onOpen={() => openDetail(item)}
-                        onPlay={() => openDetail(item, true)}
-                        onToggleList={() => toggleMyList(item)}
-                      />
-                    )}
-                  </For>
+                <LazyZone class="carousel-track no-scrollbar" total={filterByNav(home().continueWatching).length}>
+                  {(limit) => (
+                    <For each={filterByNav(home().continueWatching).slice(0, limit)}>
+                      {(item) => (
+                        <NetflixCard
+                          item={item}
+                          tmdbToken={settings().tmdbToken}
+                          showProgress
+                          inMyList={isInMyList(item)}
+                          onOpen={() => openDetail(item)}
+                          onPlay={() => openDetail(item, true)}
+                          onToggleList={() => toggleMyList(item)}
+                        />
+                      )}
+                    </For>
+                  )}
                 </LazyZone>
               </Show>
             </section>
@@ -1854,20 +1893,22 @@ export function App() {
                   </div>
                 }
               >
-                <LazyZone class="netflix-grid">
-                  <For each={filterByNav(home().myList)}>
-                    {(item) => (
-                      <NetflixCard
-                        item={item}
-                        tmdbToken={settings().tmdbToken}
-                        inMyList={isInMyList(item)}
-                        imgSizes="(max-width: 600px) 45vw, 280px"
-                        onOpen={() => openDetail(item)}
-                        onPlay={() => openDetail(item, true)}
-                        onToggleList={() => toggleMyList(item)}
-                      />
-                    )}
-                  </For>
+                <LazyZone class="netflix-grid" total={filterByNav(home().myList).length} batchSize={12}>
+                  {(limit) => (
+                    <For each={filterByNav(home().myList).slice(0, limit)}>
+                      {(item) => (
+                        <NetflixCard
+                          item={item}
+                          tmdbToken={settings().tmdbToken}
+                          inMyList={isInMyList(item)}
+                          imgSizes="(max-width: 600px) 45vw, 280px"
+                          onOpen={() => openDetail(item)}
+                          onPlay={() => openDetail(item, true)}
+                          onToggleList={() => toggleMyList(item)}
+                        />
+                      )}
+                    </For>
+                  )}
                 </LazyZone>
               </Show>
             </section>
@@ -1930,19 +1971,21 @@ export function App() {
                       </div>
                     }
                   >
-                    <LazyZone class="carousel-track no-scrollbar">
-                      <For each={filterByNav(row.items)}>
-                        {(item) => (
-                          <NetflixCard
-                            item={item}
-                            tmdbToken={settings().tmdbToken}
-                            inMyList={isInMyList(item)}
-                            onOpen={() => openDetail(item)}
-                            onPlay={() => openDetail(item, true)}
-                            onToggleList={() => toggleMyList(item)}
-                          />
-                        )}
-                      </For>
+                    <LazyZone class="carousel-track no-scrollbar" total={filterByNav(row.items).length}>
+                      {(limit) => (
+                        <For each={filterByNav(row.items).slice(0, limit)}>
+                          {(item) => (
+                            <NetflixCard
+                              item={item}
+                              tmdbToken={settings().tmdbToken}
+                              inMyList={isInMyList(item)}
+                              onOpen={() => openDetail(item)}
+                              onPlay={() => openDetail(item, true)}
+                              onToggleList={() => toggleMyList(item)}
+                            />
+                          )}
+                        </For>
+                      )}
                     </LazyZone>
                   </Show>
                 </section>
@@ -1957,30 +2000,34 @@ export function App() {
                 <h2 class="catalog-row__title">{infiniteSectionTitle()}</h2>
               </div>
 
-              <LazyZone class="netflix-grid">
-                <For each={infiniteItems()}>
-                  {(item) => (
-                    <NetflixCard
-                      item={item}
-                      tmdbToken={settings().tmdbToken}
-                      inMyList={isInMyList(item)}
-                      imgSizes="(max-width: 600px) 45vw, 280px"
-                      onOpen={() => openDetail(item)}
-                      onPlay={() => openDetail(item, true)}
-                      onToggleList={() => toggleMyList(item)}
-                    />
-                  )}
-                </For>
+              <LazyZone class="netflix-grid" total={infiniteItems().length} batchSize={12}>
+                {(limit) => (
+                  <>
+                    <For each={infiniteItems().slice(0, limit)}>
+                      {(item) => (
+                        <NetflixCard
+                          item={item}
+                          tmdbToken={settings().tmdbToken}
+                          inMyList={isInMyList(item)}
+                          imgSizes="(max-width: 600px) 45vw, 280px"
+                          onOpen={() => openDetail(item)}
+                          onPlay={() => openDetail(item, true)}
+                          onToggleList={() => toggleMyList(item)}
+                        />
+                      )}
+                    </For>
 
-                <Show when={infiniteLoading()}>
-                  <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}>
-                    {() => (
-                      <div class="card-slot" aria-hidden="true">
-                        <div class="nf-card nf-card--skeleton skeleton" />
-                      </div>
-                    )}
-                  </For>
-                </Show>
+                    <Show when={infiniteLoading()}>
+                      <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}>
+                        {() => (
+                          <div class="card-slot" aria-hidden="true">
+                            <div class="nf-card nf-card--skeleton skeleton" />
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </>
+                )}
               </LazyZone>
 
               <div
@@ -2601,7 +2648,7 @@ export function App() {
     </Show>
 
     <Show when={!splashHidden()}>
-      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""}`} aria-label="Carregando catálogo">
+      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""} ${splashNoFlight() ? "is-noflight" : ""}`} aria-label="Carregando catálogo">
         <div class="boot-splash__bg" />
         <img
           src="/logo.svg"

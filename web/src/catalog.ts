@@ -820,6 +820,11 @@ export async function resolveCatalogTitle(
 
   if (!id) return null;
 
+  // Start the TMDB logo fetch in parallel with the detail fetch (no dependency).
+  let earlyLogoPromise: Promise<string | null> | null = mediaType
+    ? fetchTmdbLogo(mediaType, id, keys.tmdbToken)
+    : null;
+
   // Resolve mediaType if caller only passed an id
   let detailRaw: TmdbDetailRaw | null = null;
   if (mediaType) {
@@ -832,17 +837,19 @@ export async function resolveCatalogTitle(
       throw error;
     }
   } else {
-    try {
-      detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
-      mediaType = "movie";
-    } catch (firstErr) {
+          try {
+        detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+        mediaType = "movie";
+        if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("movie", id, keys.tmdbToken);
+      } catch (firstErr) {
       if (!(firstErr instanceof CatalogHttpError && firstErr.status === 404)) {
         throw firstErr;
       }
-      try {
-        detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
-        mediaType = "tv";
-      } catch (secondErr) {
+              try {
+          detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
+          mediaType = "tv";
+          if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("tv", id, keys.tmdbToken);
+        } catch (secondErr) {
         if (secondErr instanceof CatalogHttpError && secondErr.status === 404) {
           return null;
         }
@@ -858,7 +865,8 @@ export async function resolveCatalogTitle(
 
   // Run TMDB logo (CDN cacheável e leve), OMDb and TVMaze in parallel using TMDB external_ids.
   // Fanart.tv (preview) is only the fallback when TMDB has no logo.
-  const logoPromise = fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken).then(
+  const tmdbLogoPromise = earlyLogoPromise ?? fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken);
+  const logoPromise = tmdbLogoPromise.then(
     (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
   );
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([

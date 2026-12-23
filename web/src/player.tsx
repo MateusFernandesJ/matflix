@@ -1,3 +1,4 @@
+import "./styles/player.css";
 import type HlsType from "hls.js";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import {
