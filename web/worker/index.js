@@ -1295,7 +1295,7 @@ function filterAdminLogs(logs, url) {
   const level = (params.get("level") || "").trim().toLowerCase();
   const text = (params.get("q") || "").trim().toLowerCase();
   const filtered = logs.filter((entry) => {
-    if (user && String(entry.user || "").toLowerCase() !== user) return false;
+    if (user && String(entry.user || entry.user_hash || "").toLowerCase() !== user) return false;
     if (event && String(entry.event || "").toLowerCase() !== event) return false;
     if (provider && String(entry.provider || "").toLowerCase() !== provider) return false;
     if (contentType && String(entry.content_type || "").toLowerCase() !== contentType) return false;
@@ -1319,21 +1319,44 @@ async function handleAdminLogs(env, url) {
     }
   }
   const pending = pendingLogs.slice();
+  let backendLogs = [];
+  if (env.FENIX_BASE && env.FENIX_API_KEY) {
+    const base = String(env.FENIX_BASE).replace(/\/$/, "");
+    const upstream = await safeFetch(`${base}/api/admin/logs?limit=500`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${String(env.FENIX_API_KEY).trim()}`, accept: "application/json" },
+    });
+    if (upstream.response?.ok) {
+      try {
+        const payload = await upstream.response.json();
+        if (Array.isArray(payload.logs)) {
+          backendLogs = payload.logs.map((entry) => ({
+            ...entry,
+            ts: entry.ts ? new Date(Number(entry.ts) * 1000).toISOString() : new Date().toISOString(),
+            source: "fenixplayer",
+          }));
+        }
+      } catch {
+        // Backend log aggregation is best-effort; Worker logs remain available.
+      }
+    }
+  }
   const seen = new Set();
-  const combined = [...pending.reverse(), ...logs.slice().reverse()].filter((entry) => {
-    const key = `${entry.ts}|${entry.method}|${entry.path}|${entry.user || ""}|${entry.status}`;
+  const combined = [...pending.reverse(), ...logs.slice().reverse(), ...backendLogs].filter((entry) => {
+    const key = `${entry.source || "worker"}|${entry.ts}|${entry.method || ""}|${entry.path || ""}|${entry.event || ""}|${entry.user || entry.user_hash || ""}|${entry.status || ""}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
   const visible = filterAdminLogs(combined, url);
   const values = (field) => [...new Set(combined.map((entry) => entry[field]).filter(Boolean))].sort();
+  const users = [...new Set(combined.map((entry) => entry.user || entry.user_hash).filter(Boolean))].sort();
   return jsonResponse({
     logs: visible,
     count: visible.length,
     total: combined.length,
     filters: {
-      users: values("user"),
+      users,
       events: values("event"),
       providers: values("provider"),
       content_types: values("content_type"),
