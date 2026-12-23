@@ -116,8 +116,13 @@ export function App() {
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
   const [catalogReady, setCatalogReady] = createSignal(false);
   const [splashExiting, setSplashExiting] = createSignal(false);
+  const [splashFading, setSplashFading] = createSignal(false);
   const [splashHidden, setSplashHidden] = createSignal(false);
   let splashLogoRef: HTMLImageElement | undefined;
+  let splashTimer: number | undefined;
+  onCleanup(() => {
+    if (splashTimer) window.clearTimeout(splashTimer);
+  });
   const [settings] = createSignal<Settings>(loadSettings());
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
@@ -1186,6 +1191,16 @@ export function App() {
       role: user.role === "admin" ? "admin" : "user",
       isAdmin: user.isAdmin === true || user.role === "admin",
     };
+    if (authStatus() === "unauthenticated") {
+      if (splashTimer) {
+        window.clearTimeout(splashTimer);
+        splashTimer = undefined;
+      }
+      setCatalogReady(false);
+      setSplashExiting(false);
+      setSplashFading(false);
+      setSplashHidden(false);
+    }
     setAuthUser(normalized);
     setAuthStatus("authenticated");
     try {
@@ -1218,6 +1233,14 @@ export function App() {
     setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
     setView("home");
     setNavStack(["home"]);
+    if (splashTimer) {
+      window.clearTimeout(splashTimer);
+      splashTimer = undefined;
+    }
+    setCatalogReady(false);
+    setSplashExiting(false);
+    setSplashFading(false);
+    setSplashHidden(true);
     setAuthUser(null);
     setAuthStatus("unauthenticated");
   };
@@ -1534,9 +1557,15 @@ export function App() {
     return "Explorar catálogo completo";
   });
 
-  // Hide splash immediately on logout / unauthenticated session.
+  // Fade splash out smoothly when initial auth check resolves to unauthenticated.
   createEffect(() => {
-    if (authStatus() === "unauthenticated") setSplashHidden(true);
+    if (authStatus() !== "unauthenticated" || splashHidden() || splashFading()) return;
+    setSplashFading(true);
+    splashTimer = window.setTimeout(() => {
+      setSplashHidden(true);
+      setSplashFading(false);
+      splashTimer = undefined;
+    }, 300);
   });
 
   // Safety: never block the UI for more than 3 seconds.
@@ -1566,7 +1595,10 @@ export function App() {
         logo.style.setProperty("--boot-scale", `${scale}`);
       }
     });
-    window.setTimeout(() => setSplashHidden(true), 650);
+    splashTimer = window.setTimeout(() => {
+      setSplashHidden(true);
+      splashTimer = undefined;
+    }, 650);
   });
 
   return (
@@ -2672,7 +2704,11 @@ export function App() {
     </Show>
 
     <Show when={!splashHidden()}>
-      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""}`} aria-label="Carregando catálogo">
+      <div
+        class={`boot-splash ${splashExiting() ? "is-exiting" : ""} ${splashFading() ? "is-fading" : ""}`}
+        role="status"
+        aria-label="Carregando catálogo"
+      >
         <div class="boot-splash__bg" />
         <img
           src="/logo.svg"
@@ -2683,15 +2719,7 @@ export function App() {
           ref={(el) => (splashLogoRef = el)}
         />
         <div class="boot-splash__spinner-wrap">
-          <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
-            <defs>
-              <linearGradient id="boot-spinner-grad" x1="1" y1="0" x2="0" y2="0">
-                <stop offset="0%" stop-color="currentColor" stop-opacity="1" />
-                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <circle cx="24" cy="24" r="16" fill="none" stroke="url(#boot-spinner-grad)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="75 28" />
-          </svg>
+          <span class="player-spinner player-spinner--lg boot-splash__spinner" aria-hidden="true" />
         </div>
       </div>
     </Show>

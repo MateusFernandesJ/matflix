@@ -200,6 +200,13 @@ export function LoginScreen(props: LoginScreenProps) {
           </form>
         </section>
       </main>
+
+      <Show when={submitting()}>
+        <div class="login-loading" role="status" aria-live="polite" aria-label="Entrando">
+          <img src="/logo.svg" alt="MSflix" class="login-loading__logo" width="500" height="153" />
+          <span class="player-spinner player-spinner--lg" aria-hidden="true" />
+        </div>
+      </Show>
     </div>
   );
 }
