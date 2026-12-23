@@ -1070,9 +1070,10 @@ export const videoUrl = (key: string) => `/api/video?id=${encodeURIComponent(key
 export async function fetchTitledBackdrop(
   item: { id: number; mediaType: MediaType },
   token: string,
+  size: "w780" | "w1280" = "w1280",
 ): Promise<string | null> {
   if (!token.trim()) return null;
-  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}`;
+  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}:${size}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
   try {
@@ -1082,7 +1083,7 @@ export async function fetchTitledBackdrop(
       token,
     );
     const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
-    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w1280") : null;
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, size) : null;
     writeCache(cacheKey, url, TTL.detail);
     return url;
   } catch {

@@ -2426,13 +2426,11 @@
 
 .catalog-main .carousel-track {
   position: relative;
-  z-index: -1;
-  pointer-events: none;
+  z-index: 0;
+  pointer-events: auto;
   padding: 44px 64px 200px;
   margin: -40px -64px -192px;
 }
-
-.catalog-main .carousel-track > .card-slot { pointer-events: auto; }
 
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
