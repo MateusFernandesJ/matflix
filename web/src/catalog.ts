@@ -489,12 +489,42 @@ export async function fetchFanartLogo(
       return scored[0]?.url || null;
     };
 
-    const logo = pick(candidates);
+    const picked = pick(candidates);
+    const logo = picked ? picked.replace(/^(https:\/\/assets\.fanart\.tv\/)fanart\//, "$1preview/") : null;
     writeCache(cacheKey, logo, logo ? TTL.fanartHit : TTL.fanartMiss);
     if (logo) preloadImage(logo);
     return logo;
   } catch {
     writeCache(cacheKey, null, TTL.fanartMiss);
+    return null;
+  }
+}
+
+type TmdbLogoRaw = { file_path?: string; iso_639_1?: string | null; vote_average?: number };
+
+export async function fetchTmdbLogo(mediaType: MediaType, tmdbId: number, token: string): Promise<string | null> {
+  if (!token.trim()) return null;
+  const cacheKey = `tmdb:logo:${mediaType}:${tmdbId}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const data = await tmdbFetch<{ logos?: TmdbLogoRaw[] }>(
+      `/${mediaType}/${tmdbId}/images`,
+      { include_image_language: "pt,en,null" },
+      token,
+    );
+    const langScore = (lang?: string | null) => {
+      const value = (lang || "").toLowerCase();
+      return value === "pt" || value === "pt-br" ? 3 : value === "en" ? 2 : value === "" ? 1 : 0;
+    };
+    const best = (data.logos || [])
+      .filter((logo) => typeof logo.file_path === "string" && logo.file_path)
+      .sort((a, b) => langScore(b.iso_639_1) - langScore(a.iso_639_1) || (b.vote_average || 0) - (a.vote_average || 0))[0]
+      ?.file_path;
+    const logo = best ? `https://image.tmdb.org/t/p/${/\.svg$/i.test(best) ? "original" : "w500"}${best}` : null;
+    writeCache(cacheKey, logo, logo ? TTL.detail : TTL.fanartMiss);
+    return logo;
+  } catch {
     return null;
   }
 }
@@ -817,11 +847,14 @@ export async function resolveCatalogTitle(
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
-  // Run Fanart.tv, OMDb and TVMaze in parallel using TMDB external_ids
+  // Prefer the cacheable TMDB logo and use the smaller Fanart preview as fallback.
+  const logoPromise = fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken).then(
+    (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+  );
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
     options?.includeLogo === false
       ? Promise.resolve(null)
-      : fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+      : logoPromise,
     fetchOmdbRating(unified.imdbId, keys.omdbKey),
     includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
   ]);

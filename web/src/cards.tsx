@@ -2,6 +2,33 @@ import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { fetchTitledBackdrop, fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
 import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
 
+const backdropWatchers = new Map<Element, () => void>();
+let sharedBackdropObserver: IntersectionObserver | null = null;
+
+function observeBackdrop(el: Element, cb: () => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    cb();
+    return () => undefined;
+  }
+  if (!sharedBackdropObserver) {
+    sharedBackdropObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const fn = backdropWatchers.get(entry.target);
+        if (!fn) continue;
+        backdropWatchers.delete(entry.target);
+        sharedBackdropObserver?.unobserve(entry.target);
+        fn();
+      }
+    }, { rootMargin: "250px" });
+  }
+  backdropWatchers.set(el, cb);
+  sharedBackdropObserver.observe(el);
+  return () => {
+    if (backdropWatchers.delete(el)) sharedBackdropObserver?.unobserve(el);
+  };
+}
+
 const AGE_COLORS: Record<string, string> = {
   "10": "#3287BB",
   "12": "#f5c518",
@@ -41,22 +68,20 @@ export function NetflixCard(props: NetflixCardProps) {
       setTitledBackdropReady(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken, "w780")
-          .then((url) => setTitledBackdrop(url))
-          .catch(() => undefined)
-          .finally(() => setTitledBackdropReady(true));
-      },
-      { rootMargin: "250px" },
-    );
-    observer.observe(slotEl);
-    onCleanup(() => observer.disconnect());
+    const stop = observeBackdrop(slotEl, () => {
+      fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken, "w780")
+        .then((url) => setTitledBackdrop(url))
+        .catch(() => undefined)
+        .finally(() => setTitledBackdropReady(true));
+    });
+    onCleanup(stop);
   });
 
   const backdrop = () => titledBackdrop() || (titledBackdropReady() ? props.item.backdropUrl || props.item.posterUrl : null);
+  const cardImage = () => {
+    const url = backdrop();
+    return url?.includes("/w780/") ? url.replace("/w780/", "/w342/") : url;
+  };
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {
     const p = props.item.progress;
@@ -91,6 +116,7 @@ export function NetflixCard(props: NetflixCardProps) {
     hoverTimer = window.setTimeout(() => {
       if (current !== hoverVersion) return;
       setExpanded(true);
+      if (extras()) playTrailer();
     }, 600);
 
     if (extras()) {
@@ -143,26 +169,39 @@ export function NetflixCard(props: NetflixCardProps) {
         }}
       >
         <div class="media-box">
+          <button
+            type="button"
+            class="nf-card__open nav-item focusable"
+            aria-label={`Abrir detalhes: ${props.item.title}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onOpen();
+            }}
+          />
           <Show
-            when={backdrop()}
+            when={cardImage()}
             fallback={<div class="poster-card__fallback nf-fallback">{props.item.title}</div>}
           >
-            {(src) => <img class="backdrop" src={src()} alt={props.item.title} loading="lazy" />}
+            {(src) => (
+              <img class="backdrop" src={src()} alt={props.item.title} width="342" height="192" loading="lazy" decoding="async" />
+            )}
           </Show>
 
-          <div class="video-container" classList={{ playing: playing() }}>
-            <video
-              ref={(el) => {
-                video = el;
-              }}
-              class="preview-video"
-              muted
-              loop
-              playsinline
-              preload="none"
-              onError={() => setPlaying(false)}
-            />
-          </div>
+          <Show when={expanded()}>
+            <div class="video-container" classList={{ playing: playing() }}>
+              <video
+                ref={(el) => {
+                  video = el;
+                }}
+                class="preview-video"
+                muted
+                loop
+                playsinline
+                preload="none"
+                onError={() => setPlaying(false)}
+              />
+            </div>
+          </Show>
 
           <div class="media-gradient" />
 
@@ -201,6 +240,7 @@ export function NetflixCard(props: NetflixCardProps) {
                 type="button"
                 class="circle-btn"
                 title="Minha lista"
+                aria-label={`Minha lista: ${props.item.title}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   props.onToggleList?.();
@@ -214,6 +254,7 @@ export function NetflixCard(props: NetflixCardProps) {
                 type="button"
                 class="circle-btn"
                 title="Gostei"
+                aria-label={`Gostei: ${props.item.title}`}
                 classList={{ "is-liked": liked() }}
                 onClick={(event) => {
                   event.stopPropagation();

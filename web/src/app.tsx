@@ -325,13 +325,8 @@ export function App() {
     const keys = apiKeys();
     const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      // Phase 1: load only what is visible first (hero + first rows).
-      const [trendingAll, trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
-        searchCatalog("", "all", keys),
-        searchCatalog("", "movie", keys),
-        searchCatalog("", "tv", keys),
-        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
-      ]);
+      // Phase 1: only the hero source blocks the first paint.
+      const trendingAll = await searchCatalog("", "all", keys);
 
       const activeWatches = watchHistory().filter((w) => !isCompletedMovie(w));
       const continueWatching: UnifiedTitle[] = activeWatches.length
@@ -340,19 +335,15 @@ export function App() {
       const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
 
       const rows = [
-        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+        { key: "trending-movies", title: "Filmes em alta", items: [] as UnifiedTitle[] },
+        { key: "trending-series", title: "Séries em alta", items: [] as UnifiedTitle[] },
+        { key: "scifi", title: "Ficção Científica e Aventura", items: [] as UnifiedTitle[] },
       ].filter((r) => r.items.length > 0);
 
       const heroCandidate =
         trendingAll.find((t) => t.backdropUrl) ||
-        trendingMovies.find((t) => t.backdropUrl) ||
-        sciFiMovies.find((t) => t.backdropUrl) ||
         continueWatching.find((t) => t.backdropUrl) ||
         trendingAll[0] ||
-        trendingMovies[0] ||
-        sciFiMovies[0] ||
         continueWatching[0] ||
         null;
 
@@ -361,7 +352,7 @@ export function App() {
         featured: heroCandidate,
         continueWatching,
         myList: myListEntries,
-        sciFiAdventure: sciFiMovies.slice(0, 6),
+        sciFiAdventure: [],
         rows,
       });
       setHomeLoading(false);
@@ -386,6 +377,25 @@ export function App() {
             // Keep un-enriched candidate
           });
       }
+
+      // Phase 1b: first catalog rows load after the hero and do not block its paint.
+      void (async () => {
+        try {
+          const [trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+            searchCatalog("", "movie", keys),
+            searchCatalog("", "tv", keys),
+            fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+          ]);
+          const firstRows = [
+            { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+            { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+            { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+          ].filter((r) => r.items.length > 0);
+          setHome((prev) => ({ ...prev, sciFiAdventure: sciFiMovies.slice(0, 6), rows: firstRows }));
+        } catch {
+          // The hero remains usable when a secondary row fails.
+        }
+      })();
 
       // Phase 2: load the rest in the background.
       void (async () => {
@@ -1152,6 +1162,11 @@ export function App() {
     };
     setAuthUser(normalized);
     setAuthStatus("authenticated");
+    try {
+      localStorage.setItem("samflix:authed", "1");
+    } catch {
+      // Ignore unavailable storage.
+    }
     setWatchHistory(readStorage<WatchEntry[]>(continueStorageKey(normalized.user), []));
     setMyList(readStorage<ListEntry[]>(myListStorageKey(normalized.user), []));
     const route = parseAppRoute(window.location.pathname, window.location.search);
