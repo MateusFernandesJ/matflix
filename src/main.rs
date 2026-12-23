@@ -206,6 +206,12 @@ async fn serve() -> anyhow::Result<()> {
         .route("/series/{series_id}/seasons", get(api::series_seasons))
         .route("/seasons/{season_id}/episodes", get(api::season_episodes))
         .route("/series/{series_id}/next", get(api::series_next))
+        // Minha Lista endpoints
+        .route("/my-list", get(api::my_list_get))
+        .route("/my-list/{type}", get(api::my_list_get_by_type))
+        .route("/my-list/add", post(api::my_list_add))
+        .route("/my-list/remove", post(api::my_list_remove))
+        .route("/my-list/check", get(api::my_list_check))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
