@@ -855,25 +855,32 @@ export function App() {
         resolved.mediaType === "tv" && preferredEpisodeUnit
           ? {
               mode: "episodic",
-              season: resolved.seasons.some((s) => s.seasonNumber === preferredEpisodeUnit.season)
+              season: resolved.seasons.some((s) => s.seasonNumber === preferredEpisodeUnit.season && s.seasonNumber > 0 && s.seasonNumber <= 100)
                 ? preferredEpisodeUnit.season
-                : resolved.seasons[0]?.seasonNumber ?? 1,
+                : resolved.seasons.find((s) => s.seasonNumber > 0 && s.seasonNumber <= 100)?.seasonNumber ?? 1,
               episode: Math.max(1, Math.min(500, preferredEpisodeUnit.episode)),
             }
           : opts?.preferredUnit;
+      let playbackUnit = resolvedUnit;
 
       if (resolved.mediaType === "tv") {
+        const firstValidSeason = resolved.seasons.find((s) => s.seasonNumber > 0 && s.seasonNumber <= 100)?.seasonNumber ?? 1;
         const targetSeason =
           resolvedUnit?.mode === "episodic"
-            ? resolvedUnit.season
-            : resolved.seasons[0]?.seasonNumber ?? 1;
+            ? (resolved.seasons.some((s) => s.seasonNumber === resolvedUnit.season && s.seasonNumber > 0 && s.seasonNumber <= 100)
+                ? resolvedUnit.season
+                : firstValidSeason)
+            : firstValidSeason;
         const targetEpisode =
           resolvedUnit?.mode === "episodic" ? resolvedUnit.episode : undefined;
         await loadSeason(resolved, targetSeason, targetEpisode);
+        if (resolvedUnit?.mode === "episodic") {
+          playbackUnit = { ...resolvedUnit, season: targetSeason };
+        }
       }
       if (requestId !== detailRequestId) return null;
       if (autoWatch) {
-        await handleWatch(resolved, resolvedUnit);
+        await handleWatch(resolved, playbackUnit);
       }
       return resolved;
     } catch (error) {

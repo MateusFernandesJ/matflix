@@ -141,33 +141,37 @@ export function NetflixCard(props: NetflixCardProps) {
   const [playing, setPlaying] = createSignal(false);
   const [extras, setExtras] = createSignal<TitleExtras | null>(null);
   const [liked, setLiked] = createSignal(false);
-  const [titledBackdrop, setTitledBackdrop] = createSignal<string | null>(null);
+  const [cardImage, setCardImage] = createSignal<string | null>(null);
   let slotEl!: HTMLDivElement;
   let video: HTMLVideoElement | undefined;
   let hoverTimer: number | undefined;
   let hoverVersion = 0;
 
   onMount(() => {
-    if (!props.tmdbToken.trim()) return;
+    const fallback = props.item.backdropUrl || props.item.posterUrl;
+    if (!props.tmdbToken.trim()) {
+      setCardImage(fallback);
+      return;
+    }
     const stop = observeBackdrop(slotEl, () => {
       fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
         .then((url) => {
-          if (url) setTitledBackdrop(url);
+          // Resolve one source only: titlebackdrop when available, first catalog image otherwise.
+          setCardImage(url || fallback);
         })
-        .catch(() => undefined);
+        .catch(() => setCardImage(fallback));
     });
     onCleanup(stop);
   });
 
-  const backdrop = () => titledBackdrop() || props.item.backdropUrl || props.item.posterUrl;
   // Cards are ~175–240 px wide: request the w342 variant instead of the w780 hero size.
-  const cardImage = () => {
-    const url = backdrop();
+  const cardImageUrl = () => {
+    const url = cardImage();
     if (!url) return null;
     return url.includes("/w780/") ? url.replace("/w780/", "/w342/") : url;
   };
   const cardSrcSet = () => {
-    const url = backdrop();
+    const url = cardImageUrl();
     if (!url || !/\/t\/p\/[^/]+\//.test(url)) return undefined;
     const base = url.replace(/\/t\/p\/[^/]+\//, "/t/p/");
     return `${base.replace("/t/p/", "/t/p/w185/")} 185w, ${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w`;
@@ -258,7 +262,7 @@ export function NetflixCard(props: NetflixCardProps) {
             }}
           />
           <Show
-            when={cardImage()}
+            when={cardImageUrl()}
             fallback={<div class="poster-card__fallback nf-fallback">{props.item.title}</div>}
           >
             {(src) => (

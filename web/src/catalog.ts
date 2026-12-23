@@ -1116,7 +1116,6 @@ export async function loadHomeCatalog(
     }
   }
 
-  for (const row of rows) for (const item of row.items.slice(0, 8)) preloadImage(item.posterUrl);
   if (featured) {
     preloadImage(featured.backdropUrl);
     preloadImage(featured.logoUrl);
