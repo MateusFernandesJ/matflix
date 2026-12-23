@@ -1624,6 +1624,15 @@
   border-radius: var(--radius-full);
 }
 
+.player-popover__list--audio {
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dark-outline-variant) transparent;
+  margin-bottom: 8px;
+}
+
 .subtitle-config__toggle {
   grid-column: 1 / -1;
   border-top: 1px solid var(--dark-outline-variant);

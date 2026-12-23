@@ -43,6 +43,8 @@ export type SubtitlesResponse = {
   subtitles: SubtitleTrack[];
 };
 
+export type AudioKind = "dub" | "sub";
+
 export type Stream = {
   token: string;
   title: string;
@@ -55,6 +57,9 @@ export type Stream = {
   subtitles_url?: string;
   provider?: string;
   is_hls?: boolean;
+  kind?: AudioKind;
+  audioKind?: AudioKind;
+  audio_kind?: AudioKind;
   subtitles?: { url: string; lang: string; label: string; default?: boolean }[];
   skipTimes?: {
     introStart?: number | null;

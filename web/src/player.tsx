@@ -11,6 +11,7 @@ import {
   type SubtitlesResponse,
 } from "./api";
 import type { UnifiedEpisode } from "./catalog";
+import { audioKindOf, streamAudioLabel } from "./anime-logic";
 import {
   CACHE_FILL_COUNT,
   CACHE_LOOKUP_TIMEOUT_MS,
@@ -1387,7 +1388,27 @@ export function Player(props: Props) {
               <Show when={openPopover() === "subtitles"}>
                 <div class="player-popover player-popover--two-col player-popover--subs" role="dialog" aria-label="Áudio e legendas">
                   <div class="player-popover__col">
-                    <span class="player-popover__title">Áudio</span>
+                    <span class="player-popover__title">Áudio / Dublagem</span>
+                    <Show when={(props.streams || []).length > 1}>
+                      <div class="player-popover__list player-popover__list--audio">
+                        <For each={props.streams}>
+                          {(s) => (
+                            <button
+                              type="button"
+                              class="popover-item nav-item focusable"
+                              classList={{ "is-active": s.file_name === props.stream.file_name }}
+                              onClick={() => {
+                                setOpenPopover(null);
+                                props.onSelectStream?.(s);
+                              }}
+                            >
+                              <span>{streamAudioLabel(s)}</span>
+                              <span class="mono-badge">{s.quality || "Original"}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
                     <Show
                       when={audioTracksList().length > 0}
                       fallback={<span class="popover-note">Faixa original do arquivo</span>}

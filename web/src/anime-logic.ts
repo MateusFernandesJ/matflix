@@ -25,6 +25,8 @@ export type NormalizedSkipTimes = {
   ed?: { startTime: number; endTime: number } | null;
 };
 
+export type AudioKind = "dub" | "sub";
+
 export type StreamLike = {
   token: string;
   title: string;
@@ -36,6 +38,9 @@ export type StreamLike = {
   playback_url: string;
   provider?: string;
   is_hls?: boolean;
+  kind?: AudioKind;
+  audioKind?: AudioKind;
+  audio_kind?: AudioKind;
   subtitles?: SubtitleLike[];
   skipTimes?: SkipTimesLike;
 };
@@ -137,6 +142,50 @@ export function shouldShowSkip(skip: SkipTimesLike, current: number): boolean {
   return current >= start && current < end - 0.25;
 }
 
+export function audioKindOf(stream: {
+  kind?: AudioKind | string | null;
+  audioKind?: AudioKind | string | null;
+  audio_kind?: AudioKind | string | null;
+  title?: string;
+  description?: string;
+  quality?: string;
+}): AudioKind | undefined {
+  const explicit = stream.audioKind ?? stream.kind ?? stream.audio_kind;
+  if (explicit === "dub" || explicit === "sub") return explicit;
+  const text = `${stream.title || ""} ${stream.description || ""} ${stream.quality || ""}`.toLowerCase();
+  if (/\bdub\b|dublad|dubbed/.test(text)) return "dub";
+  if (/\bsub\b|legendad|subbed/.test(text)) return "sub";
+  return undefined;
+}
+
+export function isDubbedStream(stream: Parameters<typeof audioKindOf>[0]): boolean {
+  return audioKindOf(stream) === "dub";
+}
+
+export function streamAudioLabel(stream: Parameters<typeof audioKindOf>[0]): string {
+  const kind = audioKindOf(stream);
+  if (kind === "dub") return "Dublado (PT-BR)";
+  if (kind === "sub") return "Legendado";
+  return "Áudio original";
+}
+
+export function audioKindLabel(kind: AudioKind | string | null | undefined): string {
+  if (kind === "dub") return "Dublado (PT-BR)";
+  if (kind === "sub") return "Legendado";
+  return "Áudio original";
+}
+
+// Backwards-compatible aliases for callers that use alternate names.
+export const getAudioKind = audioKindOf;
+export const streamAudioKind = audioKindOf;
+export const kindOf = audioKindOf;
+export const streamKind = audioKindOf;
+export const audioKindFor = audioKindOf;
+export const resolveAudioKind = audioKindOf;
+export const inferAudioKind = audioKindOf;
+export const audioLabel = streamAudioLabel;
+export const audioKindToLabel = audioKindLabel;
+
 export function normalizeAnimePayload<S extends StreamLike>(payload: AnimePayload<S>): {
   streams: S[];
   providerUsed: string;
@@ -153,10 +202,14 @@ export function normalizeAnimePayload<S extends StreamLike>(payload: AnimePayloa
       stream.subtitles && stream.subtitles.length ? stream.subtitles : topSubtitles,
     );
     const mergedSkip = normalizeSkipTimes(stream.skipTimes ?? payload.skipTimes) ?? skipTimes;
+    const normalizedKind = audioKindOf(stream);
     return {
       ...stream,
       provider: stream.provider || providerUsed,
       is_hls: stream.is_hls ?? isHlsStream(stream),
+      kind: stream.kind ?? normalizedKind,
+      audioKind: stream.audioKind ?? normalizedKind,
+      audio_kind: stream.audio_kind ?? normalizedKind,
       subtitles: mergedSubtitles,
       skipTimes: mergedSkip ?? undefined,
     } as S;

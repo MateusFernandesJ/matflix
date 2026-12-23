@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  audioKindOf,
   isAnimeItem,
   isHlsStream,
   normalizeAnimePayload,
   normalizeSkipTimes,
   shouldShowSkip,
   sortSubtitles,
+  streamAudioLabel,
   subtitlePriority,
 } from "../src/anime-logic.ts";
 
@@ -118,4 +120,34 @@ test("normalizeAnimePayload synthesizes a stream from top-level streamUrl", () =
   assert.equal(result.streams[0].provider, "allanime");
   assert.equal(result.streams[0].is_hls, false);
   assert.equal(result.streams[0].skipTimes?.introEnd, 60);
+});
+
+test("audioKindOf prefers explicit kind and labels PT-BR dub", () => {
+  assert.equal(audioKindOf({ audioKind: "dub", title: "Episode" }), "dub");
+  assert.equal(audioKindOf({ kind: "sub", title: "Episode (DUB)" }), "sub");
+  assert.equal(audioKindOf({ title: "Miruro (DUB) · Zoko" }), "dub");
+  assert.equal(audioKindOf({ title: "HiAnime · ZokoAnime (SUB)" }), "sub");
+  assert.equal(audioKindOf({ title: "Stream original" }), undefined);
+  assert.equal(streamAudioLabel({ audioKind: "dub" }), "Dublado (PT-BR)");
+  assert.equal(streamAudioLabel({ title: "Stream original" }), "Áudio original");
+});
+
+test("normalizeAnimePayload preserves audio kind", () => {
+  const result = normalizeAnimePayload({
+    streams: [
+      {
+        token: "a",
+        title: "Anime (DUB)",
+        description: "",
+        quality: "HLS",
+        mime_type: "application/vnd.apple.mpegurl",
+        size_bytes: 0,
+        file_name: "a.m3u8",
+        playback_url: "/stream/hls/a",
+        audioKind: "dub",
+      },
+    ],
+  });
+  assert.equal(result.streams[0].audioKind, "dub");
+  assert.equal(result.streams[0].kind, "dub");
 });
