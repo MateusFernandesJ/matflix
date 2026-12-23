@@ -2442,6 +2442,10 @@
   z-index: 40;
 }
 
+.catalog-main .carousel-track:has(.card-slot.is-expanded) {
+  overflow: visible;
+}
+
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
 
