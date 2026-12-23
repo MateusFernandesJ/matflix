@@ -198,6 +198,8 @@ export function App() {
   const [playerStream, setPlayerStream] = createSignal<Stream | null>(null);
   const [playerItem, setPlayerItem] = createSignal<UnifiedTitle | null>(null);
   let closingPlayer = false;
+  let detailRequestId = 0;
+  let seasonRequestId = 0;
 
   createEffect(() => {
     const stream = activePlayer();
@@ -208,6 +210,9 @@ export function App() {
 
   const currentPlayerStream = () => playerStream() || activePlayer();
   const currentPlayerItem = () => playerItem() || detail();
+
+  const playbackLookupTitle = (item: UnifiedTitle): string =>
+    item.isAnime ? item.title : item.originalTitle || item.title;
 
   const apiKeys = createMemo<ApiKeys>(() => ({
     tmdbToken: settings().tmdbToken,
@@ -624,6 +629,7 @@ export function App() {
   };
 
   const loadSeason = async (item: UnifiedTitle, seasonNum: number, preferredEpisodeNum?: number) => {
+    const requestId = ++seasonRequestId;
     setSelectedSeason(seasonNum);
     setEpisodesLoading(true);
     setSelectedEpisode(null);
@@ -631,6 +637,7 @@ export function App() {
     setStreamMessage("");
     try {
       const eps = await getSeasonEpisodes(item, seasonNum, apiKeys());
+      if (requestId !== seasonRequestId || detail()?.id !== item.id || detail()?.mediaType !== item.mediaType) return;
       setSeasonEpisodes(eps);
       if (eps.length) {
         const picked =
@@ -732,8 +739,11 @@ export function App() {
     autoWatch = false,
     opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
   ) => {
+    const requestId = ++detailRequestId;
     setProfileOpen(false);
     setActivePlayer(null);
+    setPlayerStream(null);
+    setPlayerItem(null);
     stopModalVideo();
     const initialKind = contentKindFromMedia(item.mediaType, item.isAnime);
     const fromCatalog = opts?.fromCatalog ?? !detailModal();
@@ -752,6 +762,7 @@ export function App() {
     setStreams([]);
     setStreamMessage("");
     setSeasonEpisodes([]);
+    setSelectedSeason(1);
     setSelectedEpisode(null);
     setDetailLoading(true);
     requestAnimationFrame(() => {
@@ -762,7 +773,7 @@ export function App() {
     }
 
     try {
-      const animeQuery = item.originalTitle || item.title;
+      const animeQuery = playbackLookupTitle(item);
       const [resolved, animeMeta] = await Promise.all([
         resolveCatalogTitle(
           { id: item.id, mediaType: item.mediaType },
@@ -781,6 +792,8 @@ export function App() {
           : Promise.resolve(null),
       ]);
 
+      if (requestId !== detailRequestId) return null;
+
       // Cards and the hero already have enough data to open the detail/player.
       // Keep that data usable when optional catalog enrichment is unavailable.
       if (!resolved) {
@@ -793,7 +806,7 @@ export function App() {
       } else if (resolved.isAnime) {
         api<{ mal_id?: number | null; episode_count?: number | null }>(
           settings(),
-          `/api/anime/resolve?q=${encodeURIComponent(resolved.originalTitle || resolved.title)}&tmdb_id=${resolved.id}`,
+          `/api/anime/resolve?q=${encodeURIComponent(playbackLookupTitle(resolved))}&tmdb_id=${resolved.id}`,
         )
           .then((m) => {
             if (m?.mal_id) setAnimeMalId(m.mal_id);
@@ -832,11 +845,22 @@ export function App() {
       }
 
       const savedEntry = watchHistory().find((w) => sameTitle(w, resolved));
+      const preferredEpisodeUnit =
+        opts?.preferredUnit?.mode === "episodic"
+          ? opts.preferredUnit
+          : resolved.mediaType === "tv" && savedEntry?.season != null && savedEntry?.episode != null
+            ? { mode: "episodic" as const, season: savedEntry.season, episode: savedEntry.episode }
+            : undefined;
       const resolvedUnit: PlaybackUnit | undefined =
-        opts?.preferredUnit ??
-        (resolved.mediaType === "tv" && savedEntry?.season != null && savedEntry?.episode != null
-          ? { mode: "episodic", season: savedEntry.season, episode: savedEntry.episode }
-          : undefined);
+        resolved.mediaType === "tv" && preferredEpisodeUnit
+          ? {
+              mode: "episodic",
+              season: resolved.seasons.some((s) => s.seasonNumber === preferredEpisodeUnit.season)
+                ? preferredEpisodeUnit.season
+                : resolved.seasons[0]?.seasonNumber ?? 1,
+              episode: Math.max(1, Math.min(500, preferredEpisodeUnit.episode)),
+            }
+          : opts?.preferredUnit;
 
       if (resolved.mediaType === "tv") {
         const targetSeason =
@@ -847,11 +871,13 @@ export function App() {
           resolvedUnit?.mode === "episodic" ? resolvedUnit.episode : undefined;
         await loadSeason(resolved, targetSeason, targetEpisode);
       }
+      if (requestId !== detailRequestId) return null;
       if (autoWatch) {
         await handleWatch(resolved, resolvedUnit);
       }
       return resolved;
     } catch (error) {
+      if (requestId !== detailRequestId) return null;
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
       // A transient TMDB/Fanart/OMDb failure must not make the hero/card appear dead.
       // Playback can still use the title payload that came from the catalog.
@@ -859,7 +885,7 @@ export function App() {
       else setDetail(item);
       return null;
     } finally {
-      setDetailLoading(false);
+      if (requestId === detailRequestId) setDetailLoading(false);
       if (!catalogReady()) setCatalogReady(true);
     }
   };
@@ -877,7 +903,7 @@ export function App() {
     const kind = contentKindFromMedia(item.mediaType, item.isAnime);
     const apiPath = buildApiStreamsPath(kind, item.id, unit, {
       imdbId: item.imdbId,
-      title: item.originalTitle || item.title,
+      title: playbackLookupTitle(item),
     });
     let data = await api<{ streams: Stream[] }>(settings(), apiPath);
     if (!data.streams.length && item.mediaType === "tv" && !item.isAnime && unit.mode === "episodic") {
@@ -899,7 +925,7 @@ export function App() {
               kind,
               item.id,
               { mode: "episodic", season: unit.season, episode: foundEp.episode_number },
-              { imdbId: item.imdbId, title: item.originalTitle || item.title },
+              { imdbId: item.imdbId, title: playbackLookupTitle(item) },
             ),
           );
         }
@@ -917,7 +943,7 @@ export function App() {
     if (!item) return;
     stopModalVideo();
     if (item.isAnime && !animeMalId()) {
-      const animeQuery = (item.originalTitle || item.title || "").trim();
+      const animeQuery = playbackLookupTitle(item).trim();
       if (animeQuery) {
         api<{ mal_id?: number | null }>(
           settings(),

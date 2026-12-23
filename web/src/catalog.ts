@@ -90,6 +90,29 @@ export type ListEntry = {
   at: number;
 };
 
+function searchKey(value: string | undefined): string {
+  return (value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** Keep exact title matches ahead of broad TMDB multi-search matches. */
+function searchRank(item: UnifiedTitle, query: string, filter: SearchFilter): number {
+  const q = searchKey(query);
+  const title = searchKey(item.title);
+  const original = searchKey(item.originalTitle);
+  const values = [title, original].filter(Boolean);
+  const exact = values.some((value) => value === q);
+  const starts = values.some((value) => value.startsWith(q));
+  const contains = values.some((value) => value.includes(q));
+  const typePenalty = filter === "tv" && item.mediaType !== "tv" || filter === "movie" && item.mediaType !== "movie" ? 20 : 0;
+  const animePenalty = filter === "anime" && !item.isAnime ? 100 : 0;
+  return (exact ? 0 : starts ? 10 : contains ? 20 : 40) + typePenalty + animePenalty;
+}
+
 // All external APIs are called through same-origin worker proxies (keys stay on the server).
 const TMDB_BASE = "/api/tmdb";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
@@ -797,6 +820,7 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
       .map((raw) => mapSummary(raw, filter === "all" || filter === "anime" ? undefined : filter))
       .filter((item): item is UnifiedTitle => Boolean(item));
     if (filter === "anime") rows = rows.filter((item) => item.isAnime);
+    rows.sort((a, b) => searchRank(a, q, filter) - searchRank(b, q, filter));
   }
 
   writeCache(cacheKey, rows, TTL.search);
