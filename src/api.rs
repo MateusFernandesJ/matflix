@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -15,6 +16,7 @@ use crate::catalog::sync_catalog;
 use crate::content::{ContentKind, PlaybackUnit, RawUnitParams};
 use crate::error::AppError;
 use crate::id::{encode_content_id, parse_id_segment, ContentIdParam, ContentRoutePath};
+use crate::logs::LogContext;
 use crate::providers::{
     fetch_aniskip, normalize_vtt, resolve_anime_meta, resolve_anime_streams,
     resolve_external_streams, rewrite_m3u8, url_encode, verify_url_sig,
@@ -285,8 +287,33 @@ async fn resolve_content_streams(
     let (season, episode) = unit.as_season_episode();
     let is_episodic = matches!(unit, PlaybackUnit::Episodic { .. });
     let r2_kind = effective_kind.spec().r2_kind.unwrap_or(MediaKind::Movie);
+    let play_started = Instant::now();
+    let play_context = || LogContext {
+        user_hash: Some(user.hash.clone()),
+        content_type: Some(effective_kind.segment().to_string()),
+        title: q.title.clone(),
+        tmdb_id: Some(item_id),
+        season: is_episodic.then_some(season),
+        episode: is_episodic.then_some(episode),
+        query: q.title.clone(),
+        ..Default::default()
+    };
+    state.logs.push_context(
+        "info",
+        "play_attempt",
+        None,
+        Some("play request received"),
+        play_context(),
+    );
 
     if effective_kind.spec().is_anime {
+        state.logs.push_context(
+            "info",
+            "play_source_search",
+            Some("animesfhd"),
+            Some("searching anime source by title, season and episode"),
+            play_context(),
+        );
         let mut result = resolve_anime_streams(
             &state.http,
             &state.ext_streams,
@@ -299,6 +326,17 @@ async fn resolve_content_streams(
             if is_episodic { episode } else { 1 },
         )
         .await;
+        state.logs.push_context(
+            if result.streams.is_empty() { "warn" } else { "info" },
+            "play_resolution",
+            Some(&result.provider_used),
+            Some("anime source resolution completed"),
+            LogContext {
+                result_count: Some(result.streams.len()),
+                duration_ms: Some(play_started.elapsed().as_millis()),
+                ..play_context()
+            },
+        );
         if is_episodic {
             attach_episode_subtitles_url(
                 &mut result.streams,
@@ -344,6 +382,13 @@ async fn resolve_content_streams(
 
     let fenix_result = match state.tg.clone() {
         Some(tg) => {
+            state.logs.push_context(
+                "info",
+                "play_source_search",
+                Some("fenix"),
+                Some("searching catalog by TMDB id"),
+                play_context(),
+            );
             if is_episodic {
                 resolve_episode_streams(&tg, &state.db, item_id, season, episode).await
             } else {
@@ -363,6 +408,13 @@ async fn resolve_content_streams(
                     "fenix stream failed, trying fallback providers: {e:?}"
                 );
             }
+            state.logs.push_context(
+                "info",
+                "play_source_search",
+                Some("external"),
+                Some("searching fallback sources by title and external id"),
+                play_context(),
+            );
             let fallback = resolve_external_streams(
                 &state.http,
                 &state.ext_streams,
@@ -391,6 +443,18 @@ async fn resolve_content_streams(
         }
         attach_r2_cache_bindings(state, &mut streams, &user, r2_kind, item_id, season, episode).await;
     }
+
+    state.logs.push_context(
+        if streams.is_empty() { "warn" } else { "info" },
+        "play_resolution",
+        Some(provider),
+        Some("source resolution completed"),
+        LogContext {
+            result_count: Some(streams.len()),
+            duration_ms: Some(play_started.elapsed().as_millis()),
+            ..play_context()
+        },
+    );
 
     let mut body = json!({
         "id": sqid,

@@ -6,11 +6,24 @@ import type { AuthUser } from "./login";
 type AdminTab = "vps" | "costs" | "users" | "logs";
 
 type AdminLog = {
-  ts: string;
-  method: string;
-  path: string;
-  status: number;
-  duration_ms: number;
+  ts: string | number;
+  level?: string;
+  event?: string;
+  provider?: string | null;
+  detail?: string | null;
+  user_hash?: string | null;
+  content_type?: string | null;
+  title?: string | null;
+  tmdb_id?: number | null;
+  season?: number | null;
+  episode?: number | null;
+  query?: string | null;
+  result_count?: number | null;
+  duration_ms?: number | null;
+  // Kept for compatibility with older access-log payloads.
+  method?: string;
+  path?: string;
+  status?: number;
   ip: string | null;
   user: string | null;
   cache?: string | null;
@@ -1099,7 +1112,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
               <Show
                 when={
                   (logsFilter() === "errors"
-                    ? logs().filter((l) => l.status >= 400)
+                    ? logs().filter((l) => (l.status || 0) >= 400 || l.level === "error" || l.level === "warn")
                     : logs()
                   ).length > 0
                 }
@@ -1110,43 +1123,44 @@ export function AdminDashboard(props: AdminDashboardProps) {
                     <thead>
                       <tr>
                         <th>Quando</th>
-                        <th>Método</th>
-                        <th>Caminho</th>
-                        <th>Status</th>
-                        <th>Cache</th>
-                        <th class="admin-table__num">ms</th>
+                        <th>Nível</th>
+                        <th>Evento</th>
+                        <th>Conteúdo</th>
+                        <th>Provider</th>
                         <th>Usuário</th>
-                        <th>IP</th>
+                        <th>Consulta</th>
+                        <th class="admin-table__num">ms</th>
                       </tr>
                     </thead>
                     <tbody>
                       <For
                         each={
                           logsFilter() === "errors"
-                            ? logs().filter((l) => l.status >= 400)
+                            ? logs().filter((l) => (l.status || 0) >= 400 || l.level === "error" || l.level === "warn")
                             : logs()
                         }
                       >
                         {(l) => (
                           <tr>
                             <td class="admin-mono admin-muted">{formatDate(l.ts)}</td>
-                            <td class="admin-mono">{l.method}</td>
-                            <td class="admin-mono admin-muted" style={{ "max-width": "260px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
-                              {l.path}
-                            </td>
                             <td>
-                              <span class={`admin-pill ${l.status >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>
-                                {l.status}
+                              <span class={`admin-pill ${l.level === "error" || l.level === "warn" || (l.status || 0) >= 400 ? "admin-pill--bad" : "admin-pill--ok"}`}>
+                                {l.level || l.status || "info"}
                               </span>
                             </td>
-                            <td>
-                              <span class={`admin-pill ${cachePillClass(l.cache)}`}>
-                                {l.cache || "—"}
-                              </span>
+                            <td class="admin-mono">{l.event || l.method || "—"}</td>
+                            <td class="admin-muted">
+                              {l.content_type || l.path || "—"}
+                              <Show when={l.title}>
+                                <div class="admin-mono">{l.title}</div>
+                              </Show>
                             </td>
-                            <td class="admin-table__num admin-mono">{l.duration_ms}</td>
-                            <td class="admin-mono">{l.user ? `@${l.user}` : "—"}</td>
-                            <td class="admin-mono admin-muted">{l.ip || "—"}</td>
+                            <td>{l.provider || "—"}</td>
+                            <td class="admin-mono">{l.user_hash || (l.user ? `@${l.user}` : "—")}</td>
+                            <td class="admin-muted" style={{ "max-width": "260px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} title={l.query || l.detail || ""}>
+                              {l.query || l.detail || l.cache || "—"}
+                            </td>
+                            <td class="admin-table__num admin-mono">{l.duration_ms ?? "—"}</td>
                           </tr>
                         )}
                       </For>

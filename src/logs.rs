@@ -19,6 +19,37 @@ pub struct LogEntry {
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u128>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogContext {
+    pub user_hash: Option<String>,
+    pub content_type: Option<String>,
+    pub title: Option<String>,
+    pub tmdb_id: Option<i64>,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub query: Option<String>,
+    pub result_count: Option<usize>,
+    pub duration_ms: Option<u128>,
 }
 
 #[derive(Clone)]
@@ -47,12 +78,32 @@ impl LogStore {
     }
 
     pub fn push(&self, level: &str, event: &str, provider: Option<&str>, detail: Option<&str>) {
+        self.push_context(level, event, provider, detail, LogContext::default());
+    }
+
+    pub fn push_context(
+        &self,
+        level: &str,
+        event: &str,
+        provider: Option<&str>,
+        detail: Option<&str>,
+        context: LogContext,
+    ) {
         let entry = LogEntry {
             ts: now_secs(),
             level: level.to_string(),
             event: event.to_string(),
             provider: provider.map(|p| sanitize_detail(p)),
             detail: detail.map(sanitize_detail),
+            user_hash: context.user_hash.map(|v| sanitize_detail(&v)),
+            content_type: context.content_type.map(|v| sanitize_detail(&v)),
+            title: context.title.map(|v| sanitize_detail(&v)),
+            tmdb_id: context.tmdb_id,
+            season: context.season,
+            episode: context.episode,
+            query: context.query.map(|v| sanitize_detail(&v)),
+            result_count: context.result_count,
+            duration_ms: context.duration_ms,
         };
         let mut guard = self.inner.lock().unwrap();
         if guard.len() >= self.capacity {
