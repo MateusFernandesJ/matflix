@@ -2432,6 +2432,16 @@
   margin: -40px -64px -192px;
 }
 
+.catalog-main .catalog-row {
+  position: relative;
+  z-index: 1;
+}
+
+.catalog-main .catalog-row:has(.card-slot.is-expanded),
+.catalog-main .carousel-track:has(.card-slot.is-expanded) {
+  z-index: 40;
+}
+
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
 
