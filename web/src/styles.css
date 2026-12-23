@@ -459,8 +459,6 @@
   flex-direction: column;
   gap: 4px;
   margin-bottom: 8px;
-  content-visibility: auto;
-  contain-intrinsic-size: 0 260px;
 }
 
 .catalog-row__head {

@@ -328,11 +328,13 @@ export function App() {
 
       if (heroCandidate?.backdropUrl) preloadImage(heroCandidate.backdropUrl, "high");
 
-      // Paint the hero together with the first row (continueWatching) so the
-      // first visual progress lands sooner (Speed Index), while heavier rows
-      // still mount in idle tasks below.
-      setHome((prev) => ({ ...prev, featured: heroCandidate, continueWatching, myList: myListEntries }));
+      // Paint the hero alone first; the card rows mount in idle tasks so the first
+      // render task stays short (no long blocking task on the main thread).
+      setHome((prev) => ({ ...prev, featured: heroCandidate }));
       if (!catalogReady()) setCatalogReady(true);
+      enqueueIdle(() => {
+        setHome((prev) => ({ ...prev, continueWatching, myList: myListEntries }));
+      });
 
       // Enrich the hero in the background so the splash releases sooner.
       if (heroCandidate) {
@@ -1580,14 +1582,7 @@ export function App() {
             {(src) => (
               <img
                 class="hero-bg"
-                src={src().replace(/\/t\/p\/[^/]+\//, "/t/p/w500/")}
-                srcset={(() => {
-                  const u = src();
-                  if (!/\/t\/p\/[^/]+\//.test(u)) return undefined;
-                  const base = u.replace(/\/t\/p\/[^/]+\//, "/t/p/");
-                  return `${base.replace("/t/p/", "/t/p/w500/")} 500w, ${base.replace("/t/p/", "/t/p/w780/")} 780w`;
-                })()}
-                sizes="100vw"
+                src={src()}
                 alt={featured()?.title || ""}
                 width="780"
                 height="439"
