@@ -197,7 +197,19 @@ export function App() {
   const [streamsLoading, setStreamsLoading] = createSignal(false);
   const [streamMessage, setStreamMessage] = createSignal("");
   const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
+  const [playerStream, setPlayerStream] = createSignal<Stream | null>(null);
+  const [playerItem, setPlayerItem] = createSignal<UnifiedTitle | null>(null);
   let closingPlayer = false;
+
+  createEffect(() => {
+    const stream = activePlayer();
+    const item = detail();
+    if (stream) setPlayerStream(stream);
+    if (item) setPlayerItem(item);
+  });
+
+  const currentPlayerStream = () => playerStream() || activePlayer();
+  const currentPlayerItem = () => playerItem() || detail();
 
   const apiKeys = createMemo<ApiKeys>(() => ({
     tmdbToken: settings().tmdbToken,
@@ -2557,31 +2569,31 @@ export function App() {
         <Player
           settings={settings()}
           user={authUser()?.user || ""}
-          stream={activePlayer()!}
+          stream={currentPlayerStream()!}
           streams={streams()}
-          isAnime={detail()!.isAnime}
-          title={detail()!.title}
+          isAnime={currentPlayerItem()!.isAnime}
+          title={currentPlayerItem()!.title}
           subtitle={
-            detail()!.mediaType === "tv" && selectedEpisode()
+            currentPlayerItem()!.mediaType === "tv" && selectedEpisode()
               ? `T${selectedSeason()}:E${selectedEpisode()!.episodeNumber} · ${selectedEpisode()!.name}`
-              : detail()!.yearLabel || activePlayer()!.quality || "Original"
+              : currentPlayerItem()!.yearLabel || currentPlayerStream()!.quality || "Original"
           }
-          posterUrl={selectedEpisode()?.thumbnailUrl || detail()!.backdropUrl || detail()!.posterUrl}
-          episodes={detail()!.mediaType === "tv" ? seasonEpisodes() : []}
-          currentEpisodeNumber={selectedEpisode()?.episodeNumber ?? (detail()!.mediaType === "tv" ? 1 : undefined)}
+          posterUrl={selectedEpisode()?.thumbnailUrl || currentPlayerItem()!.backdropUrl || currentPlayerItem()!.posterUrl}
+          episodes={currentPlayerItem()!.mediaType === "tv" ? seasonEpisodes() : []}
+          currentEpisodeNumber={selectedEpisode()?.episodeNumber ?? (currentPlayerItem()!.mediaType === "tv" ? 1 : undefined)}
           seasonNumber={selectedSeason()}
-          malId={detail()!.isAnime ? animeMalId() : null}
+          malId={currentPlayerItem()!.isAnime ? animeMalId() : null}
           cacheContext={{
-            mediaType: detail()!.isAnime ? "anime" : detail()!.mediaType === "movie" ? "movie" : "series",
-            id: detail()!.id,
-            season: detail()!.mediaType === "tv" ? selectedSeason() : undefined,
-            episode: detail()!.mediaType === "tv" ? selectedEpisode()?.episodeNumber ?? 1 : undefined,
+            mediaType: currentPlayerItem()!.isAnime ? "anime" : currentPlayerItem()!.mediaType === "movie" ? "movie" : "series",
+            id: currentPlayerItem()!.id,
+            season: currentPlayerItem()!.mediaType === "tv" ? selectedSeason() : undefined,
+            episode: currentPlayerItem()!.mediaType === "tv" ? selectedEpisode()?.episodeNumber ?? 1 : undefined,
           }}
           onSelectStream={(nextStream) => setActivePlayer(nextStream)}
           onSelectEpisode={playEpisodeFromPlayer}
           onExitSave={(info) => {
             const episode = selectedEpisode();
-            const item = detail();
+            const item = currentPlayerItem();
             if (!item) return;
             const epLabel = item.mediaType === "tv" && episode
               ? `T${info.season || selectedSeason()}:E${info.episode || episode.episodeNumber}`

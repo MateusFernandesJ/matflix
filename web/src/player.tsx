@@ -201,10 +201,11 @@ export function Player(props: Props) {
   const alignHistoryTarget = () => {
     if (!rootEl) return;
     const target = document.querySelector('[aria-label="Abrir histórico"]') as HTMLElement | null;
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
+    const fullscreenRoot = document.fullscreenElement === rootEl;
+    if (!target && !fullscreenRoot) return;
+    const rect = target?.getBoundingClientRect();
+    const x = fullscreenRoot ? window.innerWidth - 104 : rect!.left + rect!.width / 2;
+    const y = fullscreenRoot ? 40 : rect!.top + rect!.height / 2;
     rootEl.style.setProperty("--history-target-x", `${x}px`);
     rootEl.style.setProperty("--history-target-y", `${y}px`);
     rootEl.style.setProperty("--history-dx", `${x - window.innerWidth / 2}px`);
