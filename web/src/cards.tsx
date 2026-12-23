@@ -1,5 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
-import { fetchTitledBackdrop, fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
+import { For, Show, createSignal } from "solid-js";
+import { fetchTitleExtras, videoUrl, type TitleExtras, type UnifiedTitle } from "./catalog";
 import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./icons";
 
 const AGE_COLORS: Record<string, string> = {
@@ -29,31 +29,10 @@ export function NetflixCard(props: NetflixCardProps) {
   const [playing, setPlaying] = createSignal(false);
   const [extras, setExtras] = createSignal<TitleExtras | null>(null);
   const [liked, setLiked] = createSignal(false);
-  const [titledBackdrop, setTitledBackdrop] = createSignal<string | null>(null);
-  let slotEl!: HTMLDivElement;
   let video: HTMLVideoElement | undefined;
   let hoverTimer: number | undefined;
   let hoverVersion = 0;
-
-  onMount(() => {
-    if (!props.tmdbToken.trim()) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
-          .then((url) => {
-            if (url) setTitledBackdrop(url);
-          })
-          .catch(() => undefined);
-      },
-      { rootMargin: "250px" },
-    );
-    observer.observe(slotEl);
-    onCleanup(() => observer.disconnect());
-  });
-
-  const backdrop = () => titledBackdrop() || props.item.backdropUrl || props.item.posterUrl;
+  const backdrop = () => props.item.backdropUrl || props.item.posterUrl;
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {
     const p = props.item.progress;
@@ -94,7 +73,7 @@ export function NetflixCard(props: NetflixCardProps) {
       playTrailer();
       return;
     }
-    fetchTitleExtras({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken)
+    fetchTitleExtras({ id: props.item.id, mediaType: props.item.mediaType }, props.tmdbToken, { includeTitledBackdrop: false })
       .then((data) => {
         if (current !== hoverVersion) return;
         setExtras(data);
@@ -117,7 +96,6 @@ export function NetflixCard(props: NetflixCardProps) {
 
   return (
     <div
-      ref={slotEl}
       class="card-slot"
       classList={{ "is-expanded": expanded() }}
     >

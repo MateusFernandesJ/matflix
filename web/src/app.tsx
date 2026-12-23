@@ -2,7 +2,6 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount }
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
-  fetchFanartLogo,
   fetchTitleExtras,
   fetchDiscover,
   hydrateLocalEntry,
@@ -143,7 +142,6 @@ export function App() {
   });
   const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
   const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
-  const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
   const [homeLoading, setHomeLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
 
@@ -374,7 +372,7 @@ export function App() {
         void resolveCatalogTitle(
           { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
           keys,
-          { includeEpisodes: true },
+          { includeEpisodes: false, imageQuality: "card" },
         )
           .then((enriched) => {
             if (!enriched) return;
@@ -388,16 +386,6 @@ export function App() {
             // Keep un-enriched candidate
           });
       }
-
-      const featuredCards = sciFiMovies.slice(0, 6);
-      Promise.allSettled(
-        featuredCards.map(async (card) => {
-          const logo = await fetchFanartLogo("movie", card.id, null, keys.fanartKey);
-          if (logo) {
-            setHomeLogos((prev) => ({ ...prev, [`movie:${card.id}`]: logo }));
-          }
-        }),
-      );
 
       // Phase 2: load the rest in the background.
       void (async () => {
@@ -769,7 +757,11 @@ export function App() {
         resolveCatalogTitle(
           { id: item.id, mediaType: item.mediaType },
           apiKeys(),
-          { includeEpisodes: true },
+          {
+            includeEpisodes: true,
+            imageQuality: autoWatch ? "card" : "detail",
+            includeLogo: !autoWatch,
+          },
         ),
         item.isAnime
           ? api<{ mal_id?: number | null; episode_count?: number | null }>(

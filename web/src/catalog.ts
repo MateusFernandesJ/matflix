@@ -239,10 +239,10 @@ export function preloadImage(url: string | null | undefined): void {
   img.src = url;
 }
 
-export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w500") =>
+export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w342") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
-export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w1280") =>
+export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w780") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
 function stripHtml(input: string | null | undefined): string {
@@ -372,8 +372,8 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = 
     runtimeMinutes: null,
     runtimeLabel: mediaType === "tv" ? "Série" : "Filme",
     genres: (raw.genre_ids || []).map((id) => GENRE_MAP_PT[id]).filter(Boolean).slice(0, 3),
-    posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    posterUrl: tmdbPoster(raw.poster_path, "w342"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: null,
     tvdbId: null,
@@ -386,7 +386,7 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = 
   };
 }
 
-function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
+function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType, imageQuality: "card" | "detail" = "detail"): UnifiedTitle {
   const title = raw.title || raw.name || "Sem título";
   const startYear = (raw.release_date || raw.first_air_date || "").slice(0, 4);
   const endYear = (raw.last_air_date || "").slice(0, 4);
@@ -410,6 +410,8 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
       episodeCount: s.episode_count,
       episodes: [],
     }));
+  const posterSize = imageQuality === "detail" ? "w780" : "w342";
+  const backdropSize = imageQuality === "detail" ? "w1280" : "w780";
   return {
     id: raw.id,
     mediaType,
@@ -421,8 +423,8 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
     runtimeMinutes,
     runtimeLabel: formatRuntime(runtimeMinutes, mediaType),
     genres: (raw.genres || []).map((g) => g.name).filter(Boolean),
-    posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    posterUrl: tmdbPoster(raw.poster_path, posterSize),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, backdropSize),
     logoUrl: null,
     imdbId: raw.external_ids?.imdb_id || null,
     tvdbId: raw.external_ids?.tvdb_id || null,
@@ -760,7 +762,7 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
 export async function resolveCatalogTitle(
   input: { id?: number; query?: string; mediaType?: MediaType },
   keys: ApiKeys,
-  options?: { includeEpisodes?: boolean },
+  options?: { includeEpisodes?: boolean; imageQuality?: "card" | "detail"; includeLogo?: boolean },
 ): Promise<UnifiedTitle | null> {
   let id = input.id;
   let mediaType = input.mediaType;
@@ -806,15 +808,20 @@ export async function resolveCatalogTitle(
     }
   }
 
-  const unified = mapDetail(detailRaw, mediaType);
-  preloadImage(unified.backdropUrl);
-  preloadImage(unified.posterUrl);
+  const imageQuality = options?.imageQuality || "detail";
+  const unified = mapDetail(detailRaw, mediaType, imageQuality);
+  if (imageQuality === "detail") {
+    preloadImage(unified.backdropUrl);
+    preloadImage(unified.posterUrl);
+  }
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
   // Run Fanart.tv, OMDb and TVMaze in parallel using TMDB external_ids
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
-    fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+    options?.includeLogo === false
+      ? Promise.resolve(null)
+      : fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
     fetchOmdbRating(unified.imdbId, keys.omdbKey),
     includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
   ]);
@@ -1020,7 +1027,7 @@ export async function loadHomeCatalog(
       const enriched = await resolveCatalogTitle(
         { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
         keys,
-        { includeEpisodes: false },
+        { includeEpisodes: false, imageQuality: "card" },
       );
       if (enriched) featured = enriched;
     } catch {
@@ -1075,7 +1082,7 @@ export async function fetchTitledBackdrop(
       token,
     );
     const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
-    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w780") : null;
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w1280") : null;
     writeCache(cacheKey, url, TTL.detail);
     return url;
   } catch {
@@ -1109,9 +1116,11 @@ const EMPTY_EXTRAS: TitleExtras = {
 export async function fetchTitleExtras(
   item: { id: number; mediaType: MediaType },
   token: string,
+  options?: { includeTitledBackdrop?: boolean },
 ): Promise<TitleExtras> {
   if (!token.trim()) return EMPTY_EXTRAS;
-  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}`;
+  const includeTitledBackdrop = options?.includeTitledBackdrop !== false;
+  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}:${includeTitledBackdrop ? "detail" : "card"}`;
   const cached = readCache<TitleExtras>(cacheKey);
   if (cached) return cached;
 
@@ -1148,7 +1157,7 @@ export async function fetchTitleExtras(
     }
 
     const crew = details.credits?.crew || [];
-    const titledBackdrop = await fetchTitledBackdrop(item, token);
+    const titledBackdrop = includeTitledBackdrop ? await fetchTitledBackdrop(item, token) : null;
     const extras: TitleExtras = {
       trailerKey: bestVideo?.key || null,
       titledBackdrop,
