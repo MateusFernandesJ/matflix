@@ -467,10 +467,54 @@
   margin-bottom: 8px;
 }
 
+.catalog-row--editorial {
+  padding: var(--gutter-md) var(--gutter-md) 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(229, 9, 20, 0.28);
+  background: linear-gradient(
+    135deg,
+    rgba(229, 9, 20, 0.14) 0%,
+    rgba(35, 35, 35, 0.78) 46%,
+    rgba(24, 24, 24, 0.94) 100%
+  );
+  box-shadow: 0 14px 34px var(--shadow-soft);
+  overflow: visible;
+}
+
 .catalog-row__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.catalog-row__head--editorial {
+  align-items: flex-start;
+  gap: var(--gutter-md);
+  margin-bottom: var(--gutter-xs);
+}
+
+.catalog-row__title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.catalog-row__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted-85);
+}
+
+.catalog-row__eyebrow img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
 }
 
 .catalog-row__title {
@@ -480,6 +524,23 @@
   font-weight: 600;
   letter-spacing: -0.01em;
   text-wrap: balance;
+}
+
+.catalog-row__title--editorial {
+  border-left: 4px solid var(--brand-red);
+  padding-left: 10px;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 700;
+  color: var(--dark-on-surface);
+}
+
+.catalog-row__subtitle {
+  margin: 0;
+  padding-left: 14px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dark-on-surface-variant);
 }
 
 .row-indicators {
@@ -2421,7 +2482,28 @@
   color: #fff;
 }
 
+@media (min-width: 640px) {
+  .catalog-row--editorial {
+    padding: 20px var(--gutter-lg) 16px;
+  }
+
+  .catalog-main .catalog-row--editorial .carousel-track {
+    padding: 44px var(--gutter-lg) 200px;
+    margin: -40px calc(var(--gutter-lg) * -1) -192px;
+  }
+}
+
 @media (max-width: 639px) {
+  .catalog-row__title--editorial {
+    font-size: 21px;
+    line-height: 27px;
+  }
+
+  .catalog-main .catalog-row--editorial .carousel-track {
+    padding: 70px var(--gutter-md) 140px;
+    margin: -66px calc(var(--gutter-md) * -1) -132px;
+  }
+
   .hero-wrapper {
     min-height: 78vh;
   }

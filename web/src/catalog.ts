@@ -1,4 +1,11 @@
 import { notifyUnauthorized, type MediaType, type Settings } from "./api";
+import {
+  CHRISTMAS_CURATED_MOVIES,
+  isFamilyChristmasSafe,
+  resolveAvailableChristmasIds,
+  runWithConcurrency,
+  type CatalogStatsPayload,
+} from "./christmas";
 
 export type SearchFilter = "all" | "tv" | "movie" | "anime";
 
@@ -54,6 +61,7 @@ export type HomeCatalog = {
   featured: UnifiedTitle | null;
   continueWatching: UnifiedTitle[];
   myList: UnifiedTitle[];
+  christmasMovies: UnifiedTitle[];
   sciFiAdventure: UnifiedTitle[];
   rows: HomeCatalogRow[];
 };
@@ -387,6 +395,7 @@ function tmdbFetch<T>(path: string, params: Record<string, string>, _token: stri
 
 type TmdbSummaryRaw = {
   id: number;
+  adult?: boolean;
   media_type?: string;
   title?: string;
   name?: string;
@@ -1130,6 +1139,7 @@ export async function loadHomeCatalog(
     horrorMovies,
     sciFiMovies,
     animationMovies,
+    christmasMovies,
   ] = await Promise.all([
     searchCatalog("", "all", keys),
     searchCatalog("", "movie", keys),
@@ -1142,6 +1152,7 @@ export async function loadHomeCatalog(
     fetchDiscover("/discover/movie", { with_genres: "27", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
     fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
     fetchDiscover("/discover/movie", { with_genres: "16", without_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken),
+    loadChristmasCatalog(keys),
   ]);
 
   const continueWatching: UnifiedTitle[] = watchHistory.length
@@ -1198,9 +1209,89 @@ export async function loadHomeCatalog(
     featured,
     continueWatching,
     myList,
+    christmasMovies,
     sciFiAdventure: sciFiMovies.slice(0, 12),
     rows,
   };
+}
+
+async function fetchCatalogStats(): Promise<CatalogStatsPayload | null> {
+  try {
+    const res = await fetch("/api/fenix/api/catalog", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(res);
+    if (!res.ok) return null;
+    return (await res.json()) as CatalogStatsPayload;
+  } catch {
+    return null;
+  }
+}
+
+async function checkMovieInCatalog(tmdbId: number, cacheBucket: string): Promise<boolean> {
+  const cacheKey = `christmas:avail:${cacheBucket}:${tmdbId}`;
+  const cached = readCache<boolean>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const res = await fetch(`/api/fenix/api/search?tmdb_id=${encodeURIComponent(String(tmdbId))}&type=movie`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(res);
+    if (!res.ok) return false;
+    const data = (await res.json()) as { available?: boolean };
+    const available = data?.available === true;
+    writeCache(cacheKey, available, TTL.search);
+    return available;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Load the static curated editorial Christmas collection ("Melhores Filmes de Natal").
+ * Filters unavailable titles via `/api/fenix/api/catalog` + `/api/fenix/api/search`,
+ * then hydrates TMDB metadata in Portuguese while preserving curated order.
+ */
+export async function loadChristmasCatalog(keys: ApiKeys): Promise<UnifiedTitle[]> {
+  let bucket = "none";
+  const availableIds = await resolveAvailableChristmasIds(
+    {
+      fetchCatalogStats: async () => {
+        const stats = await fetchCatalogStats();
+        if (stats && typeof stats.movies === "number" && stats.movies > 0) {
+          bucket = String(stats.updated_at || stats.movies);
+        }
+        return stats;
+      },
+      checkMovieAvailable: (tmdbId) => checkMovieInCatalog(tmdbId, bucket),
+      concurrency: 6,
+    },
+    CHRISTMAS_CURATED_MOVIES,
+  );
+
+  if (!availableIds.length) return [];
+
+  const resolved = await runWithConcurrency(availableIds, 6, async (id) => {
+    try {
+      const detail = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+      const genreIds = (detail.genres || []).map((g) => g.id);
+      const genreNames = (detail.genres || []).map((g) => g.name);
+      if (!isFamilyChristmasSafe({ adult: detail.adult, genreIds, genres: genreNames })) {
+        return null;
+      }
+      const unified = mapDetail(detail, "movie");
+      unified.posterUrl = tmdbPoster(detail.poster_path, "w342");
+      unified.backdropUrl = tmdbBackdrop(detail.backdrop_path, "w342");
+      return unified;
+    } catch {
+      return null;
+    }
+  });
+
+  return resolved.filter((item): item is UnifiedTitle => Boolean(item));
 }
 
 export type TitleExtras = {

@@ -8,6 +8,7 @@ import {
   getCacheStats,
   getSeasonEpisodes,
   loadCatalogPage,
+  loadChristmasCatalog,
   loadHomeCatalog,
   preloadImage,
   resolveCatalogTitle,
@@ -142,12 +143,14 @@ export function App() {
     featured: null,
     continueWatching: [],
     myList: [],
+    christmasMovies: [],
     sciFiAdventure: [],
     rows: [],
   });
   const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
   const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
   const [homeLoading, setHomeLoading] = createSignal(false);
+  const [christmasLoading, setChristmasLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
 
   // Infinite catalog state per active tab
@@ -358,13 +361,14 @@ export function App() {
         null;
 
       // Release loading screen as soon as the first view is ready.
-      setHome({
+      setHome((prev) => ({
         featured: heroCandidate,
         continueWatching,
         myList: myListEntries,
+        christmasMovies: prev.christmasMovies,
         sciFiAdventure: [],
         rows,
-      });
+      }));
       setHomeLoading(false);
       if (!catalogReady()) setCatalogReady(true);
 
@@ -387,6 +391,17 @@ export function App() {
             // Keep un-enriched candidate
           });
       }
+
+      // Editorial Christmas collection: loads alongside first rows without blocking hero paint.
+      setChristmasLoading(true);
+      void loadChristmasCatalog(keys)
+        .then((christmasMovies) => {
+          setHome((prev) => ({ ...prev, christmasMovies }));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          setChristmasLoading(false);
+        });
 
       // Phase 1b: first catalog rows load after the hero and do not block its paint.
       void (async () => {
@@ -1237,7 +1252,8 @@ export function App() {
     setSearchResults([]);
     setWatchHistory([]);
     setMyList([]);
-    setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
+    setHome({ featured: null, continueWatching: [], myList: [], christmasMovies: [], sciFiAdventure: [], rows: [] });
+    setChristmasLoading(false);
     setView("home");
     setNavStack(["home"]);
     if (splashTimer) {
@@ -1972,6 +1988,52 @@ export function App() {
               >
                 <div class="netflix-grid">
                   <For each={filterByNav(home().myList)}>
+                    {(item) => (
+                      <NetflixCard
+                        item={item}
+                        tmdbToken={settings().tmdbToken}
+                        inMyList={isInMyList(item)}
+                        onOpen={() => openDetail(item)}
+                        onPlay={() => openDetail(item, true)}
+                        onToggleList={() => toggleMyList(item)}
+                      />
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Show>
+
+          {/* Editorial highlight: Melhores Filmes de Natal (fixed at top of categories area) */}
+          <Show when={(navFilter() === "all" || navFilter() === "movie") && (christmasLoading() || filterByNav(home().christmasMovies).length > 0)}>
+            <section class="catalog-row catalog-row--editorial" aria-label="Melhores Filmes de Natal">
+              <div class="catalog-row__head catalog-row__head--editorial">
+                <div class="catalog-row__title-group">
+                  <div class="catalog-row__eyebrow">
+                    <img src="/icon.svg" alt="" />
+                    <span>Seleção Especial</span>
+                  </div>
+                  <h2 class="catalog-row__title catalog-row__title--editorial">Melhores Filmes de Natal</h2>
+                  <p class="catalog-row__subtitle">
+                    Clássicos consagrados e animações para assistir com toda a família
+                  </p>
+                </div>
+                <div class="row-indicators" aria-hidden="true">
+                  <span class="is-active" />
+                  <span />
+                  <span />
+                </div>
+              </div>
+              <Show
+                when={!christmasLoading() || home().christmasMovies.length > 0}
+                fallback={
+                  <div class="carousel-track no-scrollbar">
+                    <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
+                  </div>
+                }
+              >
+                <div class="carousel-track no-scrollbar">
+                  <For each={filterByNav(home().christmasMovies)}>
                     {(item) => (
                       <NetflixCard
                         item={item}
