@@ -1,4 +1,4 @@
-// Neve de Natal (biblioteca jschristmas). Carregada sob demanda, só quando há movimento permitido.
+// Neve de Natal (biblioteca jschristmas). Carregada sob demanda e sempre ativa.
 const SNOW_OPTIONS = {
   maxSnowflakes: 180,
   particlesPerThousandPixels: 0.12,
@@ -7,7 +7,6 @@ const SNOW_OPTIONS = {
 
 export async function startSnow(): Promise<void> {
   if (typeof window === "undefined") return;
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   // A lib injeta um <style> global que altera html/body (width: 100vw, overflow-x: hidden).
   // Usamos apenas os estilos escopados de .snow-container/.snowflake definidos em styles.css.
   const { default: JSChristmas } = await import("jschristmas");

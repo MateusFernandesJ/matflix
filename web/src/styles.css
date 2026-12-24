@@ -3688,6 +3688,3 @@
   100% { opacity: 0.3; transform: translate(10vw, 100vh); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .snow-container { display: none; }
-}
