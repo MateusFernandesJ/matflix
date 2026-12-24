@@ -17,18 +17,16 @@ export function SnowflakeLoader(props: Props) {
     let destroy: (() => void) | null = null;
 
     void (async () => {
-      const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const { default: lottie } = await import("lottie-web/build/player/lottie_light");
       if (cancelled) return;
       const animation = lottie.loadAnimation({
         container: host,
         renderer: "svg",
         loop: true,
-        autoplay: !prefersReducedMotion,
+        autoplay: true,
         path: "/snowflake-loader.json",
         rendererSettings: { preserveAspectRatio: "xMidYMid meet" },
       });
-      if (prefersReducedMotion) animation.goToAndStop(30, true);
       destroy = () => animation.destroy();
     })();
 
