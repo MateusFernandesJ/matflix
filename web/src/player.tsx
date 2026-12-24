@@ -11,6 +11,7 @@ import {
   type SubtitlesResponse,
 } from "./api";
 import type { UnifiedEpisode } from "./catalog";
+import { SnowflakeLoader } from "./snowflake-loader";
 import {
   CACHE_LOOKUP_TIMEOUT_MS,
   DEFAULT_CLIP_DURATION_SECONDS,
@@ -1191,7 +1192,7 @@ export function Player(props: Props) {
       <Show when={endTransition() === "episode"}>
         <div class="playback-finish playback-finish--episode" role="status" aria-live="polite">
           <img src="/logo.svg" alt="MSflix" class="playback-finish__logo" />
-          <span class="player-spinner player-spinner--lg" aria-label="Carregando próximo episódio" />
+          <SnowflakeLoader label="Carregando próximo episódio" />
         </div>
       </Show>
 
@@ -1248,7 +1249,7 @@ export function Player(props: Props) {
         </Show>
 
         <Show when={!errorMsg() && buffering()}>
-          <span class="player-spinner player-spinner--lg" role="status" aria-label="Carregando vídeo" />
+          <SnowflakeLoader label="Carregando vídeo" />
         </Show>
 
         <Show when={!errorMsg() && !buffering()}>

@@ -1589,6 +1589,19 @@
   border-width: 3px;
 }
 
+/* Loader do player: animação Lottie (public/snowflake-loader.json). Mesmo box do spinner antigo. */
+.snowflake-loader {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+.snowflake-loader svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 @keyframes samflix-spin {
   to { transform: rotate(360deg); }
 }
