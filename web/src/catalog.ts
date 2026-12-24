@@ -1,6 +1,7 @@
 import { notifyUnauthorized, type MediaType, type Settings } from "./api";
 import {
   CHRISTMAS_CURATED_MOVIES,
+  HERO_CHRISTMAS_IDS,
   isFamilyChristmasSafe,
   resolveAvailableChristmasIds,
   runWithConcurrency,
@@ -59,6 +60,7 @@ export type UnifiedTitle = {
 export type HomeCatalogRow = { key: string; title: string; items: UnifiedTitle[] };
 export type HomeCatalog = {
   featured: UnifiedTitle | null;
+  heroSlides: UnifiedTitle[];
   continueWatching: UnifiedTitle[];
   myList: UnifiedTitle[];
   christmasMovies: UnifiedTitle[];
@@ -1174,31 +1176,8 @@ export async function loadHomeCatalog(
     { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
   ].filter((r) => r.items.length > 0);
 
-  // Pick featured title: prefer first trending item with backdrop, fallback to first item
-  const heroCandidate =
-    trendingAll.find((t) => t.backdropUrl) ||
-    trendingMovies.find((t) => t.backdropUrl) ||
-    sciFiMovies.find((t) => t.backdropUrl) ||
-    continueWatching.find((t) => t.backdropUrl) ||
-    trendingAll[0] ||
-    trendingMovies[0] ||
-    sciFiMovies[0] ||
-    continueWatching[0] ||
-    null;
-
-  let featured: UnifiedTitle | null = heroCandidate;
-  if (heroCandidate) {
-    try {
-      const enriched = await resolveCatalogTitle(
-        { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
-        keys,
-        { includeEpisodes: false },
-      );
-      if (enriched) featured = enriched;
-    } catch {
-      featured = heroCandidate;
-    }
-  }
+  const heroSlides = await loadChristmasHeroSlides(keys, christmasMovies);
+  const featured = heroSlides[0] || christmasMovies[0] || trendingAll.find((t) => t.backdropUrl) || null;
 
   if (featured) {
     preloadImage(featured.backdropUrl);
@@ -1207,12 +1186,55 @@ export async function loadHomeCatalog(
 
   return {
     featured,
+    heroSlides,
     continueWatching,
     myList,
     christmasMovies,
     sciFiAdventure: sciFiMovies.slice(0, 12),
     rows,
   };
+}
+
+function upgradeHeroBackdrop(url: string | null): string | null {
+  if (!url) return null;
+  return url.replace(/\/t\/p\/w(?:342|780)\//, "/t/p/w1280/");
+}
+
+export async function loadChristmasHeroSlides(
+  keys: ApiKeys,
+  availableChristmas: readonly UnifiedTitle[] = [],
+  limit = 5,
+): Promise<UnifiedTitle[]> {
+  const availableSet = new Set(availableChristmas.map((m) => m.id));
+  const candidateIds: number[] = [];
+
+  for (const id of HERO_CHRISTMAS_IDS) {
+    if (!availableSet.size || availableSet.has(id)) {
+      candidateIds.push(id);
+    }
+  }
+  for (const item of availableChristmas) {
+    if (candidateIds.length >= limit) break;
+    if (!candidateIds.includes(item.id) && item.backdropUrl) {
+      candidateIds.push(item.id);
+    }
+  }
+
+  const targetIds = candidateIds.slice(0, limit);
+  const enriched = await runWithConcurrency(targetIds, 3, async (id) => {
+    try {
+      const title = await resolveCatalogTitle({ id, mediaType: "movie" }, keys, { includeEpisodes: false });
+      if (!title) return availableChristmas.find((m) => m.id === id) || null;
+      return {
+        ...title,
+        backdropUrl: upgradeHeroBackdrop(title.backdropUrl),
+      };
+    } catch {
+      return availableChristmas.find((m) => m.id === id) || null;
+    }
+  });
+
+  return enriched.filter((item): item is UnifiedTitle => Boolean(item && (item.backdropUrl || item.posterUrl)));
 }
 
 async function fetchCatalogStats(): Promise<CatalogStatsPayload | null> {

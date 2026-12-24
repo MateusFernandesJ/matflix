@@ -4,6 +4,14 @@ export type CuratedChristmasEntry = {
   readonly year: number;
 };
 
+export const HERO_CHRISTMAS_IDS: readonly number[] = [
+  771, // Esqueceram de Mim (1990)
+  508947, // Klaus (2019)
+  5255, // O Expresso Polar (2004)
+  360920, // O Grinch (2018)
+  10719, // Um Duende em Nova York (2003)
+];
+
 /**
  * Curadoria editorial fixa de filmes natalinos clássicos e familiares.
  * Prioriza clássicos consagrados, animações, comédias e dramas leves amplamente
