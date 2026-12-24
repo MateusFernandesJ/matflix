@@ -1591,8 +1591,8 @@
 
 /* Loader do player: animação Lottie (public/snowflake-loader.json). */
 .snowflake-loader {
-  width: 92px;
-  height: 92px;
+  width: 192px;
+  height: 192px;
   flex: 0 0 auto;
 }
 
