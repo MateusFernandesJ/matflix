@@ -104,13 +104,13 @@
 }
 
 .brand-logo {
-  height: 28px;
+  height: 37.15px;
   width: auto;
   object-fit: contain;
 }
 
 .brand-logo--lg {
-  height: 36px;
+  height: 47.76px;
 }
 
 .top-nav {
@@ -2748,7 +2748,7 @@
 .boot-splash__logo {
   position: relative;
   z-index: 1;
-  height: 40px;
+  height: 53.07px;
   width: auto;
   opacity: 0.9;
   transition: transform 600ms cubic-bezier(0.2, 0, 0, 1);
@@ -2795,7 +2795,7 @@
 }
 
 .login-loading__logo {
-  height: 40px;
+  height: 53.07px;
   width: auto;
   opacity: 0.9;
 }

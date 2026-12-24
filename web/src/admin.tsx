@@ -614,7 +614,7 @@ export function AdminDashboard(props: AdminDashboardProps) {
             onClick={props.onBack}
             aria-label="Voltar ao catálogo MSflix"
           >
-            <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="225" />
+            <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="199" />
           </button>
           <span class="admin-head-title">Painel Admin</span>
         </div>

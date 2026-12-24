@@ -1218,7 +1218,7 @@ export function Player(props: Props) {
               aria-label="Ir para início"
               onClick={() => props.onGoHome?.()}
             >
-              <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="225" />
+              <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="199" />
             </button>
           </Show>
         </div>
