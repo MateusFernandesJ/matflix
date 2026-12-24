@@ -3641,3 +3641,40 @@
     font-size: 38px;
   }
 }
+
+/* ========================
+   NEVE DE NATAL
+   Estilos escopados usados por src/snow.ts (a lib jschristmas só cria os divs).
+   ======================== */
+.snow-container {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: 99999;
+  pointer-events: none;
+}
+
+.snowflake {
+  position: absolute;
+  border-radius: 50%;
+  background-color: #fff;
+  opacity: 0.8;
+  pointer-events: none;
+  will-change: transform;
+}
+
+@keyframes fall {
+  0% { opacity: 0; transform: translateY(0); }
+  10% { opacity: 1; }
+  100% { opacity: 0.5; transform: translateY(100vh); }
+}
+
+@keyframes diagonal-fall {
+  0% { opacity: 0; transform: translate(0, 0); }
+  10% { opacity: 1; }
+  100% { opacity: 0.3; transform: translate(10vw, 100vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snow-container { display: none; }
+}
