@@ -27,6 +27,7 @@ import {
 import { ChristmasShowcaseSection } from "./christmas-section";
 import { HERO_CHRISTMAS_IDS } from "./christmas";
 import { HeroSlider } from "./hero-slider";
+import { CatalogHomePage, type CatalogRowSection } from "./catalog-home";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
@@ -132,6 +133,7 @@ export function App() {
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
+  const [myListExpanded, setMyListExpanded] = createSignal(false);
   const [profileOpen, setProfileOpen] = createSignal(false);
   const [scrolled, setScrolled] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -1546,6 +1548,103 @@ export function App() {
     return items;
   };
 
+  // Catalog home rows: map the loaded catalog into the Stitch sections (Início + Top 10 e Coleções).
+  const catalogHomeRows = createMemo<CatalogRowSection[]>(() => {
+    const h = home();
+    const row = (key: string) => h.rows.find((r) => r.key === key)?.items ?? [];
+    const catalogLoading = homeLoading() || !catalogReady();
+
+    const seen = new Set<string>();
+    const nextItems: UnifiedTitle[] = [];
+    for (const item of [
+      ...h.heroSlides,
+      ...(h.featured ? [h.featured] : []),
+      ...row("trending-movies"),
+      ...row("trending-series"),
+      ...row("scifi"),
+    ]) {
+      if (!item || !(item.backdropUrl || item.posterUrl)) continue;
+      const key = `${item.mediaType}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      nextItems.push(item);
+      if (nextItems.length === 6) break;
+    }
+
+    const series = row("trending-series");
+    const acclaimedSeries = series
+      .filter((item) => typeof item.voteAverage === "number")
+      .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
+      .slice(0, 6);
+
+    return [
+      {
+        key: "next",
+        title: "Sua próxima escolha",
+        items: nextItems,
+        style: "home",
+        indicatorCount: 4,
+        loading: catalogLoading,
+        anchorId: "ch-next",
+      },
+      {
+        key: "mylist",
+        title: "Minha lista",
+        items: h.myList.slice(0, myListExpanded() ? 48 : 6),
+        style: "home",
+        indicatorCount: 0,
+        loading: catalogLoading,
+        seeAll: () => setMyListExpanded((value) => !value),
+        anchorId: "ch-mylist",
+        emptyMessage: "Sua lista está vazia. Abra um título e toque em Minha lista para guardá-lo aqui.",
+      },
+      {
+        key: "top-movies",
+        title: "Top 10 filmes hoje no Brasil",
+        items: row("trending-movies").slice(0, 6),
+        style: "collection",
+        numbered: true,
+        indicatorCount: 2,
+        loading: catalogLoading,
+        anchorId: "ch-top-movies",
+      },
+      {
+        key: "protagonists",
+        title: "Protagonistas que dominam a tela",
+        items: (row("scifi").length > 0 ? row("scifi") : row("trending-movies")).slice(0, 6),
+        style: "collection",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
+        key: "top-series",
+        title: "Top 10 séries hoje no Brasil",
+        items: series.slice(0, 6),
+        style: "collection",
+        numbered: true,
+        indicatorCount: 2,
+        loading: catalogLoading,
+        anchorId: "ch-top-series",
+      },
+      {
+        key: "acclaimed",
+        title: "Séries aclamadas pela crítica",
+        items: (acclaimedSeries.length > 0 ? acclaimedSeries : series.slice(0, 6)),
+        style: "collection",
+        indicatorCount: 2,
+        loading: catalogLoading,
+      },
+    ];
+  });
+
+  // O catálogo não traz um campo "original": animes e o destaque atual recebem o selo MS.
+  const isOriginalTitle = (item: UnifiedTitle) => Boolean(item.isAnime) || item.id === featured()?.id;
+  // "Adicionado hoje": lançamentos do ano atual ou do anterior (quando o catálogo informa o ano).
+  const isAddedToday = (item: UnifiedTitle) => {
+    const year = Number(item.year);
+    return Number.isFinite(year) && year >= new Date().getFullYear() - 1;
+  };
+
   const categoryOptions = [
     { key: "all", label: "Todas as categorias" },
     { key: "trending-movies", label: "Filmes em alta" },
@@ -1666,432 +1765,72 @@ export function App() {
           VIEW 1: HOME CATALOG
           ======================= */}
       <Show when={view() === "home"}>
-        <div class="hero-wrapper">
-          <div class="hero-header-overlay">
-            <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
-              <div class="topbar-left">
-                <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="MSflix">
-                  <img src="/logo.svg" alt="MSflix" class="brand-logo" />
-                </button>
-                <nav class="top-nav" aria-label="Navegação principal">
-                  <For
-                    each={[
-                      { id: "all" as NavFilter, label: "Início" },
-                      { id: "tv" as NavFilter, label: "Séries" },
-                      { id: "movie" as NavFilter, label: "Filmes" },
-                      { id: "anime" as NavFilter, label: "Animes" },
-                      { id: "mylist" as NavFilter, label: "Minha lista" },
-                    ]}
-                  >
-                    {(item) => (
-                      <button
-                        type="button"
-                        class="top-nav-link nav-item focusable"
-                        aria-pressed={navFilter() === item.id}
-                        onClick={() => setNavFilter(item.id)}
-                      >
-                        {item.label}
-                      </button>
-                    )}
-                  </For>
-                </nav>
-              </div>
-
-              <div class="topbar-actions">
-                <button
-                  type="button"
-                  class="icon-btn nav-item focusable"
-                  aria-label="Pesquisar no catálogo"
-                  onClick={openSearch}
-                >
-                  <SearchIcon size={22} />
-                </button>
-
-                <button
-                  type="button"
-                  class="icon-btn nav-item focusable"
-                  aria-label="Abrir histórico"
-                  title="Histórico"
-                  onClick={openHistory}
-                >
-                  <ClockIcon size={22} />
-                </button>
-
-                <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    class="profile-toggle nav-item focusable"
-                    aria-label="Perfil e preferências"
-                    aria-expanded={profileOpen()}
-                    onClick={() => setProfileOpen(!profileOpen())}
-                  >
-                    <span class="profile-avatar">{authUser()?.initial || "S"}</span>
-                    <DropDownIcon size={18} />
-                  </button>
-
-                  <Show when={profileOpen()}>
-                    <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
-                      <div class="profile-menu__head">
-                        <div class="profile-menu__account">
-                          <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
-                          <Show when={authUser()?.user}>
-                            <span class="profile-menu__handle">@{authUser()?.user}</span>
-                          </Show>
-                        </div>
-                        <span class="mono-badge">4K HDR</span>
-                      </div>
-                      <label class="profile-menu__row">
-                        <span>Reprodução automática</span>
-                        <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
-                      </label>
-                      <label class="profile-menu__row">
-                        <span>Legendas em PT-BR</span>
-                        <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
-                      </label>
-                      <Show when={authUser()?.isAdmin}>
-                        <button
-                          type="button"
-                          class="profile-menu__action focusable"
-                          onClick={openAdmin}
-                        >
-                          <SettingsIcon size={16} />
-                          <span>Painel Admin</span>
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="profile-menu__action focusable"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          setSettingsOpen(true);
-                        }}
-                      >
-                        <SettingsIcon size={16} />
-                        <span>Conta e cache</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="profile-menu__action profile-menu__action--danger focusable"
-                        onClick={handleLogout}
-                      >
-                        <LogoutIcon size={16} />
-                        <span>Sair da conta</span>
-                      </button>
-                    </div>
+        <CatalogHomePage
+          hero={featured()}
+          loading={homeLoading() || !catalogReady()}
+          heroError={homeError()}
+          rows={catalogHomeRows()}
+          profileOpen={profileOpen()}
+          onToggleProfile={() => setProfileOpen(!profileOpen())}
+          profileMenu={() => (
+            <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
+              <div class="profile-menu__head">
+                <div class="profile-menu__account">
+                  <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+                  <Show when={authUser()?.user}>
+                    <span class="profile-menu__handle">@{authUser()?.user}</span>
                   </Show>
                 </div>
+                <span class="mono-badge">4K HDR</span>
               </div>
-            </header>
-
-            <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
-              <For
-                each={[
-                  { id: "all" as NavFilter, label: "Início" },
-                  { id: "tv" as NavFilter, label: "Séries" },
-                  { id: "movie" as NavFilter, label: "Filmes" },
-                  { id: "anime" as NavFilter, label: "Animes" },
-                  { id: "mylist" as NavFilter, label: "Minha lista" },
-                ]}
-              >
-                {(item) => (
-                  <button
-                    type="button"
-                    class="chip focusable"
-                    aria-pressed={navFilter() === item.id}
-                    onClick={() => setNavFilter(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                )}
-              </For>
-            </nav>
-          </div>
-
-          <HeroSlider
-            slides={heroSlides()}
-            homeLoading={homeLoading()}
-            homeError={homeError()}
-            hasTmdb={hasTmdb()}
-            onRetry={() => refreshHome()}
-            onWatch={(event, item) => activateTitle(event, item, true)}
-            onOpenInfo={(event, item) => activateTitle(event, item)}
-          />
-        </div>
-
-        <main class="catalog-main">
-          <Show when={homeError() && hasTmdb()}>
-            <div class="inline-banner">
-              <p>{homeError()}</p>
-              <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setSettingsOpen(true)}>
-                Abrir Configurações
-              </button>
-            </div>
-          </Show>
-
-          {/* Row 1: Continuar assistindo */}
-          <Show when={showRow("continue")}>
-            <section class="catalog-row" aria-label="Continuar assistindo">
-              <div class="catalog-row__head">
-                <h2 class="catalog-row__title">Continuar assistindo</h2>
-                <div class="row-indicators" aria-hidden="true">
-                  <span class="is-active" />
-                  <span />
-                  <span />
-                </div>
-              </div>
-              <Show
-                when={!homeLoading() || home().continueWatching.length > 0}
-                fallback={
-                  <div class="carousel-track no-scrollbar">
-                    <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
-                  </div>
-                }
-              >
-                <div class="carousel-track no-scrollbar">
-                  <For each={filterByNav(home().continueWatching)}>
-                    {(item) => (
-                      <NetflixCard
-                        item={item}
-                        tmdbToken={settings().tmdbToken}
-                        showProgress
-                        inMyList={isInMyList(item)}
-                        onOpen={() => openDetail(item)}
-                        onPlay={() => openDetail(item, true)}
-                        onToggleList={() => toggleMyList(item)}
-                      />
-                    )}
-                  </For>
-                </div>
+              <label class="profile-menu__row">
+                <span>Reprodução automática</span>
+                <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+              </label>
+              <label class="profile-menu__row">
+                <span>Legendas em PT-BR</span>
+                <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
+              </label>
+              <Show when={authUser()?.isAdmin}>
+                <button
+                  type="button"
+                  class="profile-menu__action focusable"
+                  onClick={openAdmin}
+                >
+                  <SettingsIcon size={16} />
+                  <span>Painel Admin</span>
+                </button>
               </Show>
-            </section>
-          </Show>
-
-          <Show when={showRow("continue") && filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel))).length > 0}>
-            <section id="watch-history" class="catalog-row" aria-label="Histórico">
-              <div class="catalog-row__head">
-                <h2 class="catalog-row__title">Histórico</h2>
-                <div class="row-indicators" aria-hidden="true">
-                  <span class="is-active" />
-                  <span />
-                </div>
-              </div>
-              <div class="carousel-track no-scrollbar">
-                <For each={filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel)))}>
-                  {(item) => (
-                    <NetflixCard
-                      item={item}
-                      tmdbToken={settings().tmdbToken}
-                      inMyList={isInMyList(item)}
-                      onOpen={() => openDetail(item)}
-                      onPlay={() => openDetail(item, true)}
-                      onToggleList={() => toggleMyList(item)}
-                    />
-                  )}
-                </For>
-              </div>
-            </section>
-          </Show>
-
-          {/* Row 2: Minha lista */}
-          <Show when={showRow("mylist")}>
-            <section class="catalog-row" aria-label="Minha lista">
-              <div class="catalog-row__head">
-                <h2 class="catalog-row__title">Minha lista</h2>
-                <div class="row-indicators" aria-hidden="true">
-                  <span class="is-active" />
-                  <span />
-                </div>
-              </div>
-              <Show
-                when={filterByNav(home().myList).length > 0}
-                fallback={
-                  <div class="inline-banner">
-                    <p>Sua lista está vazia. Abra qualquer título e toque em <strong>+ Minha lista</strong>.</p>
-                    <button type="button" class="btn btn--secondary btn--sm focusable" onClick={openSearch}>
-                      Explorar títulos
-                    </button>
-                  </div>
-                }
-              >
-                <div class="netflix-grid">
-                  <For each={filterByNav(home().myList)}>
-                    {(item) => (
-                      <NetflixCard
-                        item={item}
-                        tmdbToken={settings().tmdbToken}
-                        inMyList={isInMyList(item)}
-                        onOpen={() => openDetail(item)}
-                        onPlay={() => openDetail(item, true)}
-                        onToggleList={() => toggleMyList(item)}
-                      />
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </section>
-          </Show>
-
-          {/* Row 3: Melhores Filmes de Natal (integrated from Figma HTML reference) */}
-          <Show when={(navFilter() === "all" || navFilter() === "movie") && (christmasLoading() || filterByNav(home().christmasMovies).length > 0)}>
-            <ChristmasShowcaseSection
-              items={filterByNav(home().christmasMovies)}
-              loading={christmasLoading()}
-              tmdbToken={settings().tmdbToken}
-              onOpen={(item) => openDetail(item)}
-            />
-          </Show>
-
-          {/* Category filter dropdown */}
-          <div class="catalog-toolbar">
-            <div class="category-dropdown">
               <button
                 type="button"
-                class="btn btn--secondary btn--sm focusable"
-                aria-expanded={categoryMenuOpen()}
-                onClick={() => setCategoryMenuOpen(!categoryMenuOpen())}
-              >
-                <span>
-                  {categoryOptions.find((c) => c.key === categoryFilter())?.label || "Todas as categorias"}
-                </span>
-                <DropDownIcon size={16} />
-              </button>
-              <Show when={categoryMenuOpen()}>
-                <div class="category-menu" role="menu">
-                  <For each={categoryOptions}>
-                    {(opt) => (
-                      <button
-                        type="button"
-                        class="category-menu__item focusable"
-                        role="menuitem"
-                        aria-pressed={categoryFilter() === opt.key}
-                        onClick={() => {
-                          setCategoryFilter(opt.key);
-                          setCategoryMenuOpen(false);
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
-          </div>
-
-          {/* Dynamic category rows */}
-          <For each={visibleRows()}>
-            {(row) => (
-              <Show when={filterByNav(row.items).length > 0}>
-                <section class="catalog-row" aria-label={row.title}>
-                  <div class="catalog-row__head">
-                    <h2 class="catalog-row__title">{row.title}</h2>
-                    <div class="row-indicators" aria-hidden="true">
-                      <span class="is-active" />
-                      <span />
-                    </div>
-                  </div>
-                  <Show
-                    when={!homeLoading() || row.items.length > 0}
-                    fallback={
-                      <div class="carousel-track no-scrollbar">
-                        <For each={[1, 2, 3, 4, 5, 6]}>{() => <div class="poster-card skeleton" />}</For>
-                      </div>
-                    }
-                  >
-                    <div class="carousel-track no-scrollbar">
-                      <For each={filterByNav(row.items)}>
-                        {(item) => (
-                          <NetflixCard
-                            item={item}
-                            tmdbToken={settings().tmdbToken}
-                            inMyList={isInMyList(item)}
-                            onOpen={() => openDetail(item)}
-                            onPlay={() => openDetail(item, true)}
-                            onToggleList={() => toggleMyList(item)}
-                          />
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </section>
-              </Show>
-            )}
-          </For>
-
-          {/* Infinite scroll catalog grid with skeleton loading */}
-          <Show when={navFilter() !== "mylist"}>
-            <section class="catalog-row catalog-row--infinite" aria-label={infiniteSectionTitle()}>
-              <div class="catalog-row__head">
-                <h2 class="catalog-row__title">{infiniteSectionTitle()}</h2>
-              </div>
-
-              <div class="netflix-grid">
-                <For each={infiniteItems()}>
-                  {(item) => (
-                    <NetflixCard
-                      item={item}
-                      tmdbToken={settings().tmdbToken}
-                      inMyList={isInMyList(item)}
-                      onOpen={() => openDetail(item)}
-                      onPlay={() => openDetail(item, true)}
-                      onToggleList={() => toggleMyList(item)}
-                    />
-                  )}
-                </For>
-
-                <Show when={infiniteLoading()}>
-                  <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}>
-                    {() => (
-                      <div class="card-slot" aria-hidden="true">
-                        <div class="nf-card nf-card--skeleton skeleton" />
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </div>
-
-              <div
-                ref={(el) => {
-                  infiniteSentinelEl = el;
+                class="profile-menu__action focusable"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setSettingsOpen(true);
                 }}
-                class="infinite-sentinel"
-                aria-hidden="true"
-              />
-            </section>
-          </Show>
-        </main>
-
-        <footer class="site-footer">
-          <div class="site-footer__social">
-            <span class="site-footer__social-icon" aria-hidden="true">f</span>
-            <span class="site-footer__social-icon" aria-hidden="true">in</span>
-            <span class="site-footer__social-icon" aria-hidden="true">x</span>
-            <span class="site-footer__social-icon" aria-hidden="true">yt</span>
-          </div>
-          <div class="site-footer__cols">
-            <div class="site-footer__col">
-              <a href="#" class="site-footer__link">Audio Description</a>
-              <a href="#" class="site-footer__link">Investor Relations</a>
-              <a href="#" class="site-footer__link">Legal Notices</a>
+              >
+                <SettingsIcon size={16} />
+                <span>Conta e cache</span>
+              </button>
+              <button
+                type="button"
+                class="profile-menu__action profile-menu__action--danger focusable"
+                onClick={handleLogout}
+              >
+                <LogoutIcon size={16} />
+                <span>Sair da conta</span>
+              </button>
             </div>
-            <div class="site-footer__col">
-              <a href="#" class="site-footer__link">Help Center</a>
-              <a href="#" class="site-footer__link">Jobs</a>
-              <a href="#" class="site-footer__link">Cookie Preferences</a>
-            </div>
-            <div class="site-footer__col">
-              <a href="#" class="site-footer__link">Gift Cards</a>
-              <a href="#" class="site-footer__link">Terms of Use</a>
-              <a href="#" class="site-footer__link">Corporate Information</a>
-            </div>
-            <div class="site-footer__col">
-              <a href="#" class="site-footer__link">Media Center</a>
-              <a href="#" class="site-footer__link">Privacy</a>
-              <a href="#" class="site-footer__link">Contact Us</a>
-            </div>
-          </div>
-          <p class="site-footer__copy">© 1997-2026 MSflix, Inc.</p>
-        </footer>
+          )}
+          isOriginal={isOriginalTitle}
+          isAddedToday={isAddedToday}
+          onWatch={(event, item) => activateTitle(event, item, true)}
+          onOpenInfo={(event, item) => activateTitle(event, item)}
+          onOpenItem={(item) => {
+            void openDetail(item);
+          }}
+          onOpenSearch={openSearch}
+        />
       </Show>
 
       {/* =======================
