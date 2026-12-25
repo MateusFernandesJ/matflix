@@ -39,6 +39,8 @@ pub struct StreamResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitles_url: Option<String>,
     pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub is_hls: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -157,6 +159,7 @@ async fn resolve_streams(
             playback_url: format!("/stream/{token}"),
             subtitles_url: None,
             provider: None,
+            kind: None,
             is_hls: false,
             subtitles: Vec::new(),
             skip_times: None,

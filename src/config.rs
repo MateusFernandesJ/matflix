@@ -84,11 +84,11 @@ impl Default for R2CacheConfig {
             access_key_id: None,
             secret_access_key: None,
             key_prefix: "v1".to_string(),
-            soft_limit_bytes: 9_800_000_000,
+            soft_limit_bytes: 9_900_000_000,
             segment_bytes: 4_194_304,
             ttl_secs: 604_800,
             max_concurrent_fills: 2,
-            fill_on_miss: true,
+            fill_on_miss: false,
             request_timeout_ms: 15_000,
         }
     }
@@ -136,7 +136,7 @@ impl R2CacheConfig {
             key_prefix
         };
 
-        let soft_limit_bytes = env_or("R2_CACHE_SOFT_LIMIT_BYTES", "9800000000")
+        let soft_limit_bytes = env_or("R2_CACHE_SOFT_LIMIT_BYTES", "9900000000")
             .trim()
             .parse::<u64>()
             .context("R2_CACHE_SOFT_LIMIT_BYTES must be an integer")?
@@ -160,7 +160,7 @@ impl R2CacheConfig {
             .context("R2_CACHE_MAX_CONCURRENT_FILLS must be an integer")?
             .clamp(1, 16);
 
-        let fill_on_miss = parse_bool(&env_or("R2_CACHE_FILL_ON_MISS", "true"))
+        let fill_on_miss = parse_bool(&env_or("R2_CACHE_FILL_ON_MISS", "false"))
             .context("R2_CACHE_FILL_ON_MISS must be true/false or 1/0")?;
 
         let request_timeout_ms = env_or("R2_CACHE_TIMEOUT_MS", "15000")
@@ -191,6 +191,7 @@ impl R2CacheConfig {
 /// through environment variables; no secret is stored here.
 #[derive(Clone, Debug)]
 pub struct AnimeConfig {
+    pub animesfhd_manifest_url: String,
     pub hianime_base: String,
     pub allanime_api: String,
     pub allanime_clock_host: String,
@@ -204,6 +205,7 @@ pub struct AnimeConfig {
 impl Default for AnimeConfig {
     fn default() -> Self {
         Self {
+            animesfhd_manifest_url: String::new(),
             hianime_base: "https://hianime.fm".into(),
             allanime_api: "https://api.allanime.day/api".into(),
             allanime_clock_host: "https://allanime.day".into(),
@@ -300,6 +302,7 @@ impl Config {
                 .clamp(60, 86400),
             r2: R2CacheConfig::from_env()?,
             anime: AnimeConfig {
+                animesfhd_manifest_url: env_or("ANIMESFHD_MANIFEST_URL", "").trim().to_string(),
                 hianime_base: trim_base(&env_or("HIANIME_BASE", "https://hianime.fm")),
                 allanime_api: env_or("ALLANIME_API", "https://api.allanime.day/api")
                     .trim()

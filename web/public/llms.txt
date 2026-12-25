@@ -1,0 +1,26 @@
+# MSflix
+
+> Catálogo privado de filmes, séries e animes com player próprio (HLS e streams diretos). O conteúdo do catálogo exige login.
+
+## Site
+
+- Nome: MSflix
+- URL: https://filme.ascenda.digital/
+- Idioma: pt-BR
+- Interface: aplicativo web instalável (PWA) feito em SolidJS.
+
+## Rotas públicas
+
+- `/` — página inicial (tela de login quando não autenticado).
+
+## Áreas privadas (não indexar)
+
+- `/api/*` — autenticação e proxies internos (TMDB, Fanart.tv, OMDb, TVMaze, streams).
+- `/admin` — painel administrativo (somente administradores autenticados).
+- `/filmes/*`, `/series/*`, `/animes/*` — páginas de detalhe e reprodução, exclusivas para usuários autenticados.
+
+## Regras para agentes
+
+- Siga `robots.txt` (https://filme.ascenda.digital/robots.txt) e o sitemap (https://filme.ascenda.digital/sitemap.xml).
+- Não tente acessar `/api/*` ou `/admin` sem sessão autorizada.
+- A interface usa elementos interativos nativos (botões e links) com nomes acessíveis.

@@ -2,8 +2,10 @@ mod api;
 mod auth;
 mod catalog;
 mod config;
+mod content;
 mod db;
 mod error;
+mod id;
 mod logs;
 mod providers;
 mod r2_cache;
@@ -231,6 +233,10 @@ async fn serve() -> anyhow::Result<()> {
         .route("/catalog", get(api::catalog_get))
         .route("/catalog/sync", post(api::catalog_sync))
         .route("/search", get(api::search))
+        .route("/content/{kind}/{id}", get(api::content_get))
+        .route("/content/{kind}/{id}/streams", get(api::content_streams))
+        .route("/content/{kind}/{id}/subtitles", get(api::content_subtitles))
+        .route("/content/{kind}/{id}/seasons", get(api::content_seasons))
         .route("/movies/{tmdb_id}/streams", get(api::movie_streams))
         .route("/movies/{tmdb_id}/subtitles", get(api::movie_subtitles))
         .route(
@@ -265,6 +271,12 @@ async fn serve() -> anyhow::Result<()> {
             get(api::cache_segment).head(api::cache_segment),
         )
         .route("/cache/fill/{token}", post(api::cache_fill))
+        // Minha Lista endpoints
+        .route("/my-list", get(api::my_list_get))
+        .route("/my-list/{type}", get(api::my_list_get_by_type))
+        .route("/my-list/add", post(api::my_list_add))
+        .route("/my-list/remove", post(api::my_list_remove))
+        .route("/my-list/check", get(api::my_list_check))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

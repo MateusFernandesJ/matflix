@@ -19,9 +19,9 @@ export function NotFoundPage(props: NotFoundPageProps) {
             type="button"
             class="brand-btn focusable"
             onClick={props.onGoHome}
-            aria-label="Voltar ao SAMFLIX"
+            aria-label="Voltar ao MSflix"
           >
-            <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+            <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="199" />
           </button>
         </div>
       </header>

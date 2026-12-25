@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::join_all;
 use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,8 @@ pub struct AnimeMeta {
     pub mal_id: Option<i64>,
     pub anilist_id: Option<i64>,
     pub episode_count: Option<u32>,
+    #[serde(default)]
+    pub titles: Vec<String>,
     #[serde(skip_serializing)]
     pub cached_at: u64,
 }
@@ -340,6 +343,7 @@ async fn resolve_mgeb(
             playback_url,
             subtitles_url: None,
             provider: Some("mgeb".into()),
+            kind: None,
             is_hls,
             subtitles: Vec::new(),
             skip_times: None,
@@ -442,6 +446,7 @@ async fn resolve_cotonet(
             playback_url,
             subtitles_url: None,
             provider: Some("cotonet".into()),
+            kind: None,
             is_hls,
             subtitles: Vec::new(),
             skip_times: None,
@@ -471,9 +476,12 @@ fn extract_u32_field(haystack: &str, prefix: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
-async fn resolve_anilist_fallback(http: &Client, query: &str) -> Option<(i64, i64, Option<u32>)> {
+async fn resolve_anilist_fallback(
+    http: &Client,
+    query: &str,
+) -> Option<(i64, i64, Option<u32>, Vec<String>)> {
     let payload = serde_json::json!({
-        "query": "query ($s: String) { Media(search: $s, type: ANIME, sort: POPULARITY_DESC) { id idMal episodes } }",
+        "query": "query ($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME, sort: SEARCH_MATCH) { id idMal episodes title { english romaji native } } } }",
         "variables": { "s": query }
     });
     let resp = http
@@ -487,14 +495,33 @@ async fn resolve_anilist_fallback(http: &Client, query: &str) -> Option<(i64, i6
         return None;
     }
     let val: serde_json::Value = resp.json().await.ok()?;
-    let media = val.get("data")?.get("Media")?;
+    let media = val
+        .get("data")?
+        .get("Page")?
+        .get("media")?
+        .as_array()?
+        .first()?;
     let id = media.get("id")?.as_i64()?;
     let mal_id = media.get("idMal").and_then(|v| v.as_i64())?;
     let eps = media
         .get("episodes")
         .and_then(|v| v.as_u64())
         .map(|n| n as u32);
-    Some((id, mal_id, eps))
+    let mut titles = Vec::new();
+    for field in ["english", "romaji", "native"] {
+        if let Some(title) = media
+            .get("title")
+            .and_then(|v| v.get(field))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if !titles.iter().any(|known: &String| known.eq_ignore_ascii_case(title)) {
+                titles.push(title.to_string());
+            }
+        }
+    }
+    Some((id, mal_id, eps, titles))
 }
 
 pub async fn resolve_anime_meta(
@@ -504,7 +531,7 @@ pub async fn resolve_anime_meta(
     tmdb_id: Option<i64>,
 ) -> AnimeMeta {
     let clean_q = query.trim();
-    let cache_key = format!("{}:{}", tmdb_id.unwrap_or(0), clean_q.to_lowercase());
+    let cache_key = format!("anime-meta-v2:{}:{}", tmdb_id.unwrap_or(0), clean_q.to_lowercase());
     if let Some(cached) = store.get_meta(&cache_key).await {
         return cached;
     }
@@ -513,6 +540,7 @@ pub async fn resolve_anime_meta(
     let mut mal_id: Option<i64> = None;
     let mut anilist_id: Option<i64> = None;
     let mut episode_count: Option<u32> = None;
+    let mut titles = Vec::new();
 
     if !clean_q.is_empty() {
         let search_url = format!("https://miruro.cx/search?q={}", url_encode(clean_q));
@@ -557,11 +585,12 @@ pub async fn resolve_anime_meta(
         }
     }
 
-    if mal_id.is_none() && !clean_q.is_empty() {
-        if let Some((al_id, m_id, eps)) = resolve_anilist_fallback(http, clean_q).await {
+    if (mal_id.is_none() || titles.is_empty()) && !clean_q.is_empty() {
+        if let Some((al_id, m_id, eps, canonical_titles)) = resolve_anilist_fallback(http, clean_q).await {
             anilist_id = anilist_id.or(Some(al_id));
             mal_id = Some(m_id);
             episode_count = episode_count.or(eps);
+            titles = canonical_titles;
         }
     }
 
@@ -570,6 +599,7 @@ pub async fn resolve_anime_meta(
         mal_id,
         anilist_id,
         episode_count,
+        titles,
         cached_at: now_secs(),
     };
     store.put_meta(cache_key, meta.clone()).await;
@@ -679,6 +709,7 @@ async fn resolve_miruro_streams(
                         playback_url,
                         subtitles_url: None,
                         provider: Some("miruro".into()),
+                        kind: None,
                         is_hls,
                         subtitles: Vec::new(),
                         skip_times: None,
@@ -1219,6 +1250,334 @@ struct ProviderResolve {
     mal_id: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AnimesFhdMetaItem {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "type", default)]
+    media_type: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AnimesFhdCatalogResponse {
+    #[serde(default)]
+    metas: Vec<AnimesFhdMetaItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnimesFhdVideoItem {
+    id: String,
+    season: i32,
+    episode: i32,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AnimesFhdMetaResponse {
+    #[serde(default)]
+    meta: AnimesFhdMeta,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AnimesFhdMeta {
+    #[serde(default)]
+    videos: Vec<AnimesFhdVideoItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnimesFhdStreamEntry {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AnimesFhdStreamsResponse {
+    #[serde(default)]
+    streams: Vec<AnimesFhdStreamEntry>,
+}
+
+async fn animesfhd_search_terms(http: &Client, store: &ExtStore, title: &str) -> Vec<String> {
+    let original = title.trim().to_string();
+    if original.is_empty() {
+        return Vec::new();
+    }
+    let meta = resolve_anime_meta(http, store, &original, None).await;
+    let mut terms = meta.titles;
+    if !terms
+        .iter()
+        .any(|term| term.eq_ignore_ascii_case(&original))
+    {
+        terms.push(original);
+    }
+    terms
+}
+
+fn animesfhd_base(manifest: &str) -> String {
+    manifest
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches("manifest.json")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn animesfhd_kind(text: &str) -> &'static str {
+    let value = text.to_ascii_lowercase();
+    if value.contains("dub")
+        || value.contains("pt-br")
+        || value.contains("ptbr")
+        || value.contains("dublado")
+        || value.contains("🇧🇷")
+    {
+        "dub"
+    } else {
+        "sub"
+    }
+}
+
+fn animesfhd_quality(text: &str) -> String {
+    let value = text.to_ascii_lowercase();
+    ["4k", "2160p", "1080p", "720p", "480p"]
+        .iter()
+        .find(|quality| value.contains(**quality))
+        .map(|quality| quality.to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+fn animesfhd_title_base(title: &str) -> String {
+    normalize_title_key(title).replace("dublado", "")
+}
+
+fn animesfhd_title_score(name: &str, terms: &[String]) -> u8 {
+    let key = normalize_title_key(name);
+    terms
+        .iter()
+        .map(|term| {
+            let query = normalize_title_key(term);
+            if !query.is_empty() && key == query {
+                0
+            } else if !query.is_empty() && (key.starts_with(&query) || query.starts_with(&key)) {
+                1
+            } else if !query.is_empty() && (key.contains(&query) || query.contains(&key)) {
+                2
+            } else {
+                3
+            }
+        })
+        .min()
+        .unwrap_or(3)
+}
+
+async fn resolve_animesfhd(
+    http: &Client,
+    store: &ExtStore,
+    manifest: &str,
+    title: &str,
+    season: Option<i32>,
+    episode: i32,
+) -> Result<ProviderResolve, String> {
+    let base = animesfhd_base(manifest);
+    if base.is_empty() || title.trim().is_empty() {
+        return Err("missing AnimesFHD manifest or title".into());
+    }
+    let is_movie = season.is_none();
+    let resource = if is_movie { "movie" } else { "series" };
+    let catalog = if is_movie {
+        "afhd-filmes"
+    } else {
+        "afhd-populares"
+    };
+    let search_terms = animesfhd_search_terms(http, store, title).await;
+    let mut metas = Vec::new();
+    for term in &search_terms {
+        let search_url = format!(
+            "{base}/catalog/{resource}/{catalog}/search={}.json",
+            url_encode(&term)
+        );
+        let response = http
+            .get(search_url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .map_err(|e| format!("catalog request: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("catalog status: {e}"))?
+            .json::<AnimesFhdCatalogResponse>()
+            .await
+            .map_err(|e| format!("catalog json: {e}"))?;
+        metas.extend(response.metas);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ranked: Vec<AnimesFhdMetaItem> = metas
+        .into_iter()
+        .filter(|item| seen.insert(item.id.clone()))
+        .collect();
+    ranked.sort_by_key(|item| animesfhd_title_score(&item.name, &search_terms));
+    let best_base = ranked
+        .first()
+        .map(|item| animesfhd_title_base(&item.name))
+        .unwrap_or_default();
+    let selected: Vec<AnimesFhdMetaItem> = ranked
+        .into_iter()
+        .filter(|item| animesfhd_title_base(&item.name) == best_base)
+        .take(4)
+        .collect();
+    if selected.is_empty() {
+        return Err("AnimesFHD returned no catalog results".into());
+    }
+
+    let candidates: Vec<(String, String)> = if is_movie {
+        selected
+            .into_iter()
+            .filter(|item| item.media_type.is_empty() || item.media_type == "movie")
+            .map(|item| (item.id.clone(), item.name))
+            .collect()
+    } else {
+        let wanted_season = season.unwrap_or(1);
+        let requests = selected.into_iter().map(|item| {
+            let url = format!("{base}/meta/{resource}/{}.json", url_encode(&item.id));
+            let client = http.clone();
+            async move {
+                let response = client
+                    .get(url)
+                    .timeout(Duration::from_secs(6))
+                    .send()
+                    .await
+                    .ok()?;
+                let meta = response.json::<AnimesFhdMetaResponse>().await.ok()?;
+                meta.meta
+                    .videos
+                    .into_iter()
+                    .find(|video| video.season == wanted_season && video.episode == episode)
+                    .map(|video| (video.id, item.name))
+            }
+        });
+        join_all(requests).await.into_iter().flatten().collect()
+    };
+    if candidates.is_empty() {
+        return Err(format!(
+            "AnimesFHD has no match for S{}E{}",
+            season.unwrap_or(0),
+            episode
+        ));
+    }
+
+    let requests =
+        candidates
+            .into_iter()
+            .enumerate()
+            .map(|(candidate_index, (video_id, series_name))| {
+                let url = format!("{base}/stream/{resource}/{}.json", url_encode(&video_id));
+                let client = http.clone();
+                let store = store.clone();
+                async move {
+                    let response = client
+                        .get(url)
+                        .timeout(Duration::from_secs(6))
+                        .send()
+                        .await
+                        .ok()?;
+                    let payload = response.json::<AnimesFhdStreamsResponse>().await.ok()?;
+                    let mut tracks = Vec::new();
+                    for (stream_index, source) in payload.streams.into_iter().enumerate() {
+                        let source_url = source.url.trim().to_string();
+                        if !(source_url.starts_with("http://")
+                            || source_url.starts_with("https://"))
+                        {
+                            continue;
+                        }
+                        let text = format!("{} {} {}", series_name, source.name, source.title);
+                        let kind = animesfhd_kind(&text);
+                        let quality = animesfhd_quality(&text);
+                        let is_hls = source_url.contains(".m3u8")
+                            || source_url.contains("master.txt")
+                            || source_url.contains("hls.php");
+                        if is_hls {
+                            continue;
+                        }
+                        let token = store
+                            .insert(ExtStream {
+                                url: source_url,
+                                referer: None,
+                                origin: None,
+                                mime_type: if is_hls {
+                                    "application/vnd.apple.mpegurl"
+                                } else {
+                                    "video/mp4"
+                                }
+                                .into(),
+                                is_hls,
+                                created_at: now_secs(),
+                            })
+                            .await;
+                        tracks.push(StreamResponse {
+                            token: token.clone(),
+                            title: format!(
+                                "{}{} (AnimesFHD)",
+                                if kind == "dub" {
+                                    "Dublado PT-BR"
+                                } else {
+                                    "Legendado / Original"
+                                },
+                                if quality.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" - {quality}")
+                                }
+                            ),
+                            description: "AnimesFHD".into(),
+                            quality: String::new(),
+                            mime_type: if is_hls {
+                                "application/vnd.apple.mpegurl"
+                            } else {
+                                "video/mp4"
+                            }
+                            .into(),
+                            size_bytes: 0,
+                            file_name: format!(
+                                "animesfhd_{candidate_index}_{stream_index}.{}",
+                                if is_hls { "m3u8" } else { "mp4" }
+                            ),
+                            playback_url: if is_hls {
+                                format!("/stream/hls/{token}")
+                            } else {
+                                format!("/stream/ext/{token}")
+                            },
+                            subtitles_url: None,
+                            provider: Some("animesfhd".into()),
+                            kind: Some(kind.into()),
+                            is_hls,
+                            subtitles: Vec::new(),
+                            skip_times: None,
+                            cache_token: None,
+                            cache_playback_url: None,
+                        });
+                    }
+                    Some(tracks)
+                }
+            });
+    let streams: Vec<StreamResponse> = join_all(requests)
+        .await
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    if streams.is_empty() {
+        return Err("AnimesFHD returned no playable streams".into());
+    }
+    Ok(ProviderResolve {
+        provider: "animesfhd".into(),
+        streams,
+        intro: None,
+        outro: None,
+        mal_id: None,
+    })
+}
+
 fn slug_from_href(href: &str) -> Option<String> {
     let path = href.split(['?', '#']).next()?.trim_end_matches('/');
     let candidate = path
@@ -1722,6 +2081,7 @@ async fn resolve_hianime(
                     playback_url,
                     subtitles_url: None,
                     provider: Some("hianime".into()),
+                    kind: None,
                     is_hls: embed.is_hls,
                     subtitles,
                     skip_times: None,
@@ -2298,6 +2658,7 @@ async fn resolve_allanime(
                 playback_url,
                 subtitles_url: None,
                 provider: Some("allanime".into()),
+                kind: None,
                 is_hls: candidate.is_hls,
                 subtitles,
                 skip_times: None,
@@ -2356,10 +2717,9 @@ async fn provider_skip_times(intro: Option<(f64, f64)>, outro: Option<(f64, f64)
     out
 }
 
-/// Resolve anime streams with automatic provider fallback:
-/// configured chain (default HiAnime -> AllAnime -> Miruro) then legacy
-/// mgeb/cotonet mirrors when an `imdb_id` is available. The result includes
-/// normalized `streamUrl`, `subtitles`, `skipTimes` and `providerUsed`.
+/// Resolve anime streams from the AnimesFHD Stremio-compatible manifest.
+/// Deliberately has no fallback: the caller must surface an unavailable
+/// AnimesFHD result instead of silently switching providers.
 pub async fn resolve_anime_streams(
     http: &Client,
     store: &ExtStore,
@@ -2367,137 +2727,43 @@ pub async fn resolve_anime_streams(
     logs: &LogStore,
     tmdb_id: i64,
     title: Option<&str>,
-    imdb_id: Option<&str>,
+    _imdb_id: Option<&str>,
     season: Option<i32>,
     episode: i32,
 ) -> AnimeStreamsResult {
     let clean_title = title.unwrap_or("").trim().to_string();
     let episode = if episode <= 0 { 1 } else { episode };
-    let season_no = season.unwrap_or(1).max(1);
-    let season_ep = season.map(|s| (s, episode));
-
-    let meta_fut = resolve_anime_meta(http, store, &clean_title, Some(tmdb_id));
-    let chain_fut = async {
-        let mut selected: Option<ProviderResolve> = None;
-        for name in &cfg.providers {
-            let result = match name.as_str() {
-                "hianime" => {
-                    if clean_title.is_empty() {
-                        Err("missing title".to_string())
-                    } else {
-                        resolve_hianime(http, store, cfg, &clean_title, tmdb_id, season, episode)
-                            .await
-                    }
-                }
-                "allanime" => {
-                    if clean_title.is_empty() {
-                        Err("missing title".to_string())
-                    } else {
-                        resolve_allanime(http, store, cfg, &clean_title, tmdb_id, season, episode)
-                            .await
-                    }
-                }
-                "miruro" => {
-                    if clean_title.is_empty() {
-                        Err("missing title".to_string())
-                    } else {
-                        let streams =
-                            resolve_miruro_streams(http, store, &clean_title, tmdb_id, episode)
-                                .await;
-                        if streams.is_empty() {
-                            Err("miruro returned no streams".into())
-                        } else {
-                            Ok(ProviderResolve {
-                                provider: "miruro".into(),
-                                streams,
-                                intro: None,
-                                outro: None,
-                                mal_id: None,
-                            })
-                        }
-                    }
-                }
-                other => Err(format!("unknown provider {other}")),
-            };
-            match result {
-                Ok(found) if !found.streams.is_empty() => {
-                    logs.info(
-                        "anime_provider_success",
-                        Some(&found.provider),
-                        Some(&format!(
-                            "tmdb_id={tmdb_id} season={season_no} episode={episode} streams={}",
-                            found.streams.len()
-                        )),
-                    );
-                    selected = Some(found);
-                    break;
-                }
-                Ok(_) => logs.warn(
-                    "anime_provider_empty",
-                    Some(name),
-                    Some(&format!(
-                        "tmdb_id={tmdb_id} season={season_no} episode={episode}"
-                    )),
-                ),
-                Err(e) => logs.warn(
-                    "anime_provider_failed",
-                    Some(name),
-                    Some(&format!(
-                        "tmdb_id={tmdb_id} season={season_no} episode={episode}: {e}"
-                    )),
-                ),
-            }
+    let selected = resolve_animesfhd(
+        http,
+        store,
+        &cfg.animesfhd_manifest_url,
+        &clean_title,
+        season,
+        episode,
+    )
+    .await;
+    let selected = match selected {
+        Ok(value) => {
+            logs.info(
+                "anime_provider_success",
+                Some("animesfhd"),
+                Some(&format!(
+                    "tmdb_id={tmdb_id} streams={}",
+                    value.streams.len()
+                )),
+            );
+            Some(value)
         }
-        if selected.is_none() {
-            let (mgeb, cotonet) =
-                tokio::join!(resolve_mgeb(http, store, tmdb_id, season_ep), async {
-                    match imdb_id {
-                        Some(id) if !id.trim().is_empty() => {
-                            resolve_cotonet(http, store, id.trim(), season_ep).await
-                        }
-                        _ => Vec::new(),
-                    }
-                });
-            let mut streams = Vec::new();
-            let mut provider = String::new();
-            if !mgeb.is_empty() {
-                provider = "mgeb".into();
-                streams.extend(mgeb);
-            }
-            if !cotonet.is_empty() {
-                if provider.is_empty() {
-                    provider = "cotonet".into();
-                } else {
-                    provider.push_str("+cotonet");
-                }
-                streams.extend(cotonet);
-            }
-            if !streams.is_empty() {
-                logs.info(
-                    "anime_provider_success",
-                    Some(&provider),
-                    Some(&format!("tmdb_id={tmdb_id} legacy_fallback=true")),
-                );
-                selected = Some(ProviderResolve {
-                    provider,
-                    streams,
-                    intro: None,
-                    outro: None,
-                    mal_id: None,
-                });
-            }
+        Err(error) => {
+            logs.warn("anime_provider_failed", Some("animesfhd"), Some(&error));
+            None
         }
-        selected
     };
-
-    let (meta, selected) = tokio::join!(meta_fut, chain_fut);
     let Some(mut selected) = selected else {
         logs.warn(
-            "anime_all_providers_failed",
-            None,
-            Some(&format!(
-                "tmdb_id={tmdb_id} season={season_no} episode={episode}"
-            )),
+            "anime_provider_unavailable",
+            Some("animesfhd"),
+            Some(&format!("tmdb_id={tmdb_id} episode={episode}")),
         );
         return AnimeStreamsResult {
             provider_used: "none".into(),
@@ -2505,52 +2771,19 @@ pub async fn resolve_anime_streams(
         };
     };
 
-    let mal_id = selected.mal_id.or(meta.mal_id);
-    let mut final_skip = SkipTimes::default();
-    if let Some(mal) = mal_id.filter(|m| *m > 0) {
-        let aniskip = fetch_aniskip(http, &cfg.aniskip_base, mal, episode, 0.0).await;
-        let skip = aniskip.skip_times();
-        logs.info(
-            "aniskip_resolved",
-            None,
-            Some(&format!(
-                "mal_id={mal} episode={episode} found={} intro={}",
-                aniskip.found,
-                skip.has_intro()
-            )),
-        );
-        final_skip = skip;
-    }
-    let provider_skip = provider_skip_times(selected.intro, selected.outro).await;
-    if !final_skip.has_intro() && provider_skip.has_intro() {
-        final_skip.intro_start = provider_skip.intro_start;
-        final_skip.intro_end = provider_skip.intro_end;
-    }
-    if final_skip.outro_start.is_none() && provider_skip.outro_start.is_some() {
-        final_skip.outro_start = provider_skip.outro_start;
-        final_skip.outro_end = provider_skip.outro_end;
-    }
+    let final_skip = provider_skip_times(selected.intro, selected.outro).await;
     for stream in selected.streams.iter_mut() {
         stream.skip_times = Some(final_skip.clone());
     }
-    let subtitles = selected
-        .streams
-        .iter()
-        .find(|s| !s.subtitles.is_empty())
-        .map(|s| s.subtitles.clone())
-        .unwrap_or_default();
     let stream_url = selected.streams.first().map(|s| s.playback_url.clone());
-    let media_type = selected
-        .streams
-        .first()
-        .map(|s| if s.is_hls { "hls" } else { "mp4" }.to_string());
+    let media_type = (!selected.streams.is_empty()).then(|| "mp4".to_string());
     AnimeStreamsResult {
         provider_used: selected.provider,
         stream_url,
         media_type,
-        subtitles,
+        subtitles: Vec::new(),
         skip_times: final_skip,
-        mal_id,
+        mal_id: selected.mal_id,
         streams: selected.streams,
     }
 }
@@ -2896,5 +3129,14 @@ mod tests {
         assert_eq!(json["skipTimes"]["introStart"], 1.0);
         assert_eq!(json["skipTimes"]["introEnd"], 102.0);
         assert_eq!(json["malId"], 20);
+    }
+
+    #[test]
+    fn animesfhd_classifies_audio_and_quality() {
+        assert_eq!(animesfhd_kind("One Piece 1080p Dublado"), "dub");
+        assert_eq!(animesfhd_kind("One Piece PT-BR"), "dub");
+        assert_eq!(animesfhd_kind("One Piece Legendado"), "sub");
+        assert_eq!(animesfhd_quality("arquivo 1080p"), "1080P");
+        assert_eq!(animesfhd_quality("arquivo 4K"), "4K");
     }
 }

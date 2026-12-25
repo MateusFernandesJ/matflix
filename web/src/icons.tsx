@@ -168,6 +168,23 @@ export function ChevronLeftIcon(p: IconProps) {
   );
 }
 
+export function ChevronRightIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 20)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+
+export function SnowflakeIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 18)} class={p.class} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07" />
+      <path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2M4.5 9.5l2 2.5-2 2.5M19.5 9.5l-2 2.5 2 2.5" />
+    </svg>
+  );
+}
+
 export function DropDownIcon(p: IconProps) {
   return (
     <svg {...base(p.size ?? 18)} class={p.class} fill="currentColor">

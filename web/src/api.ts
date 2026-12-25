@@ -56,6 +56,7 @@ export type Stream = {
   playback_url: string;
   subtitles_url?: string;
   provider?: string;
+  kind?: "dub" | "sub" | string;
   is_hls?: boolean;
   kind?: AudioKind;
   audioKind?: AudioKind;
@@ -87,6 +88,14 @@ export function notifyUnauthorized() {
  * Calls the Fenix API through the SAMFLIX worker proxy.
  * The worker injects the server-side Bearer key; the browser sends only the HttpOnly session cookie.
  */
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function api<T>(_settings: Settings, path: string): Promise<T> {
   const response = await fetch(`/api/fenix${path}`, {
     credentials: "same-origin",
@@ -94,10 +103,10 @@ export async function api<T>(_settings: Settings, path: string): Promise<T> {
   });
   if (response.status === 401) {
     notifyUnauthorized();
-    throw new Error("Sessão expirada. Entre novamente.");
+    throw new ApiHttpError("Sessão expirada. Entre novamente.", 401);
   }
-  if (response.status === 503) throw new Error("Serviço de vídeo indisponível no momento.");
-  if (!response.ok) throw new Error(`API respondeu ${response.status}`);
+  if (response.status === 503) throw new ApiHttpError("Serviço de vídeo indisponível no momento.", 503);
+  if (!response.ok) throw new ApiHttpError(`API respondeu ${response.status}`, response.status);
   return response.json() as Promise<T>;
 }
 
@@ -132,8 +141,8 @@ export const mediaUrl = (_settings: Settings, path: string) => {
 };
 
 /** Same-origin stream URL served by the worker proxy (cookie-authenticated). */
-export const streamUrl = (settings: Settings, stream: Stream) =>
-  mediaUrl(settings, stream.playback_url);
+export const streamUrl = (settings: Settings, stream: Stream, preferCache = false) =>
+  mediaUrl(settings, preferCache && stream.cache_playback_url ? stream.cache_playback_url : stream.playback_url);
 
 export const subtitleUrl = (settings: Settings, url: string) => mediaUrl(settings, url);
 

@@ -92,14 +92,18 @@ export function LoginScreen(props: LoginScreenProps) {
           src="/login-backdrop.webp"
           alt=""
           class="login-wall__image"
+          width="1280"
+          height="720"
           decoding="async"
+          loading="eager"
+          fetchpriority="high"
         />
         <div class="login-wall__scrim" />
       </div>
 
       <header class="login-header">
         <div class="login-header__inner">
-          <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+          <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="199" />
         </div>
       </header>
 
@@ -108,7 +112,7 @@ export function LoginScreen(props: LoginScreenProps) {
           <h1 id="login-heading" class="login-card__title">
             Entrar
           </h1>
-          <p class="login-card__subtitle">Acesse o catálogo privado do SAMFLIX.</p>
+          <p class="login-card__subtitle">Acesse o catálogo privado do MSflix.</p>
 
           <Show when={error()}>
             <div class="login-error" role="alert">
@@ -196,6 +200,13 @@ export function LoginScreen(props: LoginScreenProps) {
           </form>
         </section>
       </main>
+
+      <Show when={submitting()}>
+        <div class="login-loading" role="status" aria-live="polite" aria-label="Entrando">
+          <img src="/logo.svg" alt="MSflix" class="login-loading__logo" width="500" height="199" />
+          <span class="player-spinner player-spinner--lg" aria-hidden="true" />
+        </div>
+      </Show>
     </div>
   );
 }

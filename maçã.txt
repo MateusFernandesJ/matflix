@@ -1,0 +1,10 @@
+Stack Principal do Projeto DEVFLIX (Cargo.toml)
+
+- Rust (edition 2021): Linguagem base do backend.
+- Axum (0.8): Framework web para rotas HTTP e streaming.
+- Tokio (1): Runtime assíncrono.
+- Rusqlite (0.44): Driver SQLite para persistência local.
+- Grammers (0.12 - grammers-client, grammers-session, grammers-tl-types): Cliente, sessão SQLite e tipos TL para comunicação MTProto com o Telegram.
+- Serde / Serde JSON (1): Serialização e desserialização de dados JSON.
+- Reqwest (0.12): Cliente HTTP assíncrono.
+- Tracing / Tracing Subscriber (0.1 / 0.3): Instrumentação e logs estruturados.

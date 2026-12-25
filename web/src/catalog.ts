@@ -1,4 +1,12 @@
 import { notifyUnauthorized, type MediaType, type Settings } from "./api";
+import {
+  CHRISTMAS_CURATED_MOVIES,
+  HERO_CHRISTMAS_IDS,
+  isFamilyChristmasSafe,
+  resolveAvailableChristmasIds,
+  runWithConcurrency,
+  type CatalogStatsPayload,
+} from "./christmas";
 
 export type SearchFilter = "all" | "tv" | "movie" | "anime";
 
@@ -52,8 +60,10 @@ export type UnifiedTitle = {
 export type HomeCatalogRow = { key: string; title: string; items: UnifiedTitle[] };
 export type HomeCatalog = {
   featured: UnifiedTitle | null;
+  heroSlides: UnifiedTitle[];
   continueWatching: UnifiedTitle[];
   myList: UnifiedTitle[];
+  christmasMovies: UnifiedTitle[];
   sciFiAdventure: UnifiedTitle[];
   rows: HomeCatalogRow[];
 };
@@ -67,7 +77,13 @@ export type WatchEntry = {
   logoUrl: string | null;
   year: string;
   progress: number;
+  positionSeconds?: number;
+  durationSeconds?: number;
+  season?: number;
+  episode?: number;
+  streamId?: string;
   episodeLabel?: string;
+  user?: string;
   isAnime?: boolean;
   at: number;
 };
@@ -84,6 +100,72 @@ export type ListEntry = {
   at: number;
 };
 
+function searchKey(value: string | undefined): string {
+  return (value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function searchTokens(value: string | undefined): string[] {
+  return searchKey(value).split(" ").filter(Boolean);
+}
+
+function editDistance(a: string, b: string): number {
+  const previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = previous[0];
+    previous[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const above = previous[j];
+      previous[j] = a[i - 1] === b[j - 1]
+        ? diagonal
+        : Math.min(diagonal, previous[j - 1], above) + 1;
+      diagonal = above;
+    }
+  }
+  return previous[b.length];
+}
+
+function tokenMatchScore(queryToken: string, titleTokens: string[]): number {
+  return titleTokens.reduce((best, titleToken) => {
+    if (titleToken === queryToken || titleToken.includes(queryToken) || queryToken.includes(titleToken)) return 1;
+    if (queryToken.length >= 5 && titleToken.length >= 5) {
+      const distance = editDistance(queryToken, titleToken);
+      return Math.max(best, distance <= 2 ? 0.8 : 0);
+    }
+    return best;
+  }, 0);
+}
+
+/** Rank complete title matches above broad TMDB results and tolerate small typos. */
+function searchRank(item: UnifiedTitle, query: string, filter: SearchFilter): number {
+  const q = searchKey(query);
+  const title = searchKey(item.title);
+  const original = searchKey(item.originalTitle);
+  const values = [title, original].filter(Boolean);
+  const exact = values.some((value) => value === q);
+  const starts = values.some((value) => value.startsWith(q));
+  const contains = values.some((value) => value.includes(q));
+  const queryTokens = searchTokens(query);
+  const tokenCoverage = Math.max(
+    ...values.map((value) => {
+      const tokens = searchTokens(value);
+      return queryTokens.length
+        ? queryTokens.reduce((sum, token) => sum + tokenMatchScore(token, tokens), 0) / queryTokens.length
+        : 0;
+    }),
+    0,
+  );
+  const missingTokens = Math.max(0, queryTokens.length - Math.round(tokenCoverage * queryTokens.length));
+  const typePenalty = filter === "tv" && item.mediaType !== "tv" || filter === "movie" && item.mediaType !== "movie" ? 20 : 0;
+  const animePenalty = filter === "anime" && !item.isAnime ? 100 : 0;
+  const titlePenalty = exact ? 0 : tokenCoverage >= 0.99 ? 4 : starts ? 10 : contains ? 20 : 40;
+  return titlePenalty + missingTokens * 35 + Math.round((1 - tokenCoverage) * 10) + typePenalty + animePenalty;
+}
+
 // All external APIs are called through same-origin worker proxies (keys stay on the server).
 const TMDB_BASE = "/api/tmdb";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
@@ -91,7 +173,27 @@ const FANART_BASE = "/api/fanart";
 const OMDB_BASE = "/api/omdb";
 const TVMAZE_BASE = "/api/tvmaze";
 
-const CACHE_PREFIX = "samflix:cache:v1:";
+async function fetchAnimeCanonicalTitle(query: string): Promise<string | null> {
+  const normalized = query.replace(/shipudden/gi, "shippuden").trim();
+  try {
+    const response = await fetch(`/api/anime/resolve?q=${encodeURIComponent(normalized)}`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(response);
+    if (!response.ok) return null;
+    const data = (await response.json()) as { titles?: unknown };
+    const titles = Array.isArray(data.titles)
+      ? data.titles.filter((title): title is string => typeof title === "string" && title.trim().length > 0)
+      : [];
+    return titles[0] || normalized;
+  } catch {
+    return normalized !== query.trim() ? normalized : null;
+  }
+}
+
+// Search ranking and anime canonicalization changed; invalidate results produced by v1.
+const CACHE_PREFIX = "samflix:cache:v2:";
 const TTL = {
   search: 30 * 60 * 1000, // 30m
   discover: 60 * 60 * 1000, // 1h
@@ -225,18 +327,19 @@ export function getCacheStats(): { entries: number; memoryEntries: number } {
   return { entries, memoryEntries: memoryCache.size };
 }
 
-export function preloadImage(url: string | null | undefined): void {
+export function preloadImage(url: string | null | undefined, priority: "high" | "low" = "low"): void {
   if (!url || preloadedImages.has(url) || typeof Image === "undefined") return;
   preloadedImages.add(url);
   const img = new Image();
   img.decoding = "async";
+  img.fetchPriority = priority;
   img.src = url;
 }
 
 export const tmdbPoster = (path: string | null | undefined, size: "w342" | "w500" | "w780" = "w500") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
-export const tmdbBackdrop = (path: string | null | undefined, size: "w780" | "w1280" | "original" = "w1280") =>
+export const tmdbBackdrop = (path: string | null | undefined, size: "w342" | "w780" | "w1280" | "original" = "w1280") =>
   path ? `${TMDB_IMG}/${size}${path}` : null;
 
 function stripHtml(input: string | null | undefined): string {
@@ -272,6 +375,14 @@ function checkSession(res: Response) {
   }
 }
 
+export class CatalogHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function tmdbFetch<T>(path: string, params: Record<string, string>, _token: string): Promise<T> {
   const qs = new URLSearchParams({ language: "pt-BR", ...params });
   return fetch(`${TMDB_BASE}${path}?${qs.toString()}`, {
@@ -279,13 +390,14 @@ function tmdbFetch<T>(path: string, params: Record<string, string>, _token: stri
     headers: { accept: "application/json" },
   }).then(async (res) => {
     checkSession(res);
-    if (!res.ok) throw new Error(`Catálogo respondeu ${res.status}`);
+    if (!res.ok) throw new CatalogHttpError(`Catálogo respondeu ${res.status}`, res.status);
     return (await res.json()) as T;
   });
 }
 
 type TmdbSummaryRaw = {
   id: number;
+  adult?: boolean;
   media_type?: string;
   title?: string;
   name?: string;
@@ -358,8 +470,8 @@ function mapSummary(raw: TmdbSummaryRaw, fallbackType?: MediaType, forceAnime = 
     runtimeMinutes: null,
     runtimeLabel: mediaType === "tv" ? "Série" : "Filme",
     genres: (raw.genre_ids || []).map((id) => GENRE_MAP_PT[id]).filter(Boolean).slice(0, 3),
-    posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    posterUrl: tmdbPoster(raw.poster_path, "w342"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: null,
     tvdbId: null,
@@ -408,7 +520,7 @@ function mapDetail(raw: TmdbDetailRaw, mediaType: MediaType): UnifiedTitle {
     runtimeLabel: formatRuntime(runtimeMinutes, mediaType),
     genres: (raw.genres || []).map((g) => g.name).filter(Boolean),
     posterUrl: tmdbPoster(raw.poster_path, "w500"),
-    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w1280"),
+    backdropUrl: tmdbBackdrop(raw.backdrop_path, "w780"),
     logoUrl: null,
     imdbId: raw.external_ids?.imdb_id || null,
     tvdbId: raw.external_ids?.tvdb_id || null,
@@ -437,7 +549,7 @@ export async function fetchFanartLogo(
   const lookupId = mediaType === "movie" ? tmdbId : tvdbId;
   if (!lookupId) return null;
 
-  const cacheKey = `fanart:${mediaType}:${lookupId}`;
+  const cacheKey = `fanart:v2:${mediaType}:${lookupId}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -473,12 +585,63 @@ export async function fetchFanartLogo(
       return scored[0]?.url || null;
     };
 
-    const logo = pick(candidates);
+    const picked = pick(candidates);
+    // A versão /preview/ do CDN do Fanart.tv tem ~29 KB contra ~590 KB da original.
+    const logo = picked ? picked.replace(/^(https:\/\/assets\.fanart\.tv\/)fanart\//, "$1preview/") : null;
     writeCache(cacheKey, logo, logo ? TTL.fanartHit : TTL.fanartMiss);
     if (logo) preloadImage(logo);
     return logo;
   } catch {
     writeCache(cacheKey, null, TTL.fanartMiss);
+    return null;
+  }
+}
+
+type TmdbLogoRaw = { file_path?: string; iso_639_1?: string | null; vote_average?: number };
+
+/**
+ * Fetch a transparent title logo from TMDB (image.tmdb.org, cache longo e arquivo leve).
+ * Prefere pt-BR/pt, depois en, depois sem idioma.
+ */
+export async function fetchTmdbLogo(
+  mediaType: MediaType,
+  tmdbId: number,
+  token: string,
+): Promise<string | null> {
+  if (!token.trim()) return null;
+  const cacheKey = `tmdb:logo:${mediaType}:${tmdbId}`;
+  const cached = readCache<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const data = await tmdbFetch<{ logos?: TmdbLogoRaw[] }>(
+      `/${mediaType}/${tmdbId}/images`,
+      { include_image_language: "pt,en,null" },
+      token,
+    );
+    const logos = (data.logos || []).filter((logo) => typeof logo.file_path === "string" && logo.file_path);
+    const langScore = (lang?: string | null) => {
+      const l = (lang || "").toLowerCase();
+      if (l === "pt" || l === "pt-br") return 3;
+      if (l === "en") return 2;
+      if (l === "") return 1;
+      return 0;
+    };
+    logos.sort((a, b) => {
+      const diff = langScore(b.iso_639_1) - langScore(a.iso_639_1);
+      if (diff !== 0) return diff;
+      return (b.vote_average || 0) - (a.vote_average || 0);
+    });
+    const best = logos[0]?.file_path || null;
+    if (!best) {
+      writeCache(cacheKey, null, TTL.fanartMiss);
+      return null;
+    }
+    const url = /\.svg$/i.test(best)
+      ? `https://image.tmdb.org/t/p/original${best}`
+      : `https://image.tmdb.org/t/p/w500${best}`;
+    writeCache(cacheKey, url, TTL.detail);
+    return url;
+  } catch {
     return null;
   }
 }
@@ -722,19 +885,29 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
     }
   } else {
     const path = filter === "all" || filter === "anime" ? "/search/multi" : `/search/${filter}`;
-    const data = await tmdbFetch<{ results: TmdbSummaryRaw[] }>(
-      path,
-      { query: q, include_adult: "false" },
-      keys.tmdbToken,
+    const canonicalQuery = filter === "anime" ? await fetchAnimeCanonicalTitle(q) : null;
+    const queries = Array.from(new Set([q, canonicalQuery].filter((value): value is string => Boolean(value?.trim()))));
+    const responses = await Promise.all(
+      queries.map((query) => tmdbFetch<{ results: TmdbSummaryRaw[] }>(
+        path,
+        { query, include_adult: "false" },
+        keys.tmdbToken,
+      )),
     );
-    rows = (data.results || [])
+    const seen = new Set<string>();
+    rows = responses
+      .flatMap((data) => data.results || [])
       .map((raw) => mapSummary(raw, filter === "all" || filter === "anime" ? undefined : filter))
-      .filter((item): item is UnifiedTitle => Boolean(item));
+      .filter((item): item is UnifiedTitle => {
+        if (!item || seen.has(`${item.mediaType}:${item.id}`)) return false;
+        seen.add(`${item.mediaType}:${item.id}`);
+        return true;
+      });
     if (filter === "anime") rows = rows.filter((item) => item.isAnime);
+    rows.sort((a, b) => searchRank(a, canonicalQuery || q, filter) - searchRank(b, canonicalQuery || q, filter));
   }
 
   writeCache(cacheKey, rows, TTL.search);
-  for (const item of rows.slice(0, 12)) preloadImage(item.posterUrl);
   return rows;
 }
 
@@ -746,7 +919,7 @@ export async function searchCatalog(query: string, filter: SearchFilter, keys: A
 export async function resolveCatalogTitle(
   input: { id?: number; query?: string; mediaType?: MediaType },
   keys: ApiKeys,
-  options?: { includeEpisodes?: boolean },
+  options?: { includeEpisodes?: boolean; imageQuality?: "card" | "detail"; includeLogo?: boolean },
 ): Promise<UnifiedTitle | null> {
   let id = input.id;
   let mediaType = input.mediaType;
@@ -761,29 +934,63 @@ export async function resolveCatalogTitle(
 
   if (!id) return null;
 
+  // Start the TMDB logo fetch in parallel with the detail fetch (no dependency).
+  let earlyLogoPromise: Promise<string | null> | null = mediaType
+    ? fetchTmdbLogo(mediaType, id, keys.tmdbToken)
+    : null;
+
   // Resolve mediaType if caller only passed an id
   let detailRaw: TmdbDetailRaw | null = null;
   if (mediaType) {
-    detailRaw = await fetchTmdbDetail(id, mediaType, keys.tmdbToken);
-  } else {
     try {
-      detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
-      mediaType = "movie";
-    } catch {
-      detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
-      mediaType = "tv";
+      detailRaw = await fetchTmdbDetail(id, mediaType, keys.tmdbToken);
+    } catch (error) {
+      if (error instanceof CatalogHttpError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  } else {
+          try {
+        detailRaw = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+        mediaType = "movie";
+        if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("movie", id, keys.tmdbToken);
+      } catch (firstErr) {
+      if (!(firstErr instanceof CatalogHttpError && firstErr.status === 404)) {
+        throw firstErr;
+      }
+              try {
+          detailRaw = await fetchTmdbDetail(id, "tv", keys.tmdbToken);
+          mediaType = "tv";
+          if (!earlyLogoPromise) earlyLogoPromise = fetchTmdbLogo("tv", id, keys.tmdbToken);
+        } catch (secondErr) {
+        if (secondErr instanceof CatalogHttpError && secondErr.status === 404) {
+          return null;
+        }
+        throw secondErr;
+      }
     }
   }
 
   const unified = mapDetail(detailRaw, mediaType);
+  if (options?.imageQuality === "card") {
+    unified.posterUrl = tmdbPoster(detailRaw.poster_path, "w342");
+    unified.backdropUrl = tmdbBackdrop(detailRaw.backdrop_path, "w342");
+  }
   preloadImage(unified.backdropUrl);
-  preloadImage(unified.posterUrl);
 
   const includeEpisodes = options?.includeEpisodes ?? true;
 
-  // Run Fanart.tv, OMDb and TVMaze in parallel using TMDB external_ids
+  // Run TMDB logo (CDN cacheável e leve), OMDb and TVMaze in parallel using TMDB external_ids.
+  // Fanart.tv (preview) is only the fallback when TMDB has no logo.
+  const tmdbLogoPromise = earlyLogoPromise ?? fetchTmdbLogo(unified.mediaType, unified.id, keys.tmdbToken);
+  const logoPromise = options?.includeLogo === false
+    ? Promise.resolve(null)
+    : tmdbLogoPromise.then(
+        (tmdbLogo) => tmdbLogo || fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+      );
   const [logoUrl, omdbRating, tvMazeSeasons] = await Promise.all([
-    fetchFanartLogo(unified.mediaType, unified.id, unified.tvdbId, keys.fanartKey),
+    logoPromise,
     fetchOmdbRating(unified.imdbId, keys.omdbKey),
     includeEpisodes && unified.mediaType === "tv" ? fetchTvMazeEpisodes(unified.imdbId) : Promise.resolve(null),
   ]);
@@ -844,7 +1051,6 @@ export async function loadCatalogPage(
       if (tvAnimes[i]) items.push(tvAnimes[i]);
       if (movieAnimes[i]) items.push(movieAnimes[i]);
     }
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -855,7 +1061,6 @@ export async function loadCatalogPage(
       "tv",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -866,7 +1071,6 @@ export async function loadCatalogPage(
       "movie",
       keys.tmdbToken,
     );
-    for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
     return { items, hasMore: items.length > 0 && page < 25 };
   }
 
@@ -882,7 +1086,6 @@ export async function loadCatalogPage(
     if (series[i]) items.push(series[i]);
     if (animes[i] && i % 2 === 0) items.push(animes[i]);
   }
-  for (const item of items.slice(0, 12)) preloadImage(item.posterUrl);
   return { items, hasMore: items.length > 0 && page < 25 };
 }
 
@@ -938,6 +1141,7 @@ export async function loadHomeCatalog(
     horrorMovies,
     sciFiMovies,
     animationMovies,
+    christmasMovies,
   ] = await Promise.all([
     searchCatalog("", "all", keys),
     searchCatalog("", "movie", keys),
@@ -950,6 +1154,7 @@ export async function loadHomeCatalog(
     fetchDiscover("/discover/movie", { with_genres: "27", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
     fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
     fetchDiscover("/discover/movie", { with_genres: "16", without_original_language: "ja", ...genreParams }, "movie", keys.tmdbToken),
+    loadChristmasCatalog(keys),
   ]);
 
   const continueWatching: UnifiedTitle[] = watchHistory.length
@@ -971,33 +1176,9 @@ export async function loadHomeCatalog(
     { key: "animation", title: "Animação", items: animationMovies.slice(0, 18) },
   ].filter((r) => r.items.length > 0);
 
-  // Pick featured title: prefer first trending item with backdrop, fallback to first item
-  const heroCandidate =
-    trendingAll.find((t) => t.backdropUrl) ||
-    trendingMovies.find((t) => t.backdropUrl) ||
-    sciFiMovies.find((t) => t.backdropUrl) ||
-    continueWatching.find((t) => t.backdropUrl) ||
-    trendingAll[0] ||
-    trendingMovies[0] ||
-    sciFiMovies[0] ||
-    continueWatching[0] ||
-    null;
+  const heroSlides = await loadChristmasHeroSlides(keys, christmasMovies);
+  const featured = heroSlides[0] || christmasMovies[0] || trendingAll.find((t) => t.backdropUrl) || null;
 
-  let featured: UnifiedTitle | null = heroCandidate;
-  if (heroCandidate) {
-    try {
-      const enriched = await resolveCatalogTitle(
-        { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
-        keys,
-        { includeEpisodes: false },
-      );
-      if (enriched) featured = enriched;
-    } catch {
-      featured = heroCandidate;
-    }
-  }
-
-  for (const row of rows) for (const item of row.items.slice(0, 8)) preloadImage(item.posterUrl);
   if (featured) {
     preloadImage(featured.backdropUrl);
     preloadImage(featured.logoUrl);
@@ -1005,11 +1186,134 @@ export async function loadHomeCatalog(
 
   return {
     featured,
+    heroSlides,
     continueWatching,
     myList,
+    christmasMovies,
     sciFiAdventure: sciFiMovies.slice(0, 12),
     rows,
   };
+}
+
+function upgradeHeroBackdrop(url: string | null): string | null {
+  if (!url) return null;
+  return url.replace(/\/t\/p\/w(?:342|780)\//, "/t/p/w1280/");
+}
+
+export async function loadChristmasHeroSlides(
+  keys: ApiKeys,
+  availableChristmas: readonly UnifiedTitle[] = [],
+  limit = 5,
+): Promise<UnifiedTitle[]> {
+  const availableSet = new Set(availableChristmas.map((m) => m.id));
+  const candidateIds: number[] = [];
+
+  for (const id of HERO_CHRISTMAS_IDS) {
+    if (!availableSet.size || availableSet.has(id)) {
+      candidateIds.push(id);
+    }
+  }
+  for (const item of availableChristmas) {
+    if (candidateIds.length >= limit) break;
+    if (!candidateIds.includes(item.id) && item.backdropUrl) {
+      candidateIds.push(item.id);
+    }
+  }
+
+  const targetIds = candidateIds.slice(0, limit);
+  const enriched = await runWithConcurrency(targetIds, 3, async (id) => {
+    try {
+      const title = await resolveCatalogTitle({ id, mediaType: "movie" }, keys, { includeEpisodes: false });
+      if (!title) return availableChristmas.find((m) => m.id === id) || null;
+      return {
+        ...title,
+        backdropUrl: upgradeHeroBackdrop(title.backdropUrl),
+      };
+    } catch {
+      return availableChristmas.find((m) => m.id === id) || null;
+    }
+  });
+
+  return enriched.filter((item): item is UnifiedTitle => Boolean(item && (item.backdropUrl || item.posterUrl)));
+}
+
+async function fetchCatalogStats(): Promise<CatalogStatsPayload | null> {
+  try {
+    const res = await fetch("/api/fenix/api/catalog", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(res);
+    if (!res.ok) return null;
+    return (await res.json()) as CatalogStatsPayload;
+  } catch {
+    return null;
+  }
+}
+
+async function checkMovieInCatalog(tmdbId: number, cacheBucket: string): Promise<boolean> {
+  const cacheKey = `christmas:avail:${cacheBucket}:${tmdbId}`;
+  const cached = readCache<boolean>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const res = await fetch(`/api/fenix/api/search?tmdb_id=${encodeURIComponent(String(tmdbId))}&type=movie`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    checkSession(res);
+    if (!res.ok) return false;
+    const data = (await res.json()) as { available?: boolean };
+    const available = data?.available === true;
+    writeCache(cacheKey, available, TTL.search);
+    return available;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Load the static curated editorial Christmas collection ("Melhores Filmes de Natal").
+ * Filters unavailable titles via `/api/fenix/api/catalog` + `/api/fenix/api/search`,
+ * then hydrates TMDB metadata in Portuguese while preserving curated order.
+ */
+export async function loadChristmasCatalog(keys: ApiKeys): Promise<UnifiedTitle[]> {
+  let bucket = "none";
+  const availableIds = await resolveAvailableChristmasIds(
+    {
+      fetchCatalogStats: async () => {
+        const stats = await fetchCatalogStats();
+        if (stats && typeof stats.movies === "number" && stats.movies > 0) {
+          bucket = String(stats.updated_at || stats.movies);
+        }
+        return stats;
+      },
+      checkMovieAvailable: (tmdbId) => checkMovieInCatalog(tmdbId, bucket),
+      concurrency: 6,
+    },
+    CHRISTMAS_CURATED_MOVIES,
+  );
+
+  if (!availableIds.length) return [];
+
+  const resolved = await runWithConcurrency(availableIds, 6, async (id) => {
+    try {
+      const detail = await fetchTmdbDetail(id, "movie", keys.tmdbToken);
+      const genreIds = (detail.genres || []).map((g) => g.id);
+      const genreNames = (detail.genres || []).map((g) => g.name);
+      if (!isFamilyChristmasSafe({ adult: detail.adult, genreIds, genres: genreNames })) {
+        return null;
+      }
+      const unified = mapDetail(detail, "movie");
+      unified.posterUrl = tmdbPoster(detail.poster_path, "w342");
+      unified.backdropUrl = tmdbBackdrop(detail.backdrop_path, "w342");
+      return unified;
+    } catch {
+      return null;
+    }
+  });
+
+  return resolved.filter((item): item is UnifiedTitle => Boolean(item));
 }
 
 export type TitleExtras = {
@@ -1034,7 +1338,7 @@ export async function fetchTitledBackdrop(
   token: string,
 ): Promise<string | null> {
   if (!token.trim()) return null;
-  const cacheKey = `tmdb:titled:${item.mediaType}:${item.id}`;
+  const cacheKey = `tmdb:titled2:${item.mediaType}:${item.id}`;
   const cached = readCache<string | null>(cacheKey);
   if (cached !== undefined) return cached;
   try {
@@ -1044,7 +1348,7 @@ export async function fetchTitledBackdrop(
       token,
     );
     const titled = (data.backdrops || []).find((img) => img.iso_639_1 === "pt" && img.file_path);
-    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w780") : null;
+    const url = titled?.file_path ? tmdbBackdrop(titled.file_path, "w342") : null;
     writeCache(cacheKey, url, TTL.detail);
     return url;
   } catch {

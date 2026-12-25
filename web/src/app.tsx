@@ -2,13 +2,14 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount }
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
-  fetchFanartLogo,
   fetchTitleExtras,
   fetchDiscover,
   hydrateLocalEntry,
   getCacheStats,
   getSeasonEpisodes,
   loadCatalogPage,
+  loadChristmasCatalog,
+  loadChristmasHeroSlides,
   loadHomeCatalog,
   preloadImage,
   resolveCatalogTitle,
@@ -23,10 +24,14 @@ import {
   type UnifiedTitle,
   type WatchEntry,
 } from "./catalog";
+import { ChristmasShowcaseSection } from "./christmas-section";
+import { HERO_CHRISTMAS_IDS } from "./christmas";
+import { HeroSlider } from "./hero-slider";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
   CheckIcon,
+  ClockIcon,
   CloseIcon,
   DropDownIcon,
   InfoIcon,
@@ -40,18 +45,30 @@ import {
   VolumeUpIcon,
 } from "./icons";
 import { AdminDashboard } from "./admin";
+import { continueStorageKey, myListStorageKey, streamKeyFor } from "./cache-client";
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
+import { contentKindFromMedia, getContentSpec, type ContentKind, type PlaybackUnit } from "./content";
+import {
+  buildApiStreamsPath,
+  buildDetailPath,
+  buildSearchPath,
+  buildWatchPath,
+  commitHistoryPush,
+  historyStateForDetail,
+  historyStateForWatch,
+  parseAppRoute,
+  unitFromHistoryState,
+  type AppView as View,
+  type HistoryState,
+  type ParsedRoute,
+} from "./routing";
 
-type View = "home" | "search" | "detail" | "admin" | "notfound";
 type NavFilter = "all" | "tv" | "movie" | "anime" | "mylist";
-type HistoryState = { view: View; playing?: boolean; id?: number; mediaType?: "movie" | "tv" };
 
 const LEGACY_SETTINGS_KEY = "samflix:settings";
 const LEGACY_SETTINGS_VERSION_KEY = "samflix:settings-version";
-const WATCH_KEY = "samflix:continue";
-const LIST_KEY = "samflix:mylist";
 
 // All API keys live on the backend worker (Worker secrets). The frontend never handles keys.
 const SERVER_SETTINGS: Settings = {
@@ -86,8 +103,15 @@ function loadSettings(): Settings {
 const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaType: string }) =>
   a.id === b.id && a.mediaType === b.mediaType;
 
-const pickPreferredStream = (streams: Stream[]) => {
+const isCompletedMovie = (entry: Pick<WatchEntry, "mediaType" | "progress">) =>
+  entry.mediaType === "movie" && (entry.progress ?? 0) >= 0.95;
+
+const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
   if (!streams.length) return streams[0];
+  if (preferredStreamId) {
+    const matched = streams.find((s) => streamKeyFor(s) === preferredStreamId);
+    if (matched) return matched;
+  }
   const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
   return dubbed || streams[0];
 };
@@ -97,8 +121,13 @@ export function App() {
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
   const [catalogReady, setCatalogReady] = createSignal(false);
   const [splashExiting, setSplashExiting] = createSignal(false);
+  const [splashFading, setSplashFading] = createSignal(false);
   const [splashHidden, setSplashHidden] = createSignal(false);
   let splashLogoRef: HTMLImageElement | undefined;
+  let splashTimer: number | undefined;
+  onCleanup(() => {
+    if (splashTimer) window.clearTimeout(splashTimer);
+  });
   const [settings] = createSignal<Settings>(loadSettings());
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
@@ -109,21 +138,24 @@ export function App() {
   const [autoplay, setAutoplay] = createSignal(true);
   const [subtitlesPt, setSubtitlesPt] = createSignal(true);
 
-  const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>(readStorage(WATCH_KEY, []));
-  const [myList, setMyList] = createSignal<ListEntry[]>(readStorage(LIST_KEY, []));
+  const [watchHistory, setWatchHistory] = createSignal<WatchEntry[]>([]);
+  const [myList, setMyList] = createSignal<ListEntry[]>([]);
+  const completedHistory = createMemo(() => watchHistory().filter(isCompletedMovie));
 
   // Home state
   const [home, setHome] = createSignal<HomeCatalog>({
     featured: null,
+    heroSlides: [],
     continueWatching: [],
     myList: [],
+    christmasMovies: [],
     sciFiAdventure: [],
     rows: [],
   });
   const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
   const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
-  const [homeLogos, setHomeLogos] = createSignal<Record<string, string>>({});
   const [homeLoading, setHomeLoading] = createSignal(false);
+  const [christmasLoading, setChristmasLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
 
   // Infinite catalog state per active tab
@@ -151,9 +183,11 @@ export function App() {
   const [videoReady, setVideoReady] = createSignal(false);
   const [modalIdle, setModalIdle] = createSignal(false);
   const [likedTitle, setLikedTitle] = createSignal(false);
+  const [recommendationsHighlight, setRecommendationsHighlight] = createSignal(false);
   let modalVideoEl: HTMLVideoElement | undefined;
   let modalBackdropEl: HTMLDivElement | undefined;
   let modalScrollTimer: number | undefined;
+  let recommendationsHighlightTimer: number | undefined;
 
   const handleModalScroll = () => {
     if (!modalBackdropEl) return;
@@ -174,6 +208,24 @@ export function App() {
   const [streamsLoading, setStreamsLoading] = createSignal(false);
   const [streamMessage, setStreamMessage] = createSignal("");
   const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
+  const [playerStream, setPlayerStream] = createSignal<Stream | null>(null);
+  const [playerItem, setPlayerItem] = createSignal<UnifiedTitle | null>(null);
+  let closingPlayer = false;
+  let detailRequestId = 0;
+  let seasonRequestId = 0;
+
+  createEffect(() => {
+    const stream = activePlayer();
+    const item = detail();
+    if (stream) setPlayerStream(stream);
+    if (item) setPlayerItem(item);
+  });
+
+  const currentPlayerStream = () => playerStream() || activePlayer();
+  const currentPlayerItem = () => playerItem() || detail();
+
+  const playbackLookupTitle = (item: UnifiedTitle): string =>
+    item.isAnime ? item.title : item.originalTitle || item.title;
 
   const apiKeys = createMemo<ApiKeys>(() => ({
     tmdbToken: settings().tmdbToken,
@@ -206,7 +258,8 @@ export function App() {
           ...myList(),
         ].slice(0, 48);
     setMyList(next);
-    localStorage.setItem(LIST_KEY, JSON.stringify(next));
+    const listKey = myListStorageKey(authUser()?.user);
+    localStorage.setItem(listKey, JSON.stringify(next));
     // Sync Home view row immediately
     setHome((prev) => ({
       ...prev,
@@ -235,7 +288,19 @@ export function App() {
     }));
   };
 
-  const recordWatch = (item: UnifiedTitle, episodeLabel?: string, progress = 0.4) => {
+  const recordWatch = (
+    item: UnifiedTitle,
+    opts?: {
+      episodeLabel?: string;
+      progress?: number;
+      positionSeconds?: number;
+      durationSeconds?: number;
+      season?: number;
+      episode?: number;
+      stream?: Stream;
+    },
+  ) => {
+    const currentUser = authUser()?.user || "anon";
     const row: WatchEntry = {
       id: item.id,
       mediaType: item.mediaType,
@@ -244,14 +309,28 @@ export function App() {
       backdropUrl: item.backdropUrl,
       logoUrl: item.logoUrl,
       year: item.year,
-      progress,
-      episodeLabel,
+      progress: opts?.progress ?? 0,
+      positionSeconds: opts?.positionSeconds,
+      durationSeconds: opts?.durationSeconds,
+      season: opts?.season,
+      episode: opts?.episode,
+      episodeLabel: opts?.episodeLabel,
+      streamId: opts?.stream ? streamKeyFor(opts.stream) : undefined,
+      user: currentUser,
       isAnime: item.isAnime,
       at: Date.now(),
     };
     const next = [row, ...watchHistory().filter((e) => !sameTitle(e, row))].slice(0, 12);
     setWatchHistory(next);
-    localStorage.setItem(WATCH_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(continueStorageKey(currentUser), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setHome((prev) => ({
+      ...prev,
+      continueWatching: next.filter((w) => !isCompletedMovie(w)).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel)),
+    }));
   };
 
   const refreshHome = async () => {
@@ -264,76 +343,92 @@ export function App() {
     const keys = apiKeys();
     const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      // Phase 1: load only what is visible first (hero + first rows).
-      const [trendingAll, trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+      // Phase 1: load trending fallback & primary Christmas hero in parallel so first paint already shows a Christmas classic.
+      const [trendingAll, primaryChristmasHero] = await Promise.all([
         searchCatalog("", "all", keys),
-        searchCatalog("", "movie", keys),
-        searchCatalog("", "tv", keys),
-        fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+        resolveCatalogTitle(
+          { id: HERO_CHRISTMAS_IDS[0], mediaType: "movie" },
+          keys,
+          { includeEpisodes: false },
+        )
+          .then((item) =>
+            item && item.backdropUrl
+              ? { ...item, backdropUrl: item.backdropUrl.replace(/\/t\/p\/w(?:342|780)\//, "/t/p/w1280/") }
+              : item,
+          )
+          .catch(() => null),
       ]);
 
-      const continueWatching: UnifiedTitle[] = watchHistory().length
-        ? watchHistory().slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
+      const activeWatches = watchHistory().filter((w) => !isCompletedMovie(w));
+      const continueWatching: UnifiedTitle[] = activeWatches.length
+        ? activeWatches.slice(0, 12).map((w) => hydrateLocalEntry(w, w.progress, w.episodeLabel))
         : trendingAll.slice(0, 10);
       const myListEntries: UnifiedTitle[] = myList().map((entry) => hydrateLocalEntry(entry));
 
       const rows = [
-        { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
-        { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+        { key: "trending-movies", title: "Filmes em alta", items: [] as UnifiedTitle[] },
+        { key: "trending-series", title: "Séries em alta", items: [] as UnifiedTitle[] },
+        { key: "scifi", title: "Ficção Científica e Aventura", items: [] as UnifiedTitle[] },
       ].filter((r) => r.items.length > 0);
 
       const heroCandidate =
+        primaryChristmasHero ||
         trendingAll.find((t) => t.backdropUrl) ||
-        trendingMovies.find((t) => t.backdropUrl) ||
-        sciFiMovies.find((t) => t.backdropUrl) ||
         continueWatching.find((t) => t.backdropUrl) ||
         trendingAll[0] ||
-        trendingMovies[0] ||
-        sciFiMovies[0] ||
         continueWatching[0] ||
         null;
 
       // Release loading screen as soon as the first view is ready.
-      setHome({
+      setHome((prev) => ({
         featured: heroCandidate,
+        heroSlides: heroCandidate ? [heroCandidate] : prev.heroSlides,
         continueWatching,
         myList: myListEntries,
-        sciFiAdventure: sciFiMovies.slice(0, 6),
+        christmasMovies: prev.christmasMovies,
+        sciFiAdventure: [],
         rows,
-      });
+      }));
       setHomeLoading(false);
       if (!catalogReady()) setCatalogReady(true);
 
-      // Enrich the hero in the background so the splash releases sooner.
-      if (heroCandidate) {
-        void resolveCatalogTitle(
-          { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
-          keys,
-          { includeEpisodes: true },
-        )
-          .then((enriched) => {
-            if (!enriched) return;
-            setHome((prev) =>
-              prev.featured && prev.featured.id === heroCandidate.id && prev.featured.mediaType === heroCandidate.mediaType
-                ? { ...prev, featured: enriched }
-                : prev,
-            );
-          })
-          .catch(() => {
-            // Keep un-enriched candidate
-          });
-      }
-
-      const featuredCards = sciFiMovies.slice(0, 6);
-      Promise.allSettled(
-        featuredCards.map(async (card) => {
-          const logo = await fetchFanartLogo("movie", card.id, null, keys.fanartKey);
-          if (logo) {
-            setHomeLogos((prev) => ({ ...prev, [`movie:${card.id}`]: logo }));
+      // Editorial Christmas collection + 5-slide Christmas hero carousel (checked against catalog availability).
+      setChristmasLoading(true);
+      void loadChristmasCatalog(keys)
+        .then(async (christmasMovies) => {
+          setHome((prev) => ({ ...prev, christmasMovies }));
+          const slides = await loadChristmasHeroSlides(keys, christmasMovies, 5);
+          if (slides.length > 0) {
+            setHome((prev) => ({
+              ...prev,
+              featured: slides[0],
+              heroSlides: slides,
+            }));
           }
-        }),
-      );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          setChristmasLoading(false);
+        });
+
+      // Phase 1b: first catalog rows load after the hero and do not block its paint.
+      void (async () => {
+        try {
+          const [trendingMovies, trendingSeries, sciFiMovies] = await Promise.all([
+            searchCatalog("", "movie", keys),
+            searchCatalog("", "tv", keys),
+            fetchDiscover("/discover/movie", { with_genres: "878,12", without_genres: "16", ...genreParams }, "movie", keys.tmdbToken),
+          ]);
+          const firstRows = [
+            { key: "trending-movies", title: "Filmes em alta", items: trendingMovies.filter((i) => !i.isAnime).slice(0, 18) },
+            { key: "trending-series", title: "Séries em alta", items: trendingSeries.filter((i) => !i.isAnime).slice(0, 18) },
+            { key: "scifi", title: "Ficção Científica e Aventura", items: sciFiMovies.slice(0, 18) },
+          ].filter((r) => r.items.length > 0);
+          setHome((prev) => ({ ...prev, sciFiAdventure: sciFiMovies.slice(0, 6), rows: firstRows }));
+        } catch {
+          // The hero remains usable when a secondary row fails.
+        }
+      })();
 
       // Phase 2: load the rest in the background.
       void (async () => {
@@ -401,50 +496,123 @@ export function App() {
     }, 280);
   };
 
-  const pushRoute = (nextView: View, extra?: { playing?: boolean; item?: UnifiedTitle | null }) => {
-    const targetItem = extra?.item ?? detail();
-    const state: HistoryState = {
-      view: nextView,
-      playing: Boolean(extra?.playing),
-      id: targetItem?.id,
-      mediaType: targetItem?.mediaType,
-    };
-    const path = extra?.playing
-      ? "/watch"
-      : nextView === "search"
-        ? "/search"
-        : nextView === "detail" && targetItem
-          ? `/title/${targetItem.mediaType}/${targetItem.id}`
-          : "/";
-    try {
-      window.history.pushState(state, "", path);
-    } catch {
-      // Ignore restricted history API
+  const historyPort = () => ({
+    location: { pathname: window.location.pathname, search: window.location.search },
+    state: (window.history.state as HistoryState | null) || null,
+    pushState: (state: HistoryState, path: string) => {
+      try {
+        window.history.pushState(state, "", path);
+      } catch {
+        // Ignore restricted history API
+      }
+    },
+    replaceState: (state: HistoryState, path: string) => {
+      try {
+        window.history.replaceState(state, "", path);
+      } catch {
+        // Ignore restricted history API
+      }
+    },
+  });
+
+  const currentUnitForItem = (item: UnifiedTitle, kind: ContentKind): PlaybackUnit => {
+    const spec = getContentSpec(kind);
+    if (spec.unitMode === "episodic") {
+      return {
+        mode: "episodic",
+        season: selectedSeason() >= 0 ? selectedSeason() : 1,
+        episode: selectedEpisode()?.episodeNumber || 1,
+      };
     }
-    if (!extra?.playing) {
-      setNavStack((prev) => (prev[prev.length - 1] === nextView ? prev : [...prev, nextView].slice(-10)));
+    if (spec.unitMode === "course") {
+      return { mode: "course", module: 1, lesson: 1 };
     }
+    if (spec.unitMode === "chapter") {
+      return { mode: "chapter", chapter: 1 };
+    }
+    return { mode: "standalone" };
   };
 
   const goHome = () => {
     setActivePlayer(null);
+    closeDetailStateOnly();
     setProfileOpen(false);
     setView("home");
-    pushRoute("home", { item: null });
+    setNavStack(["home"]);
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const openHistory = () => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
+    setNavFilter("all");
+    setView("home");
+    setNavStack(["home"]);
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    requestAnimationFrame(() => {
+      document.querySelector("#watch-history")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const focusRecommendations = () => {
+    window.clearTimeout(recommendationsHighlightTimer);
+    setRecommendationsHighlight(true);
+    requestAnimationFrame(() => {
+      document.querySelector(".detail-recommendations")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    recommendationsHighlightTimer = window.setTimeout(() => setRecommendationsHighlight(false), 1500);
+  };
+
+  const closePlayer = () => {
+    const st = window.history.state as HistoryState | null;
+    const current = detail();
+
+    // Mark that we are closing so the popstate handler does not reopen the player.
+    closingPlayer = true;
+
+    // Unmount immediately instead of waiting for an asynchronous popstate.
+    // This also makes the button work for a direct /watch URL with no detail
+    // entry behind it.
+    setActivePlayer(null);
+    setStreams([]);
+    if (current) setDetailModal(current);
+
+    if (st?.playing && st?.fromDetail) {
+      try {
+        window.history.back();
+        // Reset the flag after the popstate has been processed.
+        window.setTimeout(() => {
+          closingPlayer = false;
+        }, 0);
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    if (current) {
+      const kind = contentKindFromMedia(current.mediaType, current.isAnime);
+      historyPort().replaceState(
+        historyStateForDetail(kind, current.id, false),
+        buildDetailPath(kind, current.id, current.title),
+      );
+    } else {
+      historyPort().replaceState({ view: "home" }, "/");
+    }
+    window.setTimeout(() => {
+      closingPlayer = false;
+    }, 0);
   };
 
   const goBack = () => {
     if (activePlayer()) {
-      setActivePlayer(null);
-      try {
-        if ((window.history.state as HistoryState | null)?.playing) {
-          window.history.back();
-          return;
-        }
-      } catch {
-        // Fallback below
-      }
+      closePlayer();
+      return;
+    }
+    if (detailModal()) {
+      closeDetail();
       return;
     }
     const stack = navStack();
@@ -463,20 +631,33 @@ export function App() {
     setView("home");
   };
 
-  const openPlayer = (stream: Stream) => {
+  const openPlayer = (stream: Stream, opts?: { skipPush?: boolean; unit?: PlaybackUnit; fromDetail?: boolean }) => {
     setActivePlayer(stream);
-    pushRoute("detail", { playing: true, item: detail() });
+    const item = detail();
+    if (!item || opts?.skipPush) return;
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit = opts?.unit ?? currentUnitForItem(item, kind);
+    commitHistoryPush(
+      historyPort(),
+      historyStateForWatch(kind, item.id, unit, opts?.fromDetail ?? true),
+      buildWatchPath(kind, item.id, unit),
+    );
   };
 
   const openSearch = () => {
     setProfileOpen(false);
     setActivePlayer(null);
+    closeDetailStateOnly();
     setView("search");
-    pushRoute("search", { item: null });
+    setNavStack((prev) =>
+      prev[prev.length - 1] === "search" ? prev : ([...prev, "search"] as View[]).slice(-10),
+    );
+    commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath(query(), searchFilter()));
     runSearch(query(), searchFilter());
   };
 
-  const loadSeason = async (item: UnifiedTitle, seasonNum: number) => {
+  const loadSeason = async (item: UnifiedTitle, seasonNum: number, preferredEpisodeNum?: number) => {
+    const requestId = ++seasonRequestId;
     setSelectedSeason(seasonNum);
     setEpisodesLoading(true);
     setSelectedEpisode(null);
@@ -484,10 +665,24 @@ export function App() {
     setStreamMessage("");
     try {
       const eps = await getSeasonEpisodes(item, seasonNum, apiKeys());
+      if (requestId !== seasonRequestId || detail()?.id !== item.id || detail()?.mediaType !== item.mediaType) return;
       setSeasonEpisodes(eps);
       if (eps.length) {
-        setSelectedEpisode(eps[0]);
+        const picked =
+          (preferredEpisodeNum
+            ? eps.find((e) => e.episodeNumber === preferredEpisodeNum)
+            : undefined) || eps[0];
+        setSelectedEpisode(picked);
         for (const ep of eps.slice(0, 5)) preloadImage(ep.thumbnailUrl);
+      } else if (preferredEpisodeNum) {
+        setSelectedEpisode({
+          seasonNumber: seasonNum,
+          episodeNumber: preferredEpisodeNum,
+          name: `Episódio ${preferredEpisodeNum}`,
+          overview: "",
+          thumbnailUrl: item.backdropUrl,
+          source: "fallback",
+        });
       }
     } finally {
       setEpisodesLoading(false);
@@ -508,12 +703,28 @@ export function App() {
     setModalIdle(false);
   };
 
-  const closeDetail = () => {
+  const closeDetailStateOnly = () => {
     window.clearTimeout(modalScrollTimer);
     stopModalVideo();
     setDetailModal(null);
     setDetail(null);
     setDetailExtras(null);
+  };
+
+  const closeDetail = () => {
+    const st = window.history.state as HistoryState | null;
+    if (st?.view === "detail" && !st?.playing && st?.fromCatalog) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    closeDetailStateOnly();
+    setView("home");
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
   };
 
   const resetModalIdle = () => {
@@ -551,15 +762,26 @@ export function App() {
     });
   };
 
-  const openDetail = async (item: UnifiedTitle, autoWatch = false) => {
+  const openDetail = async (
+    item: UnifiedTitle,
+    autoWatch = false,
+    opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
+  ) => {
+    const requestId = ++detailRequestId;
     setProfileOpen(false);
     setActivePlayer(null);
-    if (autoWatch) {
-      setDetail(item);
-      await handleWatch(item);
-      return;
-    }
+    setPlayerStream(null);
+    setPlayerItem(null);
     stopModalVideo();
+    const initialKind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const fromCatalog = opts?.fromCatalog ?? !detailModal();
+    if (!opts?.skipPush) {
+      commitHistoryPush(
+        historyPort(),
+        historyStateForDetail(initialKind, item.id, fromCatalog),
+        buildDetailPath(initialKind, item.id, item.title),
+      );
+    }
     setDetailModal(item);
     setDetail(item);
     setDetailExtras(null);
@@ -568,20 +790,27 @@ export function App() {
     setStreams([]);
     setStreamMessage("");
     setSeasonEpisodes([]);
+    setSelectedSeason(1);
     setSelectedEpisode(null);
     setDetailLoading(true);
     requestAnimationFrame(() => {
       modalBackdropEl?.scrollTo({ top: 0, behavior: "smooth" });
     });
-    void loadDetailExtras(item);
+    if (!autoWatch) {
+      void loadDetailExtras(item);
+    }
 
     try {
-      const animeQuery = item.originalTitle || item.title;
+      const animeQuery = playbackLookupTitle(item);
       const [resolved, animeMeta] = await Promise.all([
         resolveCatalogTitle(
           { id: item.id, mediaType: item.mediaType },
           apiKeys(),
-          { includeEpisodes: true },
+          {
+            includeEpisodes: true,
+            imageQuality: autoWatch ? "card" : "detail",
+            includeLogo: !autoWatch,
+          },
         ),
         item.isAnime
           ? api<{ mal_id?: number | null; episode_count?: number | null }>(
@@ -591,12 +820,21 @@ export function App() {
           : Promise.resolve(null),
       ]);
 
+      if (requestId !== detailRequestId) return null;
+
+      // Cards and the hero already have enough data to open the detail/player.
+      // Keep that data usable when optional catalog enrichment is unavailable.
+      if (!resolved) {
+        if (autoWatch) await handleWatch(item, opts?.preferredUnit);
+        return item;
+      }
+
       if (animeMeta?.mal_id) {
         setAnimeMalId(animeMeta.mal_id);
-      } else if (resolved?.isAnime) {
+      } else if (resolved.isAnime) {
         api<{ mal_id?: number | null; episode_count?: number | null }>(
           settings(),
-          `/api/anime/resolve?q=${encodeURIComponent(resolved.originalTitle || resolved.title)}&tmdb_id=${resolved.id}`,
+          `/api/anime/resolve?q=${encodeURIComponent(playbackLookupTitle(resolved))}&tmdb_id=${resolved.id}`,
         )
           .then((m) => {
             if (m?.mal_id) setAnimeMalId(m.mal_id);
@@ -604,57 +842,143 @@ export function App() {
           .catch(() => undefined);
       }
 
-      if (resolved) {
-        if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
-          const total = Math.min(animeMeta.episode_count, 500);
-          resolved.seasons = [
-            {
+      if (resolved.isAnime && resolved.mediaType === "tv" && resolved.seasons.length === 0 && animeMeta?.episode_count) {
+        const total = Math.min(animeMeta.episode_count, 500);
+        resolved.seasons = [
+          {
+            seasonNumber: 1,
+            name: "Temporada 1",
+            episodeCount: total,
+            episodes: Array.from({ length: total }, (_, idx) => ({
               seasonNumber: 1,
-              name: "Temporada 1",
-              episodeCount: total,
-              episodes: Array.from({ length: total }, (_, idx) => ({
-                seasonNumber: 1,
-                episodeNumber: idx + 1,
-                name: `Episódio ${idx + 1}`,
-                overview: "",
-                thumbnailUrl: resolved.backdropUrl,
-                source: "fallback" as const,
-              })),
-            },
-          ];
-        }
-        setDetail(resolved);
-        if (resolved.mediaType === "tv" && resolved.seasons.length) {
-          await loadSeason(resolved, resolved.seasons[0].seasonNumber);
-        }
-        if (autoWatch) {
-          await handleWatch(resolved);
+              episodeNumber: idx + 1,
+              name: `Episódio ${idx + 1}`,
+              overview: "",
+              thumbnailUrl: resolved.backdropUrl,
+              source: "fallback" as const,
+            })),
+          },
+        ];
+      }
+      setDetail(resolved);
+      if (detailModal()) setDetailModal(resolved);
+
+      const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+      const currentSt = window.history.state as HistoryState | null;
+      if (!currentSt?.playing && !opts?.skipPush) {
+        historyPort().replaceState(
+          historyStateForDetail(canonicalKind, resolved.id, currentSt?.fromCatalog ?? fromCatalog),
+          buildDetailPath(canonicalKind, resolved.id, resolved.title),
+        );
+      }
+
+      const savedEntry = watchHistory().find((w) => sameTitle(w, resolved));
+      const preferredEpisodeUnit =
+        opts?.preferredUnit?.mode === "episodic"
+          ? opts.preferredUnit
+          : resolved.mediaType === "tv" && savedEntry?.season != null && savedEntry?.episode != null
+            ? { mode: "episodic" as const, season: savedEntry.season, episode: savedEntry.episode }
+            : undefined;
+      const resolvedUnit: PlaybackUnit | undefined =
+        resolved.mediaType === "tv" && preferredEpisodeUnit
+          ? {
+              mode: "episodic",
+              season: resolved.seasons.some((s) => s.seasonNumber === preferredEpisodeUnit.season && s.seasonNumber > 0 && s.seasonNumber <= 100)
+                ? preferredEpisodeUnit.season
+                : resolved.seasons.find((s) => s.seasonNumber > 0 && s.seasonNumber <= 100)?.seasonNumber ?? 1,
+              episode: Math.max(1, Math.min(500, preferredEpisodeUnit.episode)),
+            }
+          : opts?.preferredUnit;
+      let playbackUnit = resolvedUnit;
+
+      if (resolved.mediaType === "tv") {
+        const firstValidSeason = resolved.seasons.find((s) => s.seasonNumber > 0 && s.seasonNumber <= 100)?.seasonNumber ?? 1;
+        const targetSeason =
+          resolvedUnit?.mode === "episodic"
+            ? (resolved.seasons.some((s) => s.seasonNumber === resolvedUnit.season && s.seasonNumber > 0 && s.seasonNumber <= 100)
+                ? resolvedUnit.season
+                : firstValidSeason)
+            : firstValidSeason;
+        const targetEpisode =
+          resolvedUnit?.mode === "episodic" ? resolvedUnit.episode : undefined;
+        await loadSeason(resolved, targetSeason, targetEpisode);
+        if (resolvedUnit?.mode === "episodic") {
+          playbackUnit = { ...resolvedUnit, season: targetSeason };
         }
       }
+      if (requestId !== detailRequestId) return null;
+      if (autoWatch) {
+        await handleWatch(resolved, playbackUnit);
+      }
+      return resolved;
     } catch (error) {
+      if (requestId !== detailRequestId) return null;
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
+      // A transient TMDB/Fanart/OMDb failure must not make the hero/card appear dead.
+      // Playback can still use the title payload that came from the catalog.
+      if (autoWatch) await handleWatch(item, opts?.preferredUnit);
+      else setDetail(item);
+      return null;
     } finally {
-      setDetailLoading(false);
+      if (requestId === detailRequestId) setDetailLoading(false);
+      if (!catalogReady()) setCatalogReady(true);
     }
   };
 
-  const streamQueryParams = (item: UnifiedTitle) => {
-    const qs = new URLSearchParams();
-    if (item.isAnime) qs.set("anime", "1");
-    if (item.imdbId) qs.set("imdb_id", item.imdbId);
-    const titleVal = (item.originalTitle || item.title || "").trim();
-    if (titleVal) qs.set("title", titleVal);
-    const str = qs.toString();
-    return str ? `?${str}` : "";
+  const activateTitle = (event: MouseEvent, item: UnifiedTitle, autoWatch = false) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void openDetail(item, autoWatch);
   };
 
-  const handleWatch = async (target?: UnifiedTitle) => {
+  const fetchContentStreams = async (
+    item: UnifiedTitle,
+    unit: PlaybackUnit,
+  ): Promise<Stream[]> => {
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const apiPath = buildApiStreamsPath(kind, item.id, unit, {
+      imdbId: item.imdbId,
+      title: playbackLookupTitle(item),
+    });
+    let data = await api<{ streams: Stream[] }>(settings(), apiPath);
+    if (!data.streams.length && item.mediaType === "tv" && !item.isAnime && unit.mode === "episodic") {
+      const sData = await api<{ seasons: ApiSeason[] }>(
+        settings(),
+        `/api/series/${item.id}/seasons`,
+      ).catch(() => ({ seasons: [] }));
+      const matchedSeason = sData.seasons.find((s) => s.season_number === unit.season);
+      if (matchedSeason) {
+        const epData = await api<{ episodes: ApiEpisode[] }>(
+          settings(),
+          `/api/seasons/${matchedSeason.id}/episodes`,
+        ).catch(() => ({ episodes: [] }));
+        const foundEp = epData.episodes.find((e) => e.episode_number === unit.episode);
+        if (foundEp) {
+          data = await api<{ streams: Stream[] }>(
+            settings(),
+            buildApiStreamsPath(
+              kind,
+              item.id,
+              { mode: "episodic", season: unit.season, episode: foundEp.episode_number },
+              { imdbId: item.imdbId, title: playbackLookupTitle(item) },
+            ),
+          );
+        }
+      }
+    }
+    return data.streams;
+  };
+
+  const handleWatch = async (
+    target?: UnifiedTitle,
+    explicitUnit?: PlaybackUnit,
+    opts?: { skipPush?: boolean; fromDetail?: boolean },
+  ) => {
     const item = target || detail();
     if (!item) return;
-    // Stop the trailer/preview before starting playback.
     stopModalVideo();
     if (item.isAnime && !animeMalId()) {
-      const animeQuery = (item.originalTitle || item.title || "").trim();
+      const animeQuery = playbackLookupTitle(item).trim();
       if (animeQuery) {
         api<{ mal_id?: number | null }>(
           settings(),
@@ -666,39 +990,28 @@ export function App() {
           .catch(() => undefined);
       }
     }
-    const ep = selectedEpisode();
-    const epLabel = item.mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
-    recordWatch(item, epLabel, 0.35);
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit = explicitUnit ?? currentUnitForItem(item, kind);
+    const savedWatch = watchHistory().find((w) => sameTitle(w, item));
 
     setStreamsLoading(true);
     setStreamMessage("");
     setStreams([]);
-    const suffix = streamQueryParams(item);
     try {
-      if (item.mediaType === "movie") {
-        const data = await api<{ streams: Stream[] }>(settings(), `/api/movies/${item.id}/streams${suffix}`);
-        setStreams(data.streams);
-        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
-        else setStreamMessage("Nenhum arquivo disponível para este título no servidor.");
+      const found = await fetchContentStreams(item, unit);
+      setStreams(found);
+      if (found.length) {
+        openPlayer(pickPreferredStream(found, savedWatch?.streamId), {
+          skipPush: opts?.skipPush,
+          unit,
+          fromDetail: opts?.fromDetail ?? true,
+        });
       } else {
-        const seasonNum = selectedSeason();
-        const epNum = ep?.episodeNumber || 1;
-        let data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${epNum}${suffix}`);
-        if (!data.streams.length && !item.isAnime) {
-          // Verify seasons/episodes exist on backend for a clearer message
-          const sData = await api<{ seasons: ApiSeason[] }>(settings(), `/api/series/${item.id}/seasons`).catch(() => ({ seasons: [] }));
-          const matchedSeason = sData.seasons.find((s) => s.season_number === seasonNum);
-          if (matchedSeason) {
-            const epData = await api<{ episodes: ApiEpisode[] }>(settings(), `/api/seasons/${matchedSeason.id}/episodes`).catch(() => ({ episodes: [] }));
-            const foundEp = epData.episodes.find((e) => e.episode_number === epNum);
-            if (foundEp) {
-              data = await api<{ streams: Stream[] }>(settings(), `/api/series/${item.id}/streams/${seasonNum}/${foundEp.episode_number}${suffix}`);
-            }
-          }
-        }
-        setStreams(data.streams);
-        if (data.streams.length) openPlayer(pickPreferredStream(data.streams));
-        else setStreamMessage(`Nenhum arquivo retornado para T${seasonNum}:E${epNum}.`);
+        setStreamMessage(
+          unit.mode === "episodic"
+            ? `Nenhum arquivo retornado para T${unit.season}:E${unit.episode}.`
+            : "Nenhum arquivo disponível para este título no servidor.",
+        );
       }
     } catch (error) {
       setStreamMessage(error instanceof Error ? error.message : "Não foi possível consultar streams.");
@@ -711,17 +1024,29 @@ export function App() {
     const item = detail();
     if (!item) return;
     setSelectedEpisode(ep);
-    const epLabel = `T${selectedSeason()}:E${ep.episodeNumber}`;
-    recordWatch(item, epLabel, 0.1);
-    const suffix = streamQueryParams(item);
+    const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+    const unit: PlaybackUnit = {
+      mode: "episodic",
+      season: selectedSeason(),
+      episode: ep.episodeNumber,
+    };
+    const epLabel = `T${unit.season}:E${unit.episode}`;
+    recordWatch(item, {
+      episodeLabel: epLabel,
+      progress: 0.1,
+      season: unit.season,
+      episode: ep.episodeNumber,
+    });
+    const currentSt = window.history.state as HistoryState | null;
+    historyPort().replaceState(
+      historyStateForWatch(kind, item.id, unit, Boolean(currentSt?.fromDetail)),
+      buildWatchPath(kind, item.id, unit),
+    );
     try {
-      const data = await api<{ streams: Stream[] }>(
-        settings(),
-        `/api/series/${item.id}/streams/${selectedSeason()}/${ep.episodeNumber}${suffix}`,
-      );
-      if (data.streams.length) {
-        setStreams(data.streams);
-        setActivePlayer(data.streams[0]);
+      const found = await fetchContentStreams(item, unit);
+      if (found.length) {
+        setStreams(found);
+        setActivePlayer(pickPreferredStream(found));
       } else {
         setActivePlayer(null);
         setStreamMessage(`Nenhum arquivo retornado para ${epLabel}.`);
@@ -732,41 +1057,162 @@ export function App() {
     }
   };
 
-  const isKnownRoute = () => {
-    const path = window.location.pathname;
-    if (path === "/404") return "notfound";
-    if (path === "/admin") return "admin";
-    if (
-      path === "/" ||
-      path === "/index.html" ||
-      path === "/search" ||
-      path === "/watch" ||
-      path.startsWith("/title/")
-    ) {
-      return "known";
+  const openRouteTarget = async (route: ParsedRoute, opts?: { fromPopState?: boolean }) => {
+    if (route.view === "notfound") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
     }
-    return "notfound";
+    if (route.view === "admin") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      if (authUser()?.isAdmin) {
+        setView("admin");
+      } else {
+        setView("home");
+        historyPort().replaceState({ view: "home" }, "/");
+      }
+      return;
+    }
+    if (route.view === "search") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("search");
+      if (route.query !== query() || route.filter !== searchFilter() || searchResults().length === 0) {
+        setQuery(route.query);
+        setSearchFilter((["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
+        void runSearch(route.query, (["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
+      }
+      return;
+    }
+    if (route.view === "home") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("home");
+      return;
+    }
+    if (!route.implemented) {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
+    }
+
+    const spec = getContentSpec(route.kind);
+    if (!spec.tmdbType) {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setView("notfound");
+      return;
+    }
+
+    setView("home");
+    const existing = detail();
+    const sameLoaded = existing && existing.id === route.id && existing.mediaType === spec.tmdbType;
+
+    if (route.view === "detail") {
+      if (activePlayer()) setActivePlayer(null);
+      if (sameLoaded && opts?.fromPopState) {
+        setDetailModal(existing);
+        return;
+      }
+      const placeholder: UnifiedTitle = {
+        id: route.id,
+        mediaType: spec.tmdbType,
+        title: existing?.id === route.id ? existing.title : "Carregando...",
+        overview: "",
+        year: "",
+        yearLabel: "",
+        runtimeMinutes: null,
+        runtimeLabel: spec.label,
+        genres: [],
+        posterUrl: null,
+        backdropUrl: null,
+        logoUrl: null,
+        imdbId: null,
+        tvdbId: null,
+        imdbRating: null,
+        imdbRatingSource: null,
+        voteAverage: null,
+        isAnime: spec.isAnime,
+        seasons: [],
+        enriched: false,
+      };
+      const resolved = await openDetail(sameLoaded ? existing : placeholder, false, {
+        skipPush: true,
+        fromCatalog: false,
+      });
+      if (resolved && !opts?.fromPopState) {
+        const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+        historyPort().replaceState(
+          historyStateForDetail(canonicalKind, resolved.id, false),
+          buildDetailPath(canonicalKind, resolved.id, resolved.title),
+        );
+      }
+      return;
+    }
+
+    if (route.view === "watch") {
+      const sameUnit =
+        route.unit.mode !== "episodic" ||
+        (selectedSeason() === route.unit.season &&
+          selectedEpisode()?.episodeNumber === route.unit.episode);
+      if (sameLoaded && sameUnit && opts?.fromPopState && streams().length > 0) {
+        setDetailModal(existing);
+        setActivePlayer(pickPreferredStream(streams()));
+        return;
+      }
+      const placeholder: UnifiedTitle = {
+        id: route.id,
+        mediaType: spec.tmdbType,
+        title: existing?.id === route.id ? existing.title : "Carregando...",
+        overview: "",
+        year: "",
+        yearLabel: "",
+        runtimeMinutes: null,
+        runtimeLabel: spec.label,
+        genres: [],
+        posterUrl: null,
+        backdropUrl: null,
+        logoUrl: null,
+        imdbId: null,
+        tvdbId: null,
+        imdbRating: null,
+        imdbRatingSource: null,
+        voteAverage: null,
+        isAnime: spec.isAnime,
+        seasons: [],
+        enriched: false,
+      };
+      const resolved = await openDetail(sameLoaded ? existing : placeholder, true, {
+        skipPush: true,
+        fromCatalog: false,
+        preferredUnit: route.unit,
+      });
+      if (resolved && !opts?.fromPopState) {
+        const canonicalKind = contentKindFromMedia(resolved.mediaType, resolved.isAnime);
+        historyPort().replaceState(
+          historyStateForWatch(canonicalKind, resolved.id, route.unit, false),
+          buildWatchPath(canonicalKind, resolved.id, route.unit),
+        );
+      }
+    }
   };
 
   const navigateHomeFromNotFound = () => {
     setView("home");
-    try {
-      window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
-    } catch {
-      // Ignore
-    }
-    if (!home().featured) refreshHome();
+    commitHistoryPush(historyPort(), { view: "home" }, "/");
+    if (!home().featured) void refreshHome();
   };
 
   const openAdmin = () => {
     if (!authUser()?.isAdmin) return;
     setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
     setView("admin");
-    try {
-      window.history.pushState({ view: "admin" } satisfies HistoryState, "", "/admin");
-    } catch {
-      // Ignore
-    }
+    commitHistoryPush(historyPort(), { view: "admin" }, "/admin");
   };
 
   const handleAuthSuccess = (user: AuthUser) => {
@@ -775,26 +1221,32 @@ export function App() {
       role: user.role === "admin" ? "admin" : "user",
       isAdmin: user.isAdmin === true || user.role === "admin",
     };
+    if (authStatus() === "unauthenticated") {
+      if (splashTimer) {
+        window.clearTimeout(splashTimer);
+        splashTimer = undefined;
+      }
+      setCatalogReady(false);
+      setSplashExiting(false);
+      setSplashFading(false);
+      setSplashHidden(false);
+    }
     setAuthUser(normalized);
     setAuthStatus("authenticated");
-    const route = isKnownRoute();
-    if (route === "notfound") {
-      setView("notfound");
-      return;
+    try {
+      localStorage.setItem("samflix:authed", "1");
+    } catch {
+      // Ignore unavailable storage.
     }
-    if (route === "admin") {
-      if (normalized.isAdmin) {
-        setView("admin");
-      } else {
-        setView("home");
-        try {
-          window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
-        } catch {
-          // Ignore
-        }
-      }
+    setWatchHistory(readStorage<WatchEntry[]>(continueStorageKey(normalized.user), []));
+    setMyList(readStorage<ListEntry[]>(myListStorageKey(normalized.user), []));
+    const route = parseAppRoute(window.location.pathname, window.location.search);
+    void refreshHome();
+    if (route.view !== "home") {
+      void openRouteTarget(route);
+    } else if (window.location.pathname === "/index.html") {
+      historyPort().replaceState({ view: "home" }, "/");
     }
-    refreshHome();
   };
 
   const clearSessionState = () => {
@@ -806,9 +1258,20 @@ export function App() {
     setDetailExtras(null);
     setQuery("");
     setSearchResults([]);
-    setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
+    setWatchHistory([]);
+    setMyList([]);
+    setHome({ featured: null, heroSlides: [], continueWatching: [], myList: [], christmasMovies: [], sciFiAdventure: [], rows: [] });
+    setChristmasLoading(false);
     setView("home");
     setNavStack(["home"]);
+    if (splashTimer) {
+      window.clearTimeout(splashTimer);
+      splashTimer = undefined;
+    }
+    setCatalogReady(false);
+    setSplashExiting(false);
+    setSplashFading(false);
+    setSplashHidden(true);
     setAuthUser(null);
     setAuthStatus("unauthenticated");
   };
@@ -824,13 +1287,11 @@ export function App() {
 
   // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
   onMount(() => {
-    const route = isKnownRoute();
-    try {
-      if (route === "known") {
-        window.history.replaceState({ view: "home" } satisfies HistoryState, "", "/");
-      }
-    } catch {
-      // Ignore
+    const initialRoute = parseAppRoute(window.location.pathname, window.location.search);
+    if (initialRoute.view === "home" && window.location.pathname === "/index.html") {
+      historyPort().replaceState({ view: "home" }, "/");
+    } else if (!window.history.state && initialRoute.view === "home") {
+      historyPort().replaceState({ view: "home" }, "/");
     }
 
     fetch("/api/auth/me", { credentials: "same-origin" })
@@ -860,16 +1321,26 @@ export function App() {
       });
 
     const onPopState = (e: PopStateEvent) => {
-      const st = (e.state as HistoryState | null) || { view: "home" };
-      if (!st.playing && activePlayer()) {
+      if (authStatus() !== "authenticated") return;
+      const route = parseAppRoute(window.location.pathname, window.location.search);
+      const st = e.state as HistoryState | null;
+      if (!closingPlayer && route.view === "detail" && activePlayer()) {
         setActivePlayer(null);
-        return;
+        if (detail() && detail()!.id === route.id) {
+          setDetailModal(detail());
+          return;
+        }
       }
-      if (st.view === "admin" && !authUser()?.isAdmin) {
-        setView("home");
-        return;
+      if (!closingPlayer && route.view === "watch" && st?.playing && detail() && detail()!.id === route.id) {
+        const kind = contentKindFromMedia(detail()!.mediaType, detail()!.isAnime);
+        const unit = unitFromHistoryState(kind, st);
+        if (unit.mode === "episodic" && unit.episode === selectedEpisode()?.episodeNumber && streams().length) {
+          setDetailModal(detail());
+          setActivePlayer(pickPreferredStream(streams()));
+          return;
+        }
       }
-      setView(st.view || "home");
+      void openRouteTarget(route, { fromPopState: true });
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -878,6 +1349,10 @@ export function App() {
           setSettingsOpen(false);
           return;
         }
+      } else if (!activePlayer() && detailModal() && e.key === "Escape") {
+        e.preventDefault();
+        closeDetail();
+        return;
       } else if (!activePlayer() && e.key === "Escape" && view() !== "home") {
         e.preventDefault();
         goBack();
@@ -1033,32 +1508,27 @@ export function App() {
     onCleanup(() => observer.disconnect());
   });
 
-  const featured = createMemo(() => {
+  const heroSlides = createMemo<UnifiedTitle[]>(() => {
     const allRows = home().rows || [];
     const f = navFilter();
     if (f === "anime") {
-      return (
-        allRows.find((r) => r.key === "anime-series")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
+      const animeList = (allRows.find((r) => r.key === "anime-series")?.items || infiniteItems())
+        .filter((i) => i.backdropUrl || i.posterUrl)
+        .slice(0, 5);
+      if (animeList.length) return animeList;
     }
     if (f === "tv") {
-      return (
-        allRows.find((r) => r.key === "trending-series")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
+      const tvList = (allRows.find((r) => r.key === "trending-series")?.items || infiniteItems())
+        .filter((i) => i.backdropUrl || i.posterUrl)
+        .slice(0, 5);
+      if (tvList.length) return tvList;
     }
-    if (f === "movie") {
-      return (
-        allRows.find((r) => r.key === "trending-movies")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
-    }
-    return home().featured;
+    const slides = home().heroSlides;
+    if (slides.length > 0) return slides;
+    return home().featured ? [home().featured!] : [];
   });
+
+  const featured = createMemo(() => heroSlides()[0] || home().featured);
 
   const showRow = (group: "continue" | "mylist" | "scifi") => {
     const f = navFilter();
@@ -1113,9 +1583,15 @@ export function App() {
     return "Explorar catálogo completo";
   });
 
-  // Hide splash immediately on logout / unauthenticated session.
+  // Fade splash out smoothly when initial auth check resolves to unauthenticated.
   createEffect(() => {
-    if (authStatus() === "unauthenticated") setSplashHidden(true);
+    if (authStatus() !== "unauthenticated" || splashHidden() || splashFading()) return;
+    setSplashFading(true);
+    splashTimer = window.setTimeout(() => {
+      setSplashHidden(true);
+      setSplashFading(false);
+      splashTimer = undefined;
+    }, 300);
   });
 
   // Safety: never block the UI for more than 3 seconds.
@@ -1145,7 +1621,10 @@ export function App() {
         logo.style.setProperty("--boot-scale", `${scale}`);
       }
     });
-    window.setTimeout(() => setSplashHidden(true), 650);
+    splashTimer = window.setTimeout(() => {
+      setSplashHidden(true);
+      splashTimer = undefined;
+    }, 650);
   });
 
   return (
@@ -1178,14 +1657,7 @@ export function App() {
       <Show when={view() === "admin" && authUser()?.isAdmin}>
         <AdminDashboard
           currentUser={authUser()!}
-          onBack={() => {
-            setView("home");
-            try {
-              window.history.pushState({ view: "home" } satisfies HistoryState, "", "/");
-            } catch {
-              // Ignore
-            }
-          }}
+          onBack={goHome}
           onUnauthorized={() => clearSessionState()}
         />
       </Show>
@@ -1195,219 +1667,155 @@ export function App() {
           ======================= */}
       <Show when={view() === "home"}>
         <div class="hero-wrapper">
-          <Show when={featured()?.backdropUrl || featured()?.posterUrl}>
-            {(src) => <img class="hero-bg" src={src()} alt={featured()?.title || ""} />}
-          </Show>
-          <div class="hero-scrim-v" />
-          <div class="hero-scrim-h" />
+          <div class="hero-header-overlay">
+            <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
+              <div class="topbar-left">
+                <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="MSflix">
+                  <img src="/logo.svg" alt="MSflix" class="brand-logo" />
+                </button>
+                <nav class="top-nav" aria-label="Navegação principal">
+                  <For
+                    each={[
+                      { id: "all" as NavFilter, label: "Início" },
+                      { id: "tv" as NavFilter, label: "Séries" },
+                      { id: "movie" as NavFilter, label: "Filmes" },
+                      { id: "anime" as NavFilter, label: "Animes" },
+                      { id: "mylist" as NavFilter, label: "Minha lista" },
+                    ]}
+                  >
+                    {(item) => (
+                      <button
+                        type="button"
+                        class="top-nav-link nav-item focusable"
+                        aria-pressed={navFilter() === item.id}
+                        onClick={() => setNavFilter(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    )}
+                  </For>
+                </nav>
+              </div>
 
-          <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
-            <div class="topbar-left">
-              <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="SAMFLIX">
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo" />
-              </button>
-              <nav class="top-nav" aria-label="Navegação principal">
-                <For
-                  each={[
-                    { id: "all" as NavFilter, label: "Início" },
-                    { id: "tv" as NavFilter, label: "Séries" },
-                    { id: "movie" as NavFilter, label: "Filmes" },
-                    { id: "anime" as NavFilter, label: "Animes" },
-                    { id: "mylist" as NavFilter, label: "Minha lista" },
-                  ]}
-                >
-                  {(item) => (
-                    <button
-                      type="button"
-                      class="top-nav-link nav-item focusable"
-                      aria-pressed={navFilter() === item.id}
-                      onClick={() => setNavFilter(item.id)}
-                    >
-                      {item.label}
-                    </button>
-                  )}
-                </For>
-              </nav>
-            </div>
-
-            <div class="topbar-actions">
-              <button
-                type="button"
-                class="icon-btn nav-item focusable"
-                aria-label="Pesquisar no catálogo"
-                onClick={openSearch}
-              >
-                <SearchIcon size={22} />
-              </button>
-
-              <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
+              <div class="topbar-actions">
                 <button
                   type="button"
-                  class="profile-toggle nav-item focusable"
-                  aria-label="Perfil e preferências"
-                  aria-expanded={profileOpen()}
-                  onClick={() => setProfileOpen(!profileOpen())}
+                  class="icon-btn nav-item focusable"
+                  aria-label="Pesquisar no catálogo"
+                  onClick={openSearch}
                 >
-                  <span class="profile-avatar">{authUser()?.initial || "S"}</span>
-                  <DropDownIcon size={18} />
+                  <SearchIcon size={22} />
                 </button>
 
-                <Show when={profileOpen()}>
-                  <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
-                    <div class="profile-menu__head">
-                      <div class="profile-menu__account">
-                        <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
-                        <Show when={authUser()?.user}>
-                          <span class="profile-menu__handle">@{authUser()?.user}</span>
-                        </Show>
+                <button
+                  type="button"
+                  class="icon-btn nav-item focusable"
+                  aria-label="Abrir histórico"
+                  title="Histórico"
+                  onClick={openHistory}
+                >
+                  <ClockIcon size={22} />
+                </button>
+
+                <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="profile-toggle nav-item focusable"
+                    aria-label="Perfil e preferências"
+                    aria-expanded={profileOpen()}
+                    onClick={() => setProfileOpen(!profileOpen())}
+                  >
+                    <span class="profile-avatar">{authUser()?.initial || "S"}</span>
+                    <DropDownIcon size={18} />
+                  </button>
+
+                  <Show when={profileOpen()}>
+                    <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
+                      <div class="profile-menu__head">
+                        <div class="profile-menu__account">
+                          <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+                          <Show when={authUser()?.user}>
+                            <span class="profile-menu__handle">@{authUser()?.user}</span>
+                          </Show>
+                        </div>
+                        <span class="mono-badge">4K HDR</span>
                       </div>
-                      <span class="mono-badge">4K HDR</span>
-                    </div>
-                    <label class="profile-menu__row">
-                      <span>Reprodução automática</span>
-                      <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
-                    </label>
-                    <label class="profile-menu__row">
-                      <span>Legendas em PT-BR</span>
-                      <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
-                    </label>
-                    <Show when={authUser()?.isAdmin}>
+                      <label class="profile-menu__row">
+                        <span>Reprodução automática</span>
+                        <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+                      </label>
+                      <label class="profile-menu__row">
+                        <span>Legendas em PT-BR</span>
+                        <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
+                      </label>
+                      <Show when={authUser()?.isAdmin}>
+                        <button
+                          type="button"
+                          class="profile-menu__action focusable"
+                          onClick={openAdmin}
+                        >
+                          <SettingsIcon size={16} />
+                          <span>Painel Admin</span>
+                        </button>
+                      </Show>
                       <button
                         type="button"
                         class="profile-menu__action focusable"
-                        onClick={openAdmin}
+                        onClick={() => {
+                          setProfileOpen(false);
+                          setSettingsOpen(true);
+                        }}
                       >
                         <SettingsIcon size={16} />
-                        <span>Painel Admin</span>
+                        <span>Conta e cache</span>
                       </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="profile-menu__action focusable"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        setSettingsOpen(true);
-                      }}
-                    >
-                      <SettingsIcon size={16} />
-                      <span>Conta e cache</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="profile-menu__action profile-menu__action--danger focusable"
-                      onClick={handleLogout}
-                    >
-                      <LogoutIcon size={16} />
-                      <span>Sair da conta</span>
-                    </button>
-                  </div>
-                </Show>
-              </div>
-            </div>
-          </header>
-
-          <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
-            <For
-              each={[
-                { id: "all" as NavFilter, label: "Início" },
-                { id: "tv" as NavFilter, label: "Séries" },
-                { id: "movie" as NavFilter, label: "Filmes" },
-                { id: "anime" as NavFilter, label: "Animes" },
-                { id: "mylist" as NavFilter, label: "Minha lista" },
-              ]}
-            >
-              {(item) => (
-                <button
-                  type="button"
-                  class="chip focusable"
-                  aria-pressed={navFilter() === item.id}
-                  onClick={() => setNavFilter(item.id)}
-                >
-                  {item.label}
-                </button>
-              )}
-            </For>
-          </nav>
-
-          <div class="hero-content">
-            <Show
-              when={featured()}
-              fallback={
-                <div class="hero-info">
-                  <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
-                    <span>SAMFLIX</span>
-                  </div>
-                  <h1 class="hero-title">{homeLoading() ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
-                  <p class="hero-overview">
-                    {homeError() || "Conectado a TMDB, Fanart.tv, OMDb e TVMaze com cache local e player sem perda."}
-                  </p>
-                  <Show when={!hasTmdb() || homeError()}>
-                    <div class="hero-actions">
-                      <button type="button" class="btn btn--red focusable" onClick={() => refreshHome()}>
-                        <SettingsIcon size={18} />
-                        <span>Tentar novamente</span>
+                      <button
+                        type="button"
+                        class="profile-menu__action profile-menu__action--danger focusable"
+                        onClick={handleLogout}
+                      >
+                        <LogoutIcon size={16} />
+                        <span>Sair da conta</span>
                       </button>
                     </div>
                   </Show>
                 </div>
-              }
-            >
-              {(hero) => (
-                <div class="hero-info">
-                  <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
-                    <span>{hero().mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
-                    <Show when={hero().imdbRating}>
-                      <span class="hero-badge__rating">★ {hero().imdbRating}</span>
-                    </Show>
-                  </div>
+              </div>
+            </header>
 
-                  <Show
-                    when={hero().logoUrl}
-                    fallback={<h1 class="hero-title">{hero().title}</h1>}
+            <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
+              <For
+                each={[
+                  { id: "all" as NavFilter, label: "Início" },
+                  { id: "tv" as NavFilter, label: "Séries" },
+                  { id: "movie" as NavFilter, label: "Filmes" },
+                  { id: "anime" as NavFilter, label: "Animes" },
+                  { id: "mylist" as NavFilter, label: "Minha lista" },
+                ]}
+              >
+                {(item) => (
+                  <button
+                    type="button"
+                    class="chip focusable"
+                    aria-pressed={navFilter() === item.id}
+                    onClick={() => setNavFilter(item.id)}
                   >
-                    {(logo) => <img class="hero-logo" src={logo()} alt={hero().title} />}
-                  </Show>
-
-                  <div class="hero-meta">
-                    <span>{hero().mediaType === "tv" ? "Série" : "Filme"}</span>
-                    <span class="hero-meta__sep">•</span>
-                    <Show when={hero().genres.length > 0}>
-                      <span>{hero().genres.slice(0, 2).join(" • ")}</span>
-                      <span class="hero-meta__sep">•</span>
-                    </Show>
-                    <span>{hero().year}</span>
-                    <Show when={hero().runtimeLabel && hero().runtimeLabel !== "N/D"}>
-                      <span class="hero-meta__sep">•</span>
-                      <span>{hero().runtimeLabel}</span>
-                    </Show>
-                  </div>
-
-                  <p class="hero-overview">{hero().overview || "Sinopse não disponível."}</p>
-
-                  <div class="hero-actions">
-                    <button
-                      type="button"
-                      class="btn btn--primary nav-item focusable"
-                      onClick={() => openDetail(hero(), true)}
-                    >
-                      <PlayIcon size={22} />
-                      <span>Assistir</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn--secondary nav-item focusable"
-                      onClick={() => openDetail(hero(), false)}
-                    >
-                      <InfoIcon size={20} />
-                      <span>Mais informações</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </Show>
+                    {item.label}
+                  </button>
+                )}
+              </For>
+            </nav>
           </div>
+
+          <HeroSlider
+            slides={heroSlides()}
+            homeLoading={homeLoading()}
+            homeError={homeError()}
+            hasTmdb={hasTmdb()}
+            onRetry={() => refreshHome()}
+            onWatch={(event, item) => activateTitle(event, item, true)}
+            onOpenInfo={(event, item) => activateTitle(event, item)}
+          />
         </div>
 
         <main class="catalog-main">
@@ -1458,6 +1866,32 @@ export function App() {
             </section>
           </Show>
 
+          <Show when={showRow("continue") && filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel))).length > 0}>
+            <section id="watch-history" class="catalog-row" aria-label="Histórico">
+              <div class="catalog-row__head">
+                <h2 class="catalog-row__title">Histórico</h2>
+                <div class="row-indicators" aria-hidden="true">
+                  <span class="is-active" />
+                  <span />
+                </div>
+              </div>
+              <div class="carousel-track no-scrollbar">
+                <For each={filterByNav(completedHistory().map((entry) => hydrateLocalEntry(entry, 1, entry.episodeLabel)))}>
+                  {(item) => (
+                    <NetflixCard
+                      item={item}
+                      tmdbToken={settings().tmdbToken}
+                      inMyList={isInMyList(item)}
+                      onOpen={() => openDetail(item)}
+                      onPlay={() => openDetail(item, true)}
+                      onToggleList={() => toggleMyList(item)}
+                    />
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
+
           {/* Row 2: Minha lista */}
           <Show when={showRow("mylist")}>
             <section class="catalog-row" aria-label="Minha lista">
@@ -1495,6 +1929,16 @@ export function App() {
                 </div>
               </Show>
             </section>
+          </Show>
+
+          {/* Row 3: Melhores Filmes de Natal (integrated from Figma HTML reference) */}
+          <Show when={(navFilter() === "all" || navFilter() === "movie") && (christmasLoading() || filterByNav(home().christmasMovies).length > 0)}>
+            <ChristmasShowcaseSection
+              items={filterByNav(home().christmasMovies)}
+              loading={christmasLoading()}
+              tmdbToken={settings().tmdbToken}
+              onOpen={(item) => openDetail(item)}
+            />
           </Show>
 
           {/* Category filter dropdown */}
@@ -1646,7 +2090,7 @@ export function App() {
               <a href="#" class="site-footer__link">Contact Us</a>
             </div>
           </div>
-          <p class="site-footer__copy">© 1997-2026 SAMFLIX, Inc.</p>
+          <p class="site-footer__copy">© 1997-2026 MSflix, Inc.</p>
         </footer>
       </Show>
 
@@ -1669,9 +2113,9 @@ export function App() {
                 type="button"
                 class="brand-btn nav-item focusable"
                 onClick={goHome}
-                aria-label="SAMFLIX"
+                aria-label="MSflix"
               >
-                <img src="/logo.svg" alt="SAMFLIX" class="brand-logo brand-logo--lg" />
+                <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" />
               </button>
             </div>
 
@@ -2125,6 +2569,11 @@ export function App() {
                 </main>
               </Show>
 
+              <section
+                class="detail-recommendations"
+                classList={{ "detail-recommendations--highlight": recommendationsHighlight() }}
+                aria-label="Filmes recomendados"
+              >
               <h3 class="nm-section-title">Mais como este</h3>
               <Show
                 when={similarTitles().length > 0}
@@ -2145,6 +2594,7 @@ export function App() {
                   </For>
                 </div>
               </Show>
+              </section>
             </div>
           </div>
           </div>
@@ -2153,46 +2603,53 @@ export function App() {
       </Show>
 
       {/* Player Modal */}
-      <Show when={activePlayer()}>
-        {(stream) => (
-          <Show when={detail()}>
-            {(item) => {
-              const ep = selectedEpisode();
-              const subtitle =
-                item().mediaType === "tv" && ep
-                  ? `T${selectedSeason()}:E${ep.episodeNumber} · ${ep.name}`
-                  : item().yearLabel || stream().quality || "Original";
-              return (
-                <Player
-                  settings={settings()}
-                  stream={stream()}
-                  streams={streams()}
-                  title={item().title}
-                  subtitle={subtitle}
-                  posterUrl={ep?.thumbnailUrl || item().backdropUrl || item().posterUrl}
-                  episodes={item().mediaType === "tv" ? seasonEpisodes() : []}
-                  currentEpisodeNumber={ep?.episodeNumber ?? (item().mediaType === "tv" ? 1 : undefined)}
-                  seasonNumber={selectedSeason()}
-                  malId={item().isAnime ? animeMalId() : null}
-                  cacheContext={{
-                    mediaType: item().isAnime ? "anime" : item().mediaType === "movie" ? "movie" : "series",
-                    id: item().id,
-                    season: item().mediaType === "tv" ? selectedSeason() : undefined,
-                    episode: item().mediaType === "tv" ? ep?.episodeNumber ?? 1 : undefined,
-                  }}
-                  onSelectStream={(nextStream) => setActivePlayer(nextStream)}
-                  onSelectEpisode={playEpisodeFromPlayer}
-                  onProgress={(ratio) => {
-                    const epLabel = item().mediaType === "tv" && ep ? `T${selectedSeason()}:E${ep.episodeNumber}` : undefined;
-                    recordWatch(item(), epLabel, ratio);
-                  }}
-                  onClose={() => setActivePlayer(null)}
-                  onGoHome={goHome}
-                />
-              );
-            }}
-          </Show>
-        )}
+      <Show when={activePlayer() && detail()}>
+        <Player
+          settings={settings()}
+          user={authUser()?.user || ""}
+          stream={currentPlayerStream()!}
+          streams={streams()}
+          isAnime={currentPlayerItem()!.isAnime}
+          title={currentPlayerItem()!.title}
+          subtitle={
+            currentPlayerItem()!.mediaType === "tv" && selectedEpisode()
+              ? `T${selectedSeason()}:E${selectedEpisode()!.episodeNumber} · ${selectedEpisode()!.name}`
+              : currentPlayerItem()!.yearLabel || currentPlayerStream()!.quality || "Original"
+          }
+          posterUrl={selectedEpisode()?.thumbnailUrl || currentPlayerItem()!.backdropUrl || currentPlayerItem()!.posterUrl}
+          episodes={currentPlayerItem()!.mediaType === "tv" ? seasonEpisodes() : []}
+          currentEpisodeNumber={selectedEpisode()?.episodeNumber ?? (currentPlayerItem()!.mediaType === "tv" ? 1 : undefined)}
+          seasonNumber={selectedSeason()}
+          malId={currentPlayerItem()!.isAnime ? animeMalId() : null}
+          cacheContext={{
+            mediaType: currentPlayerItem()!.isAnime ? "anime" : currentPlayerItem()!.mediaType === "movie" ? "movie" : "series",
+            id: currentPlayerItem()!.id,
+            season: currentPlayerItem()!.mediaType === "tv" ? selectedSeason() : undefined,
+            episode: currentPlayerItem()!.mediaType === "tv" ? selectedEpisode()?.episodeNumber ?? 1 : undefined,
+          }}
+          onSelectStream={(nextStream) => setActivePlayer(nextStream)}
+          onSelectEpisode={playEpisodeFromPlayer}
+          onExitSave={(info) => {
+            const episode = selectedEpisode();
+            const item = currentPlayerItem();
+            if (!item) return;
+            const epLabel = item.mediaType === "tv" && episode
+              ? `T${info.season || selectedSeason()}:E${info.episode || episode.episodeNumber}`
+              : undefined;
+            recordWatch(item, {
+              episodeLabel: epLabel,
+              progress: info.progress,
+              positionSeconds: info.positionSeconds,
+              durationSeconds: info.durationSeconds,
+              season: item.mediaType === "tv" ? (info.season || selectedSeason()) : undefined,
+              episode: item.mediaType === "tv" ? (info.episode || episode?.episodeNumber) : undefined,
+              stream: info.stream,
+            });
+          }}
+          onFilmFinished={focusRecommendations}
+          onClose={closePlayer}
+          onGoHome={goHome}
+        />
       </Show>
 
       {/* Settings Modal */}
@@ -2207,26 +2664,22 @@ export function App() {
     </Show>
 
     <Show when={!splashHidden()}>
-      <div class={`boot-splash ${splashExiting() ? "is-exiting" : ""}`} aria-label="Carregando catálogo">
+      <div
+        class={`boot-splash ${splashExiting() ? "is-exiting" : ""} ${splashFading() ? "is-fading" : ""}`}
+        role="status"
+        aria-label="Carregando catálogo"
+      >
         <div class="boot-splash__bg" />
         <img
           src="/logo.svg"
-          alt="SAMFLIX"
+          alt="MSflix"
           class="boot-splash__logo"
           decoding="async"
           loading="eager"
           ref={(el) => (splashLogoRef = el)}
         />
         <div class="boot-splash__spinner-wrap">
-          <svg class="boot-splash__spinner" viewBox="0 0 48 48" aria-hidden="true">
-            <defs>
-              <linearGradient id="boot-spinner-grad" x1="1" y1="0" x2="0" y2="0">
-                <stop offset="0%" stop-color="currentColor" stop-opacity="1" />
-                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <circle cx="24" cy="24" r="16" fill="none" stroke="url(#boot-spinner-grad)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="75 28" />
-          </svg>
+          <span class="player-spinner player-spinner--lg boot-splash__spinner" aria-hidden="true" />
         </div>
       </div>
     </Show>

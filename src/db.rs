@@ -26,6 +26,17 @@ pub struct CatalogStats {
     pub series: i64,
 }
 
+/// Represents an item in the user's "Minha Lista" (My List)
+#[derive(Debug, Clone)]
+pub struct MyListItem {
+    pub id: i64,
+    pub media_type: String, // "movie" or "series"
+    pub tmdb_id: i64,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub added_at: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct R2StreamRecord {
     pub cache_token: String,
@@ -47,8 +58,28 @@ pub struct R2StreamRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct R2ClipRecord {
+    pub clip_id: String,
+    pub cache_key: String,
+    pub user_hash: String,
+    pub media_kind: String,
+    pub media_id: i64,
+    pub season: i32,
+    pub episode: i32,
+    pub stream_id: String,
+    pub clip_start_seconds: f64,
+    pub clip_end_seconds: f64,
+    pub total_clip_bytes: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_accessed_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct R2SegmentRecord {
     pub object_key: String,
+    pub clip_id: String,
     pub cache_key: String,
     pub segment_index: u64,
     pub byte_start: u64,
@@ -88,6 +119,17 @@ impl Db {
                 result_json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_selections_created ON selections(created_at);
+            CREATE TABLE IF NOT EXISTS my_list (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_type TEXT NOT NULL,
+                tmdb_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                poster_url TEXT,
+                added_at INTEGER NOT NULL,
+                UNIQUE(media_type, tmdb_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_my_list_media_type ON my_list(media_type);
+            CREATE INDEX IF NOT EXISTS idx_my_list_added_at ON my_list(added_at);
             CREATE TABLE IF NOT EXISTS r2_streams (
                 cache_token TEXT PRIMARY KEY,
                 stream_token TEXT NOT NULL DEFAULT '',
@@ -109,8 +151,30 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_r2_streams_stream_token ON r2_streams(stream_token);
             CREATE INDEX IF NOT EXISTS idx_r2_streams_key ON r2_streams(cache_key);
             CREATE INDEX IF NOT EXISTS idx_r2_streams_expires ON r2_streams(expires_at);
+            CREATE TABLE IF NOT EXISTS r2_clips (
+                clip_id TEXT PRIMARY KEY,
+                cache_key TEXT NOT NULL,
+                user_hash TEXT NOT NULL,
+                media_kind TEXT NOT NULL,
+                media_id INTEGER NOT NULL,
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                stream_id TEXT NOT NULL,
+                clip_start_seconds REAL NOT NULL DEFAULT 0,
+                clip_end_seconds REAL NOT NULL DEFAULT 0,
+                total_clip_bytes INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_accessed_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_r2_clips_cache_key ON r2_clips(cache_key);
+            CREATE INDEX IF NOT EXISTS idx_r2_clips_user_lru ON r2_clips(user_hash, last_accessed_at ASC, created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_r2_clips_global_lru ON r2_clips(last_accessed_at ASC, created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_r2_clips_expires ON r2_clips(expires_at);
             CREATE TABLE IF NOT EXISTS r2_segments (
                 object_key TEXT PRIMARY KEY,
+                clip_id TEXT NOT NULL DEFAULT '',
                 cache_key TEXT NOT NULL,
                 segment_index INTEGER NOT NULL,
                 byte_start INTEGER NOT NULL,
@@ -124,6 +188,22 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_r2_segments_lru ON r2_segments(last_accessed ASC, created_at ASC);
             CREATE INDEX IF NOT EXISTS idx_r2_segments_expires ON r2_segments(expires_at);
             ",
+        )?;
+        // Migrate legacy r2_segments table that lacked `clip_id`.
+        let has_clip_id: bool = conn
+            .prepare("PRAGMA table_info(r2_segments)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "clip_id");
+        if !has_clip_id {
+            conn.execute(
+                "ALTER TABLE r2_segments ADD COLUMN clip_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_r2_segments_clip ON r2_segments(clip_id)",
+            [],
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -323,6 +403,64 @@ impl Db {
         Ok(v)
     }
 
+    pub fn get_r2_stream_by_cache_key(
+        &self,
+        cache_key: &str,
+        now: i64,
+    ) -> Result<Option<R2StreamRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let v = conn
+            .query_row(
+                "SELECT cache_token, stream_token, cache_key, user_hash, media_kind, media_id,
+                        season, episode, stream_id, source_kind, source_ref, mime_type,
+                        total_size, created_at, last_accessed, expires_at
+                 FROM r2_streams
+                 WHERE cache_key = ?1 AND expires_at > ?2
+                 ORDER BY created_at DESC LIMIT 1",
+                params![cache_key, now],
+                row_to_r2_stream,
+            )
+            .optional()?;
+        Ok(v)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_r2_stream_binding(
+        &self,
+        cache_token: &str,
+        stream_token: &str,
+        source_kind: &str,
+        source_ref: &str,
+        mime_type: &str,
+        total_size: u64,
+        last_accessed: i64,
+        expires_at: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE r2_streams
+             SET stream_token = ?2,
+                 source_kind = ?3,
+                 source_ref = ?4,
+                 mime_type = CASE WHEN ?5 != '' THEN ?5 ELSE mime_type END,
+                 total_size = CASE WHEN ?6 > 0 THEN ?6 ELSE total_size END,
+                 last_accessed = ?7,
+                 expires_at = ?8
+             WHERE cache_token = ?1",
+            params![
+                cache_token,
+                stream_token,
+                source_kind,
+                source_ref,
+                mime_type,
+                total_size as i64,
+                last_accessed,
+                expires_at,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn get_r2_stream_by_stream_token(
         &self,
         stream_token: &str,
@@ -419,15 +557,215 @@ impl Db {
         Ok(n)
     }
 
+    pub fn commit_r2_clip(
+        &self,
+        clip: &R2ClipRecord,
+        segments: &[R2SegmentRecord],
+    ) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO r2_clips(
+                clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                created_at, updated_at, last_accessed_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                clip.clip_id,
+                clip.cache_key,
+                clip.user_hash,
+                clip.media_kind,
+                clip.media_id,
+                clip.season,
+                clip.episode,
+                clip.stream_id,
+                clip.clip_start_seconds,
+                clip.clip_end_seconds,
+                clip.total_clip_bytes as i64,
+                clip.created_at,
+                clip.updated_at,
+                clip.last_accessed_at,
+                clip.expires_at,
+            ],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO r2_segments(
+                    object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
+                    size_bytes, created_at, last_accessed, expires_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for seg in segments {
+                stmt.execute(params![
+                    seg.object_key,
+                    seg.clip_id,
+                    seg.cache_key,
+                    seg.segment_index as i64,
+                    seg.byte_start as i64,
+                    seg.byte_end as i64,
+                    seg.size_bytes as i64,
+                    seg.created_at,
+                    seg.last_accessed,
+                    seg.expires_at,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_active_r2_clip_by_cache_key(
+        &self,
+        cache_key: &str,
+        now: i64,
+    ) -> Result<Option<R2ClipRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let v = conn
+            .query_row(
+                "SELECT clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                        clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                        created_at, updated_at, last_accessed_at, expires_at
+                 FROM r2_clips
+                 WHERE cache_key = ?1 AND expires_at > ?2
+                 ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+                params![cache_key, now],
+                row_to_r2_clip,
+            )
+            .optional()?;
+        Ok(v)
+    }
+
+    pub fn list_r2_clips_by_cache_key(&self, cache_key: &str) -> Result<Vec<R2ClipRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                    clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                    created_at, updated_at, last_accessed_at, expires_at
+             FROM r2_clips
+             WHERE cache_key = ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![cache_key], row_to_r2_clip)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_expired_r2_clips(&self, now: i64, limit: usize) -> Result<Vec<R2ClipRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                    clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                    created_at, updated_at, last_accessed_at, expires_at
+             FROM r2_clips
+             WHERE expires_at <= ?1
+             ORDER BY expires_at ASC, last_accessed_at ASC, created_at ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![now, limit as i64], row_to_r2_clip)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_user_lru_r2_clips(
+        &self,
+        user_hash: &str,
+        limit: usize,
+    ) -> Result<Vec<R2ClipRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                    clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                    created_at, updated_at, last_accessed_at, expires_at
+             FROM r2_clips
+             WHERE user_hash = ?1
+             ORDER BY last_accessed_at ASC, created_at ASC, clip_id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![user_hash, limit as i64], row_to_r2_clip)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_global_lru_r2_clips(&self, limit: usize) -> Result<Vec<R2ClipRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT clip_id, cache_key, user_hash, media_kind, media_id, season, episode, stream_id,
+                    clip_start_seconds, clip_end_seconds, total_clip_bytes,
+                    created_at, updated_at, last_accessed_at, expires_at
+             FROM r2_clips
+             ORDER BY last_accessed_at ASC, created_at ASC, clip_id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], row_to_r2_clip)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn touch_r2_clip(&self, clip_id: &str, now: i64, expires_at: i64) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE r2_clips
+             SET last_accessed_at = ?2,
+                 updated_at = ?2,
+                 expires_at = MAX(expires_at, ?3)
+             WHERE clip_id = ?1",
+            params![clip_id, now, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_r2_clip_row(&self, clip_id: &str) -> Result<usize, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM r2_clips WHERE clip_id = ?1", params![clip_id])?;
+        Ok(n)
+    }
+
+    pub fn list_r2_segments_by_clip(&self, clip_id: &str) -> Result<Vec<R2SegmentRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
+                    size_bytes, created_at, last_accessed, expires_at
+             FROM r2_segments
+             WHERE clip_id = ?1
+             ORDER BY segment_index ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![clip_id], row_to_r2_segment)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_orphaned_r2_segments(&self, limit: usize) -> Result<Vec<R2SegmentRecord>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
+                    size_bytes, created_at, last_accessed, expires_at
+             FROM r2_segments
+             WHERE clip_id = ''
+                OR NOT EXISTS (SELECT 1 FROM r2_clips c WHERE c.clip_id = r2_segments.clip_id)
+             ORDER BY last_accessed ASC, created_at ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], row_to_r2_segment)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn upsert_r2_segment(&self, seg: &R2SegmentRecord) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO r2_segments(
-                object_key, cache_key, segment_index, byte_start, byte_end,
+                object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
                 size_bytes, created_at, last_accessed, expires_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 seg.object_key,
+                seg.clip_id,
                 seg.cache_key,
                 seg.segment_index as i64,
                 seg.byte_start as i64,
@@ -450,7 +788,7 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let v = conn
             .query_row(
-                "SELECT object_key, cache_key, segment_index, byte_start, byte_end,
+                "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
                         size_bytes, created_at, last_accessed, expires_at
                  FROM r2_segments
                  WHERE cache_key = ?1 AND segment_index = ?2 AND expires_at > ?3",
@@ -468,11 +806,11 @@ impl Db {
     ) -> Result<Vec<R2SegmentRecord>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT object_key, cache_key, segment_index, byte_start, byte_end,
+            "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
                     size_bytes, created_at, last_accessed, expires_at
              FROM r2_segments
              WHERE cache_key = ?1 AND expires_at > ?2
-             ORDER BY segment_index ASC",
+             ORDER BY byte_start ASC, segment_index ASC",
         )?;
         let rows = stmt
             .query_map(params![cache_key, now], row_to_r2_segment)?
@@ -522,7 +860,7 @@ impl Db {
     ) -> Result<Vec<R2SegmentRecord>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT object_key, cache_key, segment_index, byte_start, byte_end,
+            "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
                     size_bytes, created_at, last_accessed, expires_at
              FROM r2_segments
              WHERE expires_at <= ?1
@@ -542,7 +880,7 @@ impl Db {
     ) -> Result<Vec<R2SegmentRecord>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT object_key, cache_key, segment_index, byte_start, byte_end,
+            "SELECT object_key, clip_id, cache_key, segment_index, byte_start, byte_end,
                     size_bytes, created_at, last_accessed, expires_at
              FROM r2_segments
              WHERE (?1 IS NULL OR object_key != ?1)
@@ -554,6 +892,103 @@ impl Db {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// Add an item to the user's "Minha Lista"
+    pub fn my_list_add(
+        &self,
+        media_type: &str,
+        tmdb_id: i64,
+        title: &str,
+        poster_url: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let now = crate::selection::now_secs() as i64;
+        conn.execute(
+            "INSERT OR REPLACE INTO my_list(media_type, tmdb_id, title, poster_url, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![media_type, tmdb_id, title, poster_url, now],
+        )?;
+        Ok(())
+    }
+
+    /// Remove an item from the user's "Minha Lista"
+    pub fn my_list_remove(&self, media_type: &str, tmdb_id: i64) -> Result<usize, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM my_list WHERE media_type = ?1 AND tmdb_id = ?2",
+            params![media_type, tmdb_id],
+        )?;
+        Ok(n)
+    }
+
+    /// Check if an item is in the user's "Minha Lista"
+    pub fn my_list_contains(&self, media_type: &str, tmdb_id: i64) -> Result<bool, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn.query_row(
+            "SELECT 1 FROM my_list WHERE media_type = ?1 AND tmdb_id = ?2 LIMIT 1",
+            params![media_type, tmdb_id],
+            |_| Ok(true),
+        ).optional()?.is_some();
+        Ok(exists)
+    }
+
+    /// Get all items in the user's "Minha Lista"
+    pub fn my_list_get_all(&self) -> Result<Vec<MyListItem>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, media_type, tmdb_id, title, poster_url, added_at FROM my_list ORDER BY added_at DESC"
+        )?;
+        let items = stmt.query_map([], |r| {
+            Ok(MyListItem {
+                id: r.get(0)?,
+                media_type: r.get(1)?,
+                tmdb_id: r.get(2)?,
+                title: r.get(3)?,
+                poster_url: r.get(4)?,
+                added_at: r.get(5)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    /// Get items in the user's "Minha Lista" filtered by media type
+    pub fn my_list_get_by_type(&self, media_type: &str) -> Result<Vec<MyListItem>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, media_type, tmdb_id, title, poster_url, added_at FROM my_list WHERE media_type = ?1 ORDER BY added_at DESC"
+        )?;
+        let items = stmt.query_map(params![media_type], |r| {
+            Ok(MyListItem {
+                id: r.get(0)?,
+                media_type: r.get(1)?,
+                tmdb_id: r.get(2)?,
+                title: r.get(3)?,
+                poster_url: r.get(4)?,
+                added_at: r.get(5)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+}
+
+fn row_to_r2_clip(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2ClipRecord> {
+    Ok(R2ClipRecord {
+        clip_id: r.get(0)?,
+        cache_key: r.get(1)?,
+        user_hash: r.get(2)?,
+        media_kind: r.get(3)?,
+        media_id: r.get(4)?,
+        season: r.get(5)?,
+        episode: r.get(6)?,
+        stream_id: r.get(7)?,
+        clip_start_seconds: r.get(8)?,
+        clip_end_seconds: r.get(9)?,
+        total_clip_bytes: r.get::<_, i64>(10)?.max(0) as u64,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+        last_accessed_at: r.get(13)?,
+        expires_at: r.get(14)?,
+    })
 }
 
 fn row_to_r2_stream(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2StreamRecord> {
@@ -580,13 +1015,100 @@ fn row_to_r2_stream(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2StreamRecord> {
 fn row_to_r2_segment(r: &rusqlite::Row<'_>) -> rusqlite::Result<R2SegmentRecord> {
     Ok(R2SegmentRecord {
         object_key: r.get(0)?,
-        cache_key: r.get(1)?,
-        segment_index: r.get::<_, i64>(2)?.max(0) as u64,
-        byte_start: r.get::<_, i64>(3)?.max(0) as u64,
-        byte_end: r.get::<_, i64>(4)?.max(0) as u64,
-        size_bytes: r.get::<_, i64>(5)?.max(0) as u64,
-        created_at: r.get(6)?,
-        last_accessed: r.get(7)?,
-        expires_at: r.get(8)?,
+        clip_id: r.get(1)?,
+        cache_key: r.get(2)?,
+        segment_index: r.get::<_, i64>(3)?.max(0) as u64,
+        byte_start: r.get::<_, i64>(4)?.max(0) as u64,
+        byte_end: r.get::<_, i64>(5)?.max(0) as u64,
+        size_bytes: r.get::<_, i64>(6)?.max(0) as u64,
+        created_at: r.get(7)?,
+        last_accessed: r.get(8)?,
+        expires_at: r.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod my_list_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn create_test_db() -> Db {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        // Leak the tempdir to keep it alive for the test
+        std::mem::forget(dir);
+        Db::open(&db_path).unwrap()
+    }
+
+    #[test]
+    fn my_list_add_and_get() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Test Movie", Some("https://example.com/poster.jpg"))
+            .unwrap();
+        db.my_list_add("series", 456, "Test Series", None).unwrap();
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].media_type, "series"); // Most recent first
+        assert_eq!(all[0].tmdb_id, 456);
+        assert_eq!(all[1].media_type, "movie");
+        assert_eq!(all[1].tmdb_id, 123);
+        assert_eq!(all[1].poster_url, Some("https://example.com/poster.jpg".to_string()));
+    }
+
+    #[test]
+    fn my_list_contains() {
+        let db = create_test_db();
+        assert!(!db.my_list_contains("movie", 123).unwrap());
+
+        db.my_list_add("movie", 123, "Test Movie", None).unwrap();
+        assert!(db.my_list_contains("movie", 123).unwrap());
+        assert!(!db.my_list_contains("movie", 456).unwrap());
+        assert!(!db.my_list_contains("series", 123).unwrap());
+    }
+
+    #[test]
+    fn my_list_remove() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Test Movie", None).unwrap();
+        db.my_list_add("series", 456, "Test Series", None).unwrap();
+
+        let removed = db.my_list_remove("movie", 123).unwrap();
+        assert_eq!(removed, 1);
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].tmdb_id, 456);
+
+        let removed = db.my_list_remove("movie", 123).unwrap();
+        assert_eq!(removed, 0); // Already removed
+    }
+
+    #[test]
+    fn my_list_get_by_type() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Movie 1", None).unwrap();
+        db.my_list_add("movie", 456, "Movie 2", None).unwrap();
+        db.my_list_add("series", 789, "Series 1", None).unwrap();
+
+        let movies = db.my_list_get_by_type("movie").unwrap();
+        assert_eq!(movies.len(), 2);
+        assert!(movies.iter().all(|m| m.media_type == "movie"));
+
+        let series = db.my_list_get_by_type("series").unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].tmdb_id, 789);
+    }
+
+    #[test]
+    fn my_list_duplicate_replaces() {
+        let db = create_test_db();
+        db.my_list_add("movie", 123, "Original Title", None).unwrap();
+        db.my_list_add("movie", 123, "Updated Title", Some("https://new-poster.jpg")).unwrap();
+
+        let all = db.my_list_get_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].title, "Updated Title");
+        assert_eq!(all[0].poster_url, Some("https://new-poster.jpg".to_string()));
+    }
 }

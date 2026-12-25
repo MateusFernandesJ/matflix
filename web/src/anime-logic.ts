@@ -37,6 +37,7 @@ export type StreamLike = {
   file_name: string;
   playback_url: string;
   provider?: string;
+  kind?: "dub" | "sub" | string;
   is_hls?: boolean;
   kind?: AudioKind;
   audioKind?: AudioKind;
