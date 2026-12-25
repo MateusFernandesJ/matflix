@@ -17,6 +17,15 @@
   background-color: rgba(0, 0, 0, var(--ch-nav-progress, 0));
 }
 
+/* Sub-pages (Minha lista, Categorias, Histórico): fixed solid black navbar. */
+.ch-nav--solid {
+  background-color: var(--cinema-black);
+}
+
+.ch-nav--solid::before {
+  display: none;
+}
+
 /* Subtle top scrim from the hero so links stay legible at scrollY === 0. */
 .ch-nav::before {
   content: "";

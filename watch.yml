@@ -1,0 +1,135 @@
+- generic [ref=f3e3]:
+  - generic [ref=f3e4]:
+    - banner [ref=f3e7]:
+      - generic [ref=f3e8]:
+        - button "SAMFLIX" [ref=f3e9] [cursor=pointer]:
+          - img "SAMFLIX" [ref=f3e10]
+        - navigation "Navegação principal" [ref=f3e11]:
+          - button "Início" [pressed] [ref=f3e12] [cursor=pointer]
+          - button "Séries" [ref=f3e13] [cursor=pointer]
+          - button "Filmes" [ref=f3e14] [cursor=pointer]
+          - button "Animes" [ref=f3e15] [cursor=pointer]
+          - button "Minha lista" [ref=f3e16] [cursor=pointer]
+      - generic [ref=f3e17]:
+        - button "Pesquisar no catálogo" [ref=f3e18] [cursor=pointer]
+        - button "Perfil e preferências" [ref=f3e23] [cursor=pointer]:
+          - generic [ref=f3e24]: M
+    - generic [ref=f3e28]:
+      - generic [ref=f3e29]: SAMFLIX
+      - heading "Seu catálogo pessoal." [level=1] [ref=f3e31]
+      - paragraph [ref=f3e32]: Catálogo respondeu 503
+      - button "Tentar novamente" [ref=f3e34] [cursor=pointer]
+  - main [ref=f3e39]:
+    - generic [ref=f3e40]:
+      - paragraph [ref=f3e41]: Catálogo respondeu 503
+      - button "Abrir Configurações" [ref=f3e42] [cursor=pointer]
+    - region "Continuar assistindo" [ref=f3e43]:
+      - heading "Continuar assistindo" [level=2] [ref=f3e45]
+    - region "Minha lista" [ref=f3e51]:
+      - heading "Minha lista" [level=2] [ref=f3e53]
+      - generic [ref=f3e57]:
+        - paragraph [ref=f3e58]:
+          - text: Sua lista está vazia. Abra qualquer título e toque em
+          - strong [ref=f3e59]: + Minha lista
+          - text: .
+        - button "Explorar títulos" [ref=f3e60] [cursor=pointer]
+    - button "Todas as categorias" [ref=f3e63] [cursor=pointer]
+    - region "Explorar catálogo completo" [ref=f3e67]:
+      - heading "Explorar catálogo completo" [level=2] [ref=f3e69]
+  - contentinfo [ref=f3e72]:
+    - generic [ref=f3e73]:
+      - generic [aria-hidden] [ref=f3e74]: f
+      - generic [aria-hidden] [ref=f3e75]: in
+      - generic [aria-hidden] [ref=f3e76]: x
+      - generic [aria-hidden] [ref=f3e77]: yt
+    - generic [ref=f3e78]:
+      - generic [ref=f3e79]:
+        - link "Audio Description" [ref=f3e80] [cursor=pointer]:
+          - /url: "#"
+        - link "Investor Relations" [ref=f3e81] [cursor=pointer]:
+          - /url: "#"
+        - link "Legal Notices" [ref=f3e82] [cursor=pointer]:
+          - /url: "#"
+      - generic [ref=f3e83]:
+        - link "Help Center" [ref=f3e84] [cursor=pointer]:
+          - /url: "#"
+        - link "Jobs" [ref=f3e85] [cursor=pointer]:
+          - /url: "#"
+        - link "Cookie Preferences" [ref=f3e86] [cursor=pointer]:
+          - /url: "#"
+      - generic [ref=f3e87]:
+        - link "Gift Cards" [ref=f3e88] [cursor=pointer]:
+          - /url: "#"
+        - link "Terms of Use" [ref=f3e89] [cursor=pointer]:
+          - /url: "#"
+        - link "Corporate Information" [ref=f3e90] [cursor=pointer]:
+          - /url: "#"
+      - generic [ref=f3e91]:
+        - link "Media Center" [ref=f3e92] [cursor=pointer]:
+          - /url: "#"
+        - link "Privacy" [ref=f3e93] [cursor=pointer]:
+          - /url: "#"
+        - link "Contact Us" [ref=f3e94] [cursor=pointer]:
+          - /url: "#"
+    - paragraph [ref=f3e95]: © 1997-2026 SAMFLIX, Inc.
+  - dialog "Carregando..." [ref=f3e97]:
+    - button "Fechar" [ref=f3e98] [cursor=pointer]
+    - generic [ref=f3e101]:
+      - generic:
+        - generic:
+          - heading "Carregando..." [level=2]
+          - generic [ref=f3e103]:
+            - button "Assistir" [ref=f3e104] [cursor=pointer]
+            - button "Minha lista" [ref=f3e108] [cursor=pointer]
+            - button "Gostei" [ref=f3e111] [cursor=pointer]
+    - generic [ref=f3e114]:
+      - generic [ref=f3e115]:
+        - generic [ref=f3e116]: Ano N/D
+        - generic [ref=f3e117]: •
+        - generic [ref=f3e118]: Filme
+        - generic [ref=f3e119]: •
+        - generic [ref=f3e120]: HD
+        - generic [ref=f3e121]: L
+        - generic [ref=f3e122]: Filme
+      - generic [ref=f3e123]:
+        - generic [ref=f3e124]: L
+        - generic [ref=f3e126]: Em alta
+      - generic [ref=f3e131]:
+        - generic [ref=f3e132]:
+          - paragraph [ref=f3e133]: Sinopse não disponível.
+          - heading "Sobre Carregando..." [level=3] [ref=f3e134]
+          - generic [ref=f3e135]:
+            - generic [ref=f3e136]:
+              - strong [ref=f3e137]: "Diretor:"
+              - text: —
+            - generic [ref=f3e138]:
+              - strong [ref=f3e139]: "Elenco:"
+              - text: —
+            - generic [ref=f3e140]:
+              - strong [ref=f3e141]: "Roteiro:"
+              - text: —
+            - generic [ref=f3e142]:
+              - strong [ref=f3e143]: "Gêneros:"
+              - text: —
+            - generic [ref=f3e144]:
+              - strong [ref=f3e145]: "Este título é:"
+              - text: —
+            - generic [ref=f3e146]:
+              - strong [ref=f3e147]: "Classificação:"
+              - generic [ref=f3e148]: L
+              - text: Livre para todos os públicos
+        - generic [ref=f3e149]:
+          - generic [ref=f3e150]:
+            - strong [ref=f3e151]: "Elenco:"
+            - text: —
+          - generic [ref=f3e152]:
+            - strong [ref=f3e153]: "Gêneros:"
+            - text: —
+          - generic [ref=f3e154]:
+            - strong [ref=f3e155]: "Este título é:"
+            - text: —
+      - generic [ref=f3e158]:
+        - paragraph [ref=f3e159]: Catálogo respondeu 503
+        - button "Configurações" [ref=f3e160] [cursor=pointer]
+      - heading "Mais como este" [level=3] [ref=f3e156]
+      - paragraph [ref=f3e157]: Nenhum título similar encontrado.

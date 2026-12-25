@@ -6,6 +6,7 @@
 @import "./base.css";
 @import "./fonts.css";
 @import "./styles/catalog-home.css";
+@import "./styles/subpages.css";
 
 .app-shell {
   min-height: 100vh;

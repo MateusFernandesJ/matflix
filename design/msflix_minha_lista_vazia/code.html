@@ -1,0 +1,295 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MSFLIX — Minha Lista (Vazia)</title>
+  <link rel="icon" type="image/svg+xml" href="../../images/icon-ms.svg">
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-red': '#E50914',
+        'on-brand-red': '#FFFFFF',
+        'status-new': '#46D369',
+        'light-primary': '#C11119',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#E50914',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#333333',
+        'light-on-secondary': '#FFFFFF',
+        'light-background': '#FAFAFA',
+        'light-on-background': '#141414',
+        'light-surface': '#FAFAFA',
+        'light-surface-container-low': '#F4F4F5',
+        'light-surface-container': '#ECECEF',
+        'light-surface-container-high': '#E5E5E5',
+        'light-surface-container-highest': '#DCDCDC',
+        'light-on-surface': '#141414',
+        'light-on-surface-variant': '#545454',
+        'light-outline': '#808080',
+        'light-outline-variant': '#D2D2D2',
+        'light-error': '#C11119',
+        'light-on-error': '#FFFFFF',
+        'dark-primary': '#EB3942',
+        'dark-on-primary': '#151515',
+        'dark-primary-container': '#E50914',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#E5E5E5',
+        'dark-on-secondary': '#141414',
+        'dark-background': '#141414',
+        'dark-on-background': '#FFFFFF',
+        'dark-surface': '#141414',
+        'dark-surface-container-low': '#181818',
+        'dark-surface-container': '#232323',
+        'dark-surface-container-high': '#262626',
+        'dark-surface-container-highest': '#2A2A2A',
+        'dark-on-surface': '#FFFFFF',
+        'dark-on-surface-variant': '#B3B3B3',
+        'dark-outline': '#545454',
+        'dark-outline-variant': '#333333',
+        'dark-error': '#EB3942',
+        'dark-on-error': '#151515',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '48px',
+      },
+      fontFamily: {
+        'display': ['"Bebas Neue"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['55px', { lineHeight: '60px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['36px', { lineHeight: '40px', letterSpacing: '0.25px', fontWeight: '400' }],
+        'display-tv': ['112px', { lineHeight: '116px', letterSpacing: '1px', fontWeight: '400' }],
+        'headline-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-tv-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-tv-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-tv': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['17px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-tv': ['22px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-tv': ['18px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased selection:bg-brand-red selection:text-on-brand-red">
+  <div class="min-h-[1024px] w-full bg-dark-surface flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Shared Top Header -->
+    
+
+    <!-- Main My List Empty State -->
+    <main class="flex-1 w-full px-gutter-md sm:px-gutter-xl lg:px-page-margin py-gutter-xl flex flex-col gap-section">
+      <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-md">
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-dark-on-surface">Minha lista</h1>
+          
+        </div>
+
+        <a id="go-to-filled-list" href="../samuflix-mylist-grid/SamuflixMyListGrid.html" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" hidden class="nav-item inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-sm bg-brand-red text-on-brand-red font-title text-title-md uppercase tracking-wide transition-colors duration-state-change hover:bg-brand-red/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">playlist_add_check</span>
+          <span data-design-text-token="title-md">ABRIR MINHA LISTA</span>
+        </a>
+      </div>
+
+      <!-- Legible Empty-State Hero Card -->
+      <section aria-label="Estado vazio da Minha Lista" class="w-full rounded-lg bg-dark-surface-container-low px-gutter-lg sm:px-section py-section flex flex-col items-center text-center gap-gutter-lg">
+        <div class="max-w-2xl flex flex-col items-center gap-gutter-sm">
+          <h2 id="empty-hero-title" data-design-text-token="display-lg" class="font-display text-display-lg-mobile sm:text-display-lg text-dark-on-surface tracking-wide leading-none uppercase">
+            SUA LISTA ESTÁ VAZIA
+          </h2>
+          <p id="empty-hero-subtitle" data-design-text-token="headline-md" class="font-headline text-headline-md text-dark-on-surface/90 leading-snug">
+            Você ainda não adicionou nenhum título à sua lista.
+          </p>
+          
+        </div>
+
+        <div class="flex flex-wrap items-center justify-center gap-gutter-md pt-gutter-xs">
+          <a href="../samuflix-browse-hero/SamuflixBrowseHero.html" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="nav-item inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-sm bg-dark-on-surface text-dark-on-secondary font-title text-title-md uppercase tracking-wide transition-colors duration-state-change hover:bg-dark-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[22px]" aria-hidden="true">explore</span>
+            <span data-design-text-token="title-md">EXPLORAR CATÁLOGO</span>
+          </a>
+
+          <a href="../samuflix-browse-top10/SamuflixBrowseTop10.html" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="nav-item inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-sm bg-dark-surface-container-high text-dark-on-surface ring-1 ring-dark-outline-variant font-title text-title-md uppercase tracking-wide transition-colors duration-state-change hover:bg-dark-surface-container-highest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[22px]" aria-hidden="true">trending_up</span>
+            <span data-design-text-token="title-md">VER TOP 10 HOJE</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Interactive Quick-Add Recommendations -->
+      
+    </main>
+  </div>
+
+  <!-- Toast Feedback -->
+  <div id="list-toast" role="status" aria-live="polite" hidden class="fixed bottom-gutter-lg right-gutter-lg z-50 px-gutter-lg py-gutter-md rounded-md bg-dark-surface-container-highest text-dark-on-surface ring-1 ring-dark-outline-variant font-body text-body-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[20px] text-status-new" aria-hidden="true">check_circle</span>
+    <span id="list-toast-text">Título adicionado à sua lista.</span>
+  </div>
+
+  <script>
+    (function () {
+      const saved = new Set();
+      const countBadge = document.getElementById('list-count-badge');
+      const goToFilledBtn = document.getElementById('go-to-filled-list');
+      const heroTitle = document.getElementById('empty-hero-title');
+      const heroSubtitle = document.getElementById('empty-hero-subtitle');
+      const toast = document.getElementById('list-toast');
+      const toastText = document.getElementById('list-toast-text');
+      let toastTimer = null;
+
+      function showToast(msg) {
+        toastText.textContent = msg;
+        toast.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+      }
+
+      function syncSummary() {
+        const n = saved.size;
+        countBadge.textContent = n === 1 ? '1 título salvo' : `${n} títulos salvos`;
+        goToFilledBtn.hidden = n === 0;
+        if (n === 0) {
+          heroTitle.textContent = 'SUA LISTA ESTÁ VAZIA';
+          heroSubtitle.textContent = 'Você ainda não adicionou nenhum título à sua lista.';
+        } else {
+          heroTitle.textContent = n === 1 ? '1 TÍTULO NA SUA LISTA' : `${n} TÍTULOS NA SUA LISTA`;
+          heroSubtitle.textContent = 'Ótima escolha! Continue adicionando ou abra sua lista completa.';
+        }
+      }
+
+      document.querySelectorAll('.toggle-list-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const title = btn.dataset.title;
+          const icon = btn.querySelector('.material-symbols-outlined');
+          const label = btn.querySelector('.btn-label');
+          if (saved.has(title)) {
+            saved.delete(title);
+            icon.textContent = 'add';
+            label.textContent = 'ADICIONAR';
+            btn.classList.remove('bg-dark-on-surface', 'text-dark-on-secondary');
+            btn.classList.add('bg-dark-surface-container-high', 'text-dark-on-surface', 'ring-1', 'ring-dark-outline-variant');
+            showToast(`"${title}" removido da sua lista.`);
+          } else {
+            saved.add(title);
+            icon.textContent = 'check';
+            label.textContent = 'NA LISTA';
+            btn.classList.remove('bg-dark-surface-container-high', 'text-dark-on-surface', 'ring-1', 'ring-dark-outline-variant');
+            btn.classList.add('bg-dark-on-surface', 'text-dark-on-secondary');
+            showToast(`"${title}" adicionado à sua lista.`);
+          }
+          syncSummary();
+        });
+      });
+
+      document.querySelectorAll('.filter-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const filter = chip.dataset.filter;
+          document.querySelectorAll('.filter-chip').forEach((c) => {
+            const active = c === chip;
+            c.classList.toggle('bg-dark-on-surface', active);
+            c.classList.toggle('text-dark-on-secondary', active);
+            c.classList.toggle('bg-dark-surface-container-high', !active);
+            c.classList.toggle('text-dark-on-surface', !active);
+            c.classList.toggle('ring-1', !active);
+            c.classList.toggle('ring-dark-outline-variant', !active);
+          });
+          document.querySelectorAll('.suggestion-card').forEach((card) => {
+            card.hidden = filter !== 'all' && card.dataset.category !== filter;
+          });
+        });
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        const items = Array.from(document.querySelectorAll('.nav-item')).filter((el) => el.offsetParent !== null);
+        const cur = document.activeElement;
+        if (!items.includes(cur)) {
+          e.preventDefault();
+          items[0]?.focus();
+          return;
+        }
+        e.preventDefault();
+        const r = cur.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        let best = null;
+        let bestScore = Infinity;
+        items.forEach((el) => {
+          if (el === cur) return;
+          const er = el.getBoundingClientRect();
+          const dx = (er.left + er.width / 2) - cx;
+          const dy = (er.top + er.height / 2) - cy;
+          const valid =
+            (e.key === 'ArrowRight' && dx > 10) ||
+            (e.key === 'ArrowLeft' && dx < -10) ||
+            (e.key === 'ArrowDown' && dy > 10) ||
+            (e.key === 'ArrowUp' && dy < -10);
+          if (!valid) return;
+          const dist = Math.hypot(dx, dy);
+          if (dist < bestScore) { bestScore = dist; best = el; }
+        });
+        best?.focus();
+      });
+    })();
+  </script>
+
+
+<iframe data-snapdom-internal aria-hidden="true" style="position: absolute; left: -9999px; top: 0px; width: 0px; height: 0px; border: 0px; visibility: hidden; pointer-events: none;"></iframe></body></html>

@@ -11,12 +11,23 @@ import {
   type PlaybackUnit,
 } from "./content.ts";
 
-export type AppView = "home" | "search" | "detail" | "admin" | "notfound";
+export type AppView =
+  | "home"
+  | "search"
+  | "detail"
+  | "admin"
+  | "notfound"
+  | "mylist"
+  | "categories"
+  | "history";
 
 export type ParsedRoute =
   | { view: "home"; canonicalPath: "/" }
-  | { view: "search"; query: string; filter: string; canonicalPath: string }
+  | { view: "search"; query: string; filter: string; genre: string; canonicalPath: string }
   | { view: "admin"; canonicalPath: "/admin" }
+  | { view: "mylist"; canonicalPath: "/minha-lista" }
+  | { view: "categories"; canonicalPath: "/categorias" }
+  | { view: "history"; canonicalPath: "/historico" }
   | { view: "notfound"; reason: "not_found" | "invalid_id" | "unimplemented_type"; canonicalPath?: string }
   | {
       view: "detail";
@@ -130,10 +141,11 @@ export function buildWatchPath(
   return query ? `${base}?${query}` : base;
 }
 
-export function buildSearchPath(query?: string, filter?: string): string {
+export function buildSearchPath(query?: string, filter?: string, genre?: string): string {
   const qs = new URLSearchParams();
   if (query && query.trim()) qs.set("q", query.trim());
   if (filter && filter !== "all") qs.set("type", filter);
+  if (genre && genre.trim()) qs.set("genre", genre.trim());
   const s = qs.toString();
   return s ? `/search?${s}` : "/search";
 }
@@ -185,7 +197,17 @@ export function parseAppRoute(pathname: string, search = ""): ParsedRoute {
   if (cleanPath === "/search") {
     const query = qs.get("q") || "";
     const filter = qs.get("type") || "all";
-    return { view: "search", query, filter, canonicalPath: buildSearchPath(query, filter) };
+    const genre = qs.get("genre") || "";
+    return { view: "search", query, filter, genre, canonicalPath: buildSearchPath(query, filter, genre) };
+  }
+  if (cleanPath === "/minha-lista") {
+    return { view: "mylist", canonicalPath: "/minha-lista" };
+  }
+  if (cleanPath === "/categorias") {
+    return { view: "categories", canonicalPath: "/categorias" };
+  }
+  if (cleanPath === "/historico") {
+    return { view: "history", canonicalPath: "/historico" };
   }
 
   const parts = cleanPath.split("/").filter(Boolean);

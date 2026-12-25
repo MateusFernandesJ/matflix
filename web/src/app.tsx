@@ -28,6 +28,9 @@ import { ChristmasShowcaseSection } from "./christmas-section";
 import { HERO_CHRISTMAS_IDS } from "./christmas";
 import { HeroSlider } from "./hero-slider";
 import { CatalogHomePage, type CatalogRowSection } from "./catalog-home";
+import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
+import { categoryBySlug, type GenreCategory } from "./categories";
+import { CategoriesPage, HistoryPage, MyListPage } from "./subpages";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
@@ -35,6 +38,7 @@ import {
   ClockIcon,
   CloseIcon,
   DropDownIcon,
+  HistoryIcon,
   InfoIcon,
   LogoutIcon,
   PlayIcon,
@@ -133,7 +137,6 @@ export function App() {
   const [view, setView] = createSignal<View>("home");
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
-  const [myListExpanded, setMyListExpanded] = createSignal(false);
   const [profileOpen, setProfileOpen] = createSignal(false);
   const [scrolled, setScrolled] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -171,6 +174,7 @@ export function App() {
   // Search state
   const [query, setQuery] = createSignal("");
   const [searchFilter, setSearchFilter] = createSignal<SearchFilter>("all");
+  const [searchGenre, setSearchGenre] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<UnifiedTitle[]>([]);
   const [searchLoading, setSearchLoading] = createSignal(false);
   const [searchError, setSearchError] = createSignal("");
@@ -471,7 +475,7 @@ export function App() {
     }
   };
 
-  const runSearch = async (text = query(), filter = searchFilter()) => {
+  const runSearch = async (text = query(), filter = searchFilter(), genre = searchGenre()) => {
     if (!hasTmdb()) {
       setSearchError("Não foi possível pesquisar no catálogo.");
       setSearchResults([]);
@@ -480,6 +484,40 @@ export function App() {
     setSearchLoading(true);
     setSearchError("");
     try {
+      const category = genre ? categoryBySlug(genre) : undefined;
+      if (genre && !category) {
+        setSearchResults([]);
+        return;
+      }
+      if (category) {
+        // Genre browse: TMDB discover per media type, interleaved so movies and series share the grid.
+        const keys = apiKeys();
+        const params = { sort_by: "popularity.desc", include_adult: "false" };
+        const wantsMovies = filter !== "tv" && filter !== "anime";
+        const wantsSeries = filter !== "movie" && filter !== "anime";
+        const [movies, series] = await Promise.all([
+          wantsMovies
+            ? fetchDiscover("/discover/movie", { with_genres: category.movieGenres, ...params }, "movie", keys.tmdbToken)
+            : Promise.resolve<UnifiedTitle[]>([]),
+          wantsSeries
+            ? fetchDiscover("/discover/tv", { with_genres: category.tvGenres, ...params }, "tv", keys.tmdbToken)
+            : Promise.resolve<UnifiedTitle[]>([]),
+        ]);
+        const merged: UnifiedTitle[] = [];
+        const seen = new Set<string>();
+        const max = Math.max(movies.length, series.length);
+        for (let i = 0; i < max; i += 1) {
+          for (const item of [movies[i], series[i]]) {
+            if (!item) continue;
+            const itemKey = `${item.mediaType}:${item.id}`;
+            if (seen.has(itemKey)) continue;
+            seen.add(itemKey);
+            merged.push(item);
+          }
+        }
+        setSearchResults(merged);
+        return;
+      }
       const items = await searchCatalog(text, filter, apiKeys());
       setSearchResults(items);
     } catch (error) {
@@ -492,9 +530,10 @@ export function App() {
   let searchTimer: number | undefined;
   const handleSearchInput = (value: string) => {
     setQuery(value);
+    if (searchGenre()) setSearchGenre("");
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => {
-      runSearch(value, searchFilter());
+      runSearch(value, searchFilter(), "");
     }, 280);
   };
 
@@ -546,17 +585,89 @@ export function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openHistory = () => {
+  const openSubpage = (target: "mylist" | "categories" | "history", path: string) => {
     setProfileOpen(false);
     setActivePlayer(null);
     closeDetailStateOnly();
-    setNavFilter("all");
-    setView("home");
-    setNavStack(["home"]);
-    commitHistoryPush(historyPort(), { view: "home" }, "/");
-    requestAnimationFrame(() => {
-      document.querySelector("#watch-history")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    setView(target);
+    setNavStack((prev) => (prev[prev.length - 1] === target ? prev : ([...prev, target] as View[]).slice(-10)));
+    commitHistoryPush(historyPort(), { view: target }, path);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const openMyList = () => openSubpage("mylist", "/minha-lista");
+  const openCategories = () => openSubpage("categories", "/categorias");
+  const openHistory = () => openSubpage("history", "/historico");
+
+  const goHomeToSection = (anchorId: string) => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
+    const wasHome = view() === "home";
+    if (!wasHome) {
+      setView("home");
+      setNavStack(["home"]);
+      commitHistoryPush(historyPort(), { view: "home" }, "/");
+      if (!home().featured) void refreshHome();
+    }
+    const scrollToTarget = () => {
+      const target = document.getElementById(anchorId);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      else window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    if (wasHome) scrollToTarget();
+    else requestAnimationFrame(() => requestAnimationFrame(scrollToTarget));
+  };
+
+  const NAV_SECTION_ANCHORS: Record<string, string> = {
+    series: "ch-top-series",
+    movies: "ch-top-movies",
+    news: "ch-next",
+  };
+
+  const navigateCatalogNav = (id: CatalogNavId) => {
+    setProfileOpen(false);
+    if (id === "home") {
+      if (view() === "home") window.scrollTo({ top: 0, behavior: "smooth" });
+      else goHome();
+      return;
+    }
+    if (id === "mylist") {
+      openMyList();
+      return;
+    }
+    if (id === "languages") {
+      openCategories();
+      return;
+    }
+    const anchor = NAV_SECTION_ANCHORS[id];
+    if (anchor) goHomeToSection(anchor);
+  };
+
+  const removeHistoryEntry = (entry: WatchEntry) => {
+    const next = watchHistory().filter((item) => !sameTitle(item, entry));
+    setWatchHistory(next);
+    try {
+      localStorage.setItem(continueStorageKey(authUser()?.user), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setHome((prev) => ({
+      ...prev,
+      continueWatching: next
+        .filter((item) => !isCompletedMovie(item))
+        .map((item) => hydrateLocalEntry(item, item.progress, item.episodeLabel)),
+    }));
+  };
+
+  const clearWatchHistory = () => {
+    setWatchHistory([]);
+    try {
+      localStorage.setItem(continueStorageKey(authUser()?.user), JSON.stringify([]));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setHome((prev) => ({ ...prev, continueWatching: [] }));
   };
 
   const focusRecommendations = () => {
@@ -650,12 +761,28 @@ export function App() {
     setProfileOpen(false);
     setActivePlayer(null);
     closeDetailStateOnly();
+    setSearchGenre("");
     setView("search");
     setNavStack((prev) =>
       prev[prev.length - 1] === "search" ? prev : ([...prev, "search"] as View[]).slice(-10),
     );
     commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath(query(), searchFilter()));
-    runSearch(query(), searchFilter());
+    runSearch(query(), searchFilter(), "");
+  };
+
+  const openGenreSearch = (category: GenreCategory) => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
+    setQuery("");
+    setSearchFilter("all");
+    setSearchGenre(category.slug);
+    setView("search");
+    setNavStack((prev) =>
+      prev[prev.length - 1] === "search" ? prev : ([...prev, "search"] as View[]).slice(-10),
+    );
+    commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath("", "all", category.slug));
+    void runSearch("", "all", category.slug);
   };
 
   const loadSeason = async (item: UnifiedTitle, seasonNum: number, preferredEpisodeNum?: number) => {
@@ -1081,11 +1208,22 @@ export function App() {
       setActivePlayer(null);
       closeDetailStateOnly();
       setView("search");
-      if (route.query !== query() || route.filter !== searchFilter() || searchResults().length === 0) {
+      const nextGenre = route.genre || "";
+      const nextFilter = (["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter;
+      if (route.query !== query() || nextFilter !== searchFilter() || nextGenre !== searchGenre() || searchResults().length === 0) {
         setQuery(route.query);
-        setSearchFilter((["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
-        void runSearch(route.query, (["all", "tv", "movie", "anime"].includes(route.filter) ? route.filter : "all") as SearchFilter);
+        setSearchFilter(nextFilter);
+        setSearchGenre(nextGenre);
+        void runSearch(route.query, nextFilter, nextGenre);
       }
+      return;
+    }
+    if (route.view === "mylist" || route.view === "categories" || route.view === "history") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setProfileOpen(false);
+      setView(route.view);
+      window.scrollTo({ top: 0 });
       return;
     }
     if (route.view === "home") {
@@ -1590,11 +1728,11 @@ export function App() {
       {
         key: "mylist",
         title: "Minha lista",
-        items: h.myList.slice(0, myListExpanded() ? 48 : 6),
+        items: h.myList.slice(0, 6),
         style: "home",
         indicatorCount: 0,
         loading: catalogLoading,
-        seeAll: () => setMyListExpanded((value) => !value),
+        seeAll: () => openMyList(),
         anchorId: "ch-mylist",
         emptyMessage: "Sua lista está vazia. Abra um título e toque em Minha lista para guardá-lo aqui.",
       },
@@ -1635,6 +1773,21 @@ export function App() {
         loading: catalogLoading,
       },
     ];
+  });
+
+  // Catalog items used as genre card backdrops on the Categories screen.
+  const categoryCatalogItems = createMemo<UnifiedTitle[]>(() => {
+    const h = home();
+    const seen = new Set<string>();
+    const items: UnifiedTitle[] = [];
+    for (const item of [...h.rows.flatMap((row) => row.items), ...h.myList, ...h.continueWatching]) {
+      if (!item || !(item.backdropUrl || item.posterUrl)) continue;
+      const key = `${item.mediaType}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(item);
+    }
+    return items;
   });
 
   // O catálogo não traz um campo "original": animes e o destaque atual recebem o selo MS.
@@ -1726,6 +1879,57 @@ export function App() {
     }, 650);
   });
 
+  const profileMenu = () => (
+    <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
+      <div class="profile-menu__head">
+        <div class="profile-menu__account">
+          <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+          <Show when={authUser()?.user}>
+            <span class="profile-menu__handle">@{authUser()?.user}</span>
+          </Show>
+        </div>
+        <span class="mono-badge">4K HDR</span>
+      </div>
+      <label class="profile-menu__row">
+        <span>Reprodução automática</span>
+        <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+      </label>
+      <label class="profile-menu__row">
+        <span>Legendas em PT-BR</span>
+        <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
+      </label>
+      <Show when={authUser()?.isAdmin}>
+        <button type="button" class="profile-menu__action focusable" onClick={openAdmin}>
+          <SettingsIcon size={16} />
+          <span>Painel Admin</span>
+        </button>
+      </Show>
+      <button type="button" class="profile-menu__action focusable" onClick={openHistory}>
+        <HistoryIcon size={16} />
+        <span>Histórico de reprodução</span>
+      </button>
+      <button
+        type="button"
+        class="profile-menu__action focusable"
+        onClick={() => {
+          setProfileOpen(false);
+          setSettingsOpen(true);
+        }}
+      >
+        <SettingsIcon size={16} />
+        <span>Conta e cache</span>
+      </button>
+      <button
+        type="button"
+        class="profile-menu__action profile-menu__action--danger focusable"
+        onClick={handleLogout}
+      >
+        <LogoutIcon size={16} />
+        <span>Sair da conta</span>
+      </button>
+    </div>
+  );
+
   return (
     <>
     <Show
@@ -1772,56 +1976,8 @@ export function App() {
           rows={catalogHomeRows()}
           profileOpen={profileOpen()}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
-          profileMenu={() => (
-            <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
-              <div class="profile-menu__head">
-                <div class="profile-menu__account">
-                  <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
-                  <Show when={authUser()?.user}>
-                    <span class="profile-menu__handle">@{authUser()?.user}</span>
-                  </Show>
-                </div>
-                <span class="mono-badge">4K HDR</span>
-              </div>
-              <label class="profile-menu__row">
-                <span>Reprodução automática</span>
-                <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
-              </label>
-              <label class="profile-menu__row">
-                <span>Legendas em PT-BR</span>
-                <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
-              </label>
-              <Show when={authUser()?.isAdmin}>
-                <button
-                  type="button"
-                  class="profile-menu__action focusable"
-                  onClick={openAdmin}
-                >
-                  <SettingsIcon size={16} />
-                  <span>Painel Admin</span>
-                </button>
-              </Show>
-              <button
-                type="button"
-                class="profile-menu__action focusable"
-                onClick={() => {
-                  setProfileOpen(false);
-                  setSettingsOpen(true);
-                }}
-              >
-                <SettingsIcon size={16} />
-                <span>Conta e cache</span>
-              </button>
-              <button
-                type="button"
-                class="profile-menu__action profile-menu__action--danger focusable"
-                onClick={handleLogout}
-              >
-                <LogoutIcon size={16} />
-                <span>Sair da conta</span>
-              </button>
-            </div>
-          )}
+          profileMenu={profileMenu}
+          onNavigate={navigateCatalogNav}
           isOriginal={isOriginalTitle}
           isAddedToday={isAddedToday}
           onWatch={(event, item) => activateTitle(event, item, true)}
@@ -1831,6 +1987,47 @@ export function App() {
           }}
           onOpenSearch={openSearch}
         />
+      </Show>
+
+      {/* =======================
+          VIEW 1B: SUB-PAGES (Minha lista, Categorias, Histórico)
+          ======================= */}
+      <Show when={view() === "mylist" || view() === "categories" || view() === "history"}>
+        <CatalogNavbar
+          solid
+          active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "languages" : null)}
+          profileOpen={profileOpen()}
+          profileMenu={profileMenu}
+          onNavigate={navigateCatalogNav}
+          onOpenSearch={openSearch}
+          onToggleProfile={() => setProfileOpen(!profileOpen())}
+        />
+        <Show when={view() === "mylist"}>
+          <MyListPage
+            items={home().myList}
+            loading={homeLoading() || !catalogReady()}
+            isOriginal={isOriginalTitle}
+            onOpenItem={(item) => {
+              void openDetail(item);
+            }}
+            onExplore={goHome}
+            onTop10={() => goHomeToSection("ch-top-movies")}
+          />
+        </Show>
+        <Show when={view() === "categories"}>
+          <CategoriesPage items={categoryCatalogItems()} onSelectCategory={openGenreSearch} />
+        </Show>
+        <Show when={view() === "history"}>
+          <HistoryPage
+            entries={watchHistory()}
+            onOpen={(entry) => {
+              const item = hydrateLocalEntry(entry, entry.progress, entry.episodeLabel);
+              void openDetail(item, true);
+            }}
+            onRemove={removeHistoryEntry}
+            onClear={clearWatchHistory}
+          />
+        </Show>
       </Show>
 
       {/* =======================
@@ -1874,7 +2071,7 @@ export function App() {
             onSubmit={(e) => {
               e.preventDefault();
               window.clearTimeout(searchTimer);
-              runSearch(query(), searchFilter());
+              runSearch(query(), searchFilter(), searchGenre());
             }}
           >
             <span class="search-form__icon">
@@ -1909,7 +2106,7 @@ export function App() {
                     aria-pressed={searchFilter() === chip.id}
                     onClick={() => {
                       setSearchFilter(chip.id);
-                      runSearch(query(), chip.id);
+                      runSearch(query(), chip.id, searchGenre());
                     }}
                   >
                     {chip.label}
@@ -1919,7 +2116,7 @@ export function App() {
             </div>
 
             <div class="results-heading">
-              <h1>Resultados</h1>
+              <h1>{searchGenre() ? categoryBySlug(searchGenre())?.label || "Resultados" : "Resultados"}</h1>
               <span class="results-count">({searchResults().length})</span>
             </div>
           </div>
@@ -1958,7 +2155,8 @@ export function App() {
                     onClick={() => {
                       setQuery("");
                       setSearchFilter("all");
-                      runSearch("", "all");
+                      setSearchGenre("");
+                      runSearch("", "all", "");
                     }}
                   >
                     Limpar busca
