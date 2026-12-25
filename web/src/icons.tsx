@@ -270,6 +270,39 @@ export function ThumbsUpIcon(p: IconProps) {
   );
 }
 
+/* Material Symbols Outlined: explore, trending_up, arrow_forward, history */
+export function ExploreIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="currentColor">
+      <path d="M12 10.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2ZM12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm2.19 12.19L6 18l3.81-8.19L18 6l-3.81 8.19Z" />
+    </svg>
+  );
+}
+
+export function TrendingUpIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="currentColor">
+      <path d="m16 6 2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6h-6Z" />
+    </svg>
+  );
+}
+
+export function ArrowForwardIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 24)} class={p.class} fill="currentColor">
+      <path d="m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8Z" />
+    </svg>
+  );
+}
+
+export function HistoryIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 18)} class={p.class} fill="currentColor">
+      <path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18Zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12Z" />
+    </svg>
+  );
+}
+
 export function CloseIcon(p: IconProps) {
   return (
     <svg {...base(p.size ?? 20)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">

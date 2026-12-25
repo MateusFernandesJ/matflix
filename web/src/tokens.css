@@ -7,6 +7,7 @@
   --dark-primary: #eb3942;
   --dark-on-primary: #151515;
   --dark-secondary: #e5e5e5;
+  --dark-on-secondary: #141414;
   --dark-background: #141414;
   --dark-surface: #141414;
   --dark-surface-low: #181818;
@@ -137,9 +138,19 @@
   --ch-avatar-blue: #1573b8;
   --ch-profile-hover: rgba(38, 38, 38, 0.6);
   --ch-nav-icon-hover: rgba(38, 38, 38, 0.7);
+  --ch-nav-height: 97px;
+  --sp-cat-scrim-mid: rgba(20, 20, 20, 0.7);
 
-  /* Type scale used by the catalog home (DESIGN.md) */
+  /* Type scale used by the catalog home and sub-pages (DESIGN.md) */
   --fs-display-tv: 112px;
+  --fs-display-lg: 55px;
+  --fs-display-lg-mobile: 36px;
+  --lh-display-lg: 60px;
+  --lh-display-lg-mobile: 40px;
+  --fs-headline-lg: 28px;
+  --lh-headline-lg: 36px;
+  --fs-label-lg: 14px;
+  --lh-label-lg: 20px;
   --fs-headline-tv-lg: 36px;
   --fs-headline-md: 22px;
   --fs-title-tv: 24px;

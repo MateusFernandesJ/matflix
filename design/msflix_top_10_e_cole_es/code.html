@@ -1,0 +1,471 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MSFLIX — Top 10 e Coleções</title>
+  <link rel="icon" type="image/svg+xml" href="../../images/icon-ms.svg">
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-red': '#E50914',
+        'on-brand-red': '#FFFFFF',
+        'status-new': '#46D369',
+        'light-primary': '#C11119',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#E50914',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#333333',
+        'light-on-secondary': '#FFFFFF',
+        'light-background': '#FAFAFA',
+        'light-on-background': '#141414',
+        'light-surface': '#FAFAFA',
+        'light-surface-container-low': '#F4F4F5',
+        'light-surface-container': '#ECECEF',
+        'light-surface-container-high': '#E5E5E5',
+        'light-surface-container-highest': '#DCDCDC',
+        'light-on-surface': '#141414',
+        'light-on-surface-variant': '#545454',
+        'light-outline': '#808080',
+        'light-outline-variant': '#D2D2D2',
+        'light-error': '#C11119',
+        'light-on-error': '#FFFFFF',
+        'dark-primary': '#EB3942',
+        'dark-on-primary': '#151515',
+        'dark-primary-container': '#E50914',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#E5E5E5',
+        'dark-on-secondary': '#141414',
+        'dark-background': '#141414',
+        'dark-on-background': '#FFFFFF',
+        'dark-surface': '#141414',
+        'dark-surface-container-low': '#181818',
+        'dark-surface-container': '#232323',
+        'dark-surface-container-high': '#262626',
+        'dark-surface-container-highest': '#2A2A2A',
+        'dark-on-surface': '#FFFFFF',
+        'dark-on-surface-variant': '#B3B3B3',
+        'dark-outline': '#545454',
+        'dark-outline-variant': '#333333',
+        'dark-error': '#EB3942',
+        'dark-on-error': '#151515',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '48px',
+      },
+      fontFamily: {
+        'display': ['"Bebas Neue"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['55px', { lineHeight: '60px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['36px', { lineHeight: '40px', letterSpacing: '0.25px', fontWeight: '400' }],
+        'display-tv': ['112px', { lineHeight: '116px', letterSpacing: '1px', fontWeight: '400' }],
+        'headline-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-tv-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-tv-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-tv': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['17px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-tv': ['22px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-tv': ['18px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased selection:bg-brand-red selection:text-on-brand-red">
+  <div class="min-h-[1024px] w-full bg-dark-surface flex flex-col overflow-x-hidden" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Shared Top Header -->
+    <header class="fixed top-0 left-0 right-0 z-50 w-full bg-black px-gutter-md sm:px-gutter-xl lg:px-page-margin py-gutter-lg flex items-center justify-between gap-gutter-md">
+      <div class="flex items-center gap-gutter-xl">
+        <a href="../samuflix-catalog-netflix/SamuflixCatalogNetflix.html" class="nav-item inline-flex items-center rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+          <img src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTAwIiBoZWlnaHQ9IjE5OSIgdmlld0JveD0iMCAtMjkgNTAwIDE5OSIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB4bWxuczp4bGluaz0iaHR0cDovL3d3dy53My5vcmcvMTk5OS94bGluayI+CjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMTgpIiBmaWx0ZXI9InVybCgjZmlsdGVyMF9pXzFfMjYpIj4KPHVzZSB4bGluazpocmVmPSIjc3Ryb2tlMF8xXzI2IiBmaWxsPSJ1cmwoI3BhaW50MF9saW5lYXJfMV8yNikiLz4KPHVzZSB4bGluazpocmVmPSIjc3Ryb2tlMF8xXzI2IiBmaWxsPSJ1cmwoI3BhaW50MV9yYWRpYWxfMV8yNikiIGZpbGwtb3BhY2l0eT0iMC40Ii8+Cjx1c2UgeGxpbms6aHJlZj0iI3N0cm9rZTFfMV8yNiIgZmlsbD0idXJsKCNwYWludDJfbGluZWFyXzFfMjYpIi8+Cjx1c2UgeGxpbms6aHJlZj0iI3N0cm9rZTFfMV8yNiIgZmlsbD0idXJsKCNwYWludDNfcmFkaWFsXzFfMjYpIiBmaWxsLW9wYWNpdHk9IjAuNCIvPgo8dXNlIHhsaW5rOmhyZWY9IiNzdHJva2UyXzFfMjYiIGZpbGw9InVybCgjcGFpbnQ0X2xpbmVhcl8xXzI2KSIvPgo8dXNlIHhsaW5rOmhyZWY9IiNzdHJva2UyXzFfMjYiIGZpbGw9InVybCgjcGFpbnQ1X3JhZGlhbF8xXzI2KSIgZmlsbC1vcGFjaXR5PSIwLjQiLz4KPHVzZSB4bGluazpocmVmPSIjc3Ryb2tlM18xXzI2IiBmaWxsPSJ1cmwoI3BhaW50Nl9saW5lYXJfMV8yNikiLz4KPHVzZSB4bGluazpocmVmPSIjc3Ryb2tlM18xXzI2IiBmaWxsPSJ1cmwoI3BhaW50N19yYWRpYWxfMV8yNikiIGZpbGwtb3BhY2l0eT0iMC40Ii8+Cjx1c2UgeGxpbms6aHJlZj0iI3N0cm9rZTRfMV8yNiIgZmlsbD0idXJsKCNwYWludDhfbGluZWFyXzFfMjYpIi8+Cjx1c2UgeGxpbms6aHJlZj0iI3N0cm9rZTRfMV8yNiIgZmlsbD0idXJsKCNwYWludDlfcmFkaWFsXzFfMjYpIiBmaWxsLW9wYWNpdHk9IjAuNCIvPgo8dXNlIHhsaW5rOmhyZWY9IiNzdHJva2U1XzFfMjYiIGZpbGw9InVybCgjcGFpbnQxMF9saW5lYXJfMV8yNikiLz4KPHVzZSB4bGluazpocmVmPSIjc3Ryb2tlNV8xXzI2IiBmaWxsPSJ1cmwoI3BhaW50MTFfcmFkaWFsXzFfMjYpIiBmaWxsLW9wYWNpdHk9IjAuNCIvPgo8L2c+Cgo8IS0tIFNhbnRhIGhhdCBmaXR0ZWQgb3ZlciB0aGUgdXBwZXItcmlnaHQgYXJtIG9mIHRoZSBYIC0tPgo8ZyBpZD0ic2FudGEtaGF0IiB0cmFuc2Zvcm09InJvdGF0ZSgxMCA0MjYgOCkiPgogIDwhLS0gcmVkIGNhcCAtLT4KICA8cGF0aCBkPSJNMzgzIDE2IEMzODkgLTIgNDA1IC0xNyA0MjYgLTIyIEM0NDUgLTI3IDQ2MCAtMTcgNDY3IC0xIEM0NzIgMTEgNDY3IDIzIDQ2MiAzNCBDNDQ5IDIzIDQzNSAxOCA0MTkgMTcgQzQwNSAxNiAzOTMgMTggMzgzIDE2WiIgZmlsbD0iI0Q5MDgxMiIvPgogIDxwYXRoIGQ9Ik0zOTcgNSBDNDA3IC0xMCA0MjQgLTE5IDQzOCAtMTggQzQ0OSAtMTcgNDU2IC05IDQ2MCAxIEM0NDYgLTcgNDMzIC01IDQyMiAyIEM0MTMgOCA0MDQgMTEgMzk3IDVaIiBmaWxsPSIjRkYzMzM4IiBvcGFjaXR5PSIuODIiLz4KICA8cGF0aCBkPSJNMzgzIDE0IEM0MDIgOSA0MzAgMTIgNDUxIDIzIEM0NTkgMjcgNDY1IDM0IDQ2MyA0MSBDNDYxIDQ5IDQ1MyA1MiA0NDUgNDcgQzQyNCAzNCA0MDMgMzAgMzg0IDMzIEMzNzUgMzQgMzcwIDI4IDM3MiAyMiBDMzczIDE4IDM3OCAxNSAzODMgMTRaIiBmaWxsPSIjRjdGN0Y3Ii8+CiAgPHBhdGggZD0iTTM4MSAyMCBDNDAzIDE1IDQzMCAyMCA0NTAgMzIgQzQ1NiAzNiA0NTkgNDEgNDU2IDQ1IEM0NTMgNDkgNDQ4IDQ4IDQ0MyA0NSBDNDIyIDMzIDQwMiAyOSAzODQgMzIgQzM3NyAzMyAzNzQgMjkgMzc1IDI1IEMzNzYgMjIgMzc4IDIxIDM4MSAyMFoiIGZpbGw9IiNGRkZGRkYiLz4KICA8Y2lyY2xlIGN4PSI0NjUiIGN5PSI0MyIgcj0iMTEiIGZpbGw9IiNGNUY1RjUiLz4KICA8Y2lyY2xlIGN4PSI0NjIiIGN5PSI0MCIgcj0iNSIgZmlsbD0iI0ZGRkZGRiIgb3BhY2l0eT0iLjkiLz4KPC9nPgo8ZGVmcz4KPGZpbHRlciBpZD0iZmlsdGVyMF9pXzFfMjYiIHg9IjQzIiB5PSIwIiB3aWR0aD0iNDE4IiBoZWlnaHQ9IjE1My45OTkiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj4KPGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiLz4KPGZlQmxlbmQgbW9kZT0ibm9ybWFsIiBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiLz4KPGZlQ29sb3JNYXRyaXggaW49IlNvdXJjZUFscGhhIiB0eXBlPSJtYXRyaXgiIHZhbHVlcz0iMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMTI3IDAiIHJlc3VsdD0iaGFyZEFscGhhIi8+CjxmZU9mZnNldCBkeD0iNCIgZHk9IjQiLz4KPGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMiIvPgo8ZmVDb21wb3NpdGUgaW4yPSJoYXJkQWxwaGEiIG9wZXJhdG9yPSJhcml0aG1ldGljIiBrMj0iLTEiIGszPSIxIi8+CjxmZUNvbG9yTWF0cml4IHR5cGU9Im1hdHJpeCIgdmFsdWVzPSIwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwLjI1IDAiLz4KPGZlQmxlbmQgbW9kZT0ibm9ybWFsIiBpbjI9InNoYXBlIiByZXN1bHQ9ImVmZmVjdDFfaW5uZXJTaGFkb3dfMV8yNiIvPgo8L2ZpbHRlcj4KPGxpbmVhckdyYWRpZW50IGlkPSJwYWludDBfbGluZWFyXzFfMjYiIHgxPSIyMTEuNDQ5IiB5MT0iLTAuMDAwMzM3NjEiIHgyPSIyMTEuNDQ5IiB5Mj0iMTUwIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wIHN0b3AtY29sb3I9IiNGRjAwMDAiLz4KPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjQzQwODEwIi8+CjwvbGluZWFyR3JhZGllbnQ+CjxyYWRpYWxHcmFkaWVudCBpZD0icGFpbnQxX3JhZGlhbF8xXzI2IiBjeD0iMCIgY3k9IjAiIHI9IjEiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMjU0LjY0NCAtMjcyLjkzNCA4OC45Mjk2IDgyLjk5NzYgMjExLjgxNCA3NC41ODA1KSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSJ3aGl0ZSIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3Atb3BhY2l0eT0iMCIvPgo8L3JhZGlhbEdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InBhaW50Ml9saW5lYXJfMV8yNiIgeDE9IjIxMS40NDkiIHkxPSItMC4wMDAzMzc2MSIgeDI9IjIxMS40NDkiIHkyPSIxNTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KPHN0b3Agc3RvcC1jb2xvcj0iI0ZGMDAwMCIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNDNDA4MTAiLz4KPC9saW5lYXJHcmFkaWVudD4KPHJhZGlhbEdyYWRpZW50IGlkPSJwYWludDNfcmFkaWFsXzFfMjYiIGN4PSIwIiBjeT0iMCIgcj0iMSIgZ3JhZGllbnRUcmFuc2Zvcm09Im1hdHJpeCgyNTQuNjQ0IC0yNzIuOTM0IDg4LjkyOTYgODIuOTk3NiAyMTEuODE0IDc0LjU4MDUpIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wIHN0b3AtY29sb3I9IndoaXRlIi8+CjxzdG9wIG9mZnNldD0iMSIgc3RvcC1vcGFjaXR5PSIwIi8+CjwvcmFkaWFsR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQ0X2xpbmVhcl8xXzI2IiB4MT0iMjExLjQ0OSIgeTE9Ii0wLjAwMDMzNzYxIiB4Mj0iMjExLjQ0OSIgeTI9IjE1MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjRkYwMDAwIi8+CjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0M0MDgxMCIvPgo8L2xpbmVhckdyYWRpZW50Pgo8cmFkaWFsR3JhZGllbnQgaWQ9InBhaW50NV9yYWRpYWxfMV8yNiIgY3g9IjAiIGN5PSIwIiByPSIxIiBncmFkaWVudFRyYW5zZm9ybT0ibWF0cml4KDI1NC42NDQgLTI3Mi45MzQgODguOTI5NiA4Mi45OTc2IDIxMS44MTQgNzQuNTgwNSkiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KPHN0b3Agc3RvcC1jb2xvcj0id2hpdGUiLz4KPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLW9wYWNpdHk9IjAiLz4KPC9yYWRpYWxHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJwYWludDZfbGluZWFyXzFfMjYiIHgxPSIyMTEuNDQ5IiB5MT0iLTAuMDAwMzM3NjEiIHgyPSIyMTEuNDQ5IiB5Mj0iMTUwIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wIHN0b3AtY29sb3I9IiNGRjAwMDAiLz4KPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjQzQwODEwIi8+CjwvbGluZWFyR3JhZGllbnQ+CjxyYWRpYWxHcmFkaWVudCBpZD0icGFpbnQ3X3JhZGlhbF8xXzI2IiBjeD0iMCIgY3k9IjAiIHI9IjEiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMjU0LjY0NCAtMjcyLjkzNCA4OC45Mjk2IDgyLjk5NzYgMjExLjgxNCA3NC41ODA1KSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSJ3aGl0ZSIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3Atb3BhY2l0eT0iMCIvPgo8L3JhZGlhbEdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InBhaW50OF9saW5lYXJfMV8yNiIgeDE9IjIxMS40NDkiIHkxPSItMC4wMDAzMzc2MSIgeDI9IjIxMS40NDkiIHkyPSIxNTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KPHN0b3Agc3RvcC1jb2xvcj0iI0ZGMDAwMCIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNDNDA4MTAiLz4KPC9saW5lYXJHcmFkaWVudD4KPHJhZGlhbEdyYWRpZW50IGlkPSJwYWludDlfcmFkaWFsXzFfMjYiIGN4PSIwIiBjeT0iMCIgcj0iMSIgZ3JhZGllbnRUcmFuc2Zvcm09Im1hdHJpeCgyNTQuNjQ0IC0yNzIuOTM0IDg4LjkyOTYgODIuOTk3NiAyMTEuODE0IDc0LjU4MDUpIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wIHN0b3AtY29sb3I9IndoaXRlIi8+CjxzdG9wIG9mZnNldD0iMSIgc3RvcC1vcGFjaXR5PSIwIi8+CjwvcmFkaWFsR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQxMF9saW5lYXJfMV8yNiIgeDE9IjIxMS40NDkiIHkxPSItMC4wMDAzMzc2MSIgeDI9IjIxMS40NDkiIHkyPSIxNTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KPHN0b3Agc3RvcC1jb2xvcj0iI0ZGMDAwMCIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNDNDA4MTAiLz4KPC9saW5lYXJHcmFkaWVudD4KPHJhZGlhbEdyYWRpZW50IGlkPSJwYWludDExX3JhZGlhbF8xXzI2IiBjeD0iMCIgY3k9IjAiIHI9IjEiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMjU0LjY0NCAtMjcyLjkzNCA4OC45Mjk2IDgyLjk5NzYgMjExLjgxNCA3NC41ODA1KSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSJ3aGl0ZSIvPgo8c3RvcCBvZmZzZXQ9IjEiIHN0b3Atb3BhY2l0eT0iMCIvPgo8L3JhZGlhbEdyYWRpZW50Pgo8cGF0aCBpZD0ic3Ryb2tlMF8xXzI2IiBkPSJNNDMxLjM5OCA3LjFDNDMyLjg2IDEuNzggNDM1LjM5MSAwLjUyOCA0NDAuODQ1IDAuNTI4QzQ0NS4yNDUgMC41MjggNDQ5LjczOCAwLjUyOCA0NTUuNDY5IDAuNTI4QzQ1Mi4xOTggMTEuNjEgNDQ5LjMyIDIxLjcyIDQ0Ni4yMSAzMS43NkM0NDQuNTI1IDM3LjIwIDQ0My4wMjQgNDIuODIgNDQwLjQ0MyA0Ny44NEM0MzEuNTggNjUuMDkgNDMzLjgyNiA4MS45NyA0NDEuNTE5IDk5LjQzQzQ0Ni42OTYgMTE1LjUzIDQ1MS41NDYgMTMwLjUyIDQ1NyAxNDcuODBINDMzLjBDNDMxLjYgMTQ1LjE4IDQzMS41NTMgMTQyLjggNDMwLjg4OSAxNDAuN0M0MjYuNzk0IDEyNy43IDQyMi44NjUgMTE0LjYgNDE3LjI4MyAxMDEuNUM0MTIuNjAyIDExNS40IDQwNy45MjEgMTI5LjMgNDAyLjkyOCAxNDIuMzVIMzgxLjAzN0MzODUuMDE3IDEzNS45IDM4OC42NzkgMTIwLjMyNSAzOTIuMzU1IDEwOS40MTRDMzk2LjI0MiA5Ny44ODM2IDQwMC4zMzIgODYuNDE0MyA0MDMuODk1IDc0Ljc4NDZDNDA0LjY5NyA3Mi4xNjM2IDQwNC4yNzkgNjguNzk2MyA0MDMuNDEzIDY2LjA5NjFDMzk3LjMyNSA0Ny4xMDM4IDM5MC45NTcgMjguMjAwOCAzODQuNzI2IDkuMjU0MzRDMzg0LjAzOSA3LjE2Njg3IDM4My42NDMgMy4yIDM4Mi45NzkgMC41MjhINDA2LjMyN0M0MTAuNjA0IDEzLjg4IDQxNC45MDMgMjcuNjMgNDE5LjIwMSA0MS4wNUM0MTkuNzczIDQxLjA3IDQyMC4zNDYgNDEuMDggNDIwLjkxOCA0MS4xMEM0MjQuNDUyIDI5LjgwIDQyOC4yNjEgMTguNTcgNDMxLjM5OCA3LjFaIi8+CjxwYXRoIGlkPSJzdHJva2UxXzFfMjYiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMCkgc2NhbGUoMSAwLjkyOCkiIGQ9Ik0xNTYuMTU5IDguMjg2NTZDMTY2LjM2NyAtMS4xNDM4OSAxNzcuOTQxIC0wLjc0Mzk0NSAxODkuMjk0IDAuOTQ2NzJDMjAwLjkxNiAyLjY3NzUyIDIwNi40OTEgMTIuNzkyMSAyMDkuNTU5IDIzLjI4NDZDMjExLjMyOSAyOS4zNDAzIDIxMS4xNzIgMzUuOTYwMyAyMTEuOTM5IDQyLjgzNjRIMTg5LjE3M0MxODkuMTczIDM5LjQzMzcgMTg5LjI2NSAzNi4xMTk3IDE4OS4xNTMgMzIuODEyOUMxODguOTU4IDI3LjA1MDIgMTg1Ljg3MSAyMy41Njc5IDE4MC4yNTMgMjIuNjg1QzE3NC4yMjkgMjEuNzM4NCAxNzIuMjQzIDI2LjI2MDUgMTcwLjg5MiAzMC42OTk2QzE2OC4zMzYgMzkuMDk1NSAxNzIuMDc2IDQ2LjMwOTUgMTc3LjA5OCA1Mi4yODI3QzE4My44OTIgNjAuMzY0MyAxOTIuMTA1IDY3LjI0NTggMTk5LjAxNyA3NS4yNDA3QzIwMi44MjQgNzkuNjQ1NCAyMDUuMjE0IDg1LjI3NzMgMjA4LjMzNyA5MC45OTQ2QzIxMy40NTUgMTA0Ljk1MiAyMTIuOTU0IDExOC41NDkgMjA3LjU4MSAxMzEuMjQ2QzIwMi42NiAxNDIuODczIDE5Mi4yODggMTQ4LjU3IDE3OS42NDIgMTQ5LjUzNUMxNTMuMjE5IDE1MS41NDkgMTQ5LjEyIDEzNy43NzggMTQ2LjQxMiAxMTYuNTU1QzE0NS45ODQgMTEzLjE5NyAxNDYuMzUyIDEwOS43MzcgMTQ2LjM1MiAxMDUuODU4QzE1My41NzQgMTA1LjA3IDE2MC40NjggMTA0LjMxOCAxNjcuNzY2IDEwMy41MjNDMTY4LjQyOSAxMDkuMTQ0IDE2OC4yOTkgMTE0Ljc1IDE2OS45NzggMTE5Ljc0OUMxNzAuOTgzIDEyMi43NDUgMTc1LjIwMSAxMjcuMTA0IDE3Ny4yODkgMTI2Ljc1NUMxODAuOTIxIDEyNi4xNDcgMTg1Ljk2OSAxMjIuOTkxIDE4Ni45ODggMTE5LjgwNUMxOTAuMzUyIDEwOS4yOCAxODcuMTkgOTkuNjM2MyAxNzkuNTc1IDkxLjU1MDJDMTcxLjI5MSA4Mi43NTM2IDE2Mi45MDEgNzQuMDUxNiAxNTQuNzg2IDY1LjEwMUMxNDQuOTE0IDU0LjIxMjEgMTQ1LjkwNyAxNy43NTkzIDE1Ni4xNTkgOC4yODY1NloiLz4KPHBhdGggaWQ9InN0cm9rZTJfMV8yNiIgZD0iTTEzNy43ODMgMTM5LjMzSDExNi4yNjhWNTIuMDE0MUMxMTUuODgxIDUxLjk5NTMgMTE1LjQ5MiA1MS45NzYyIDExNS4xMDUgNTEuOTU3NUMxMTIuMDE5IDcyLjQ3OTYgMTA4Ljg4NCA5Mi45OTQ1IDEwNS44NzMgMTEzLjUyOEMxMDQuNTYzIDEyMi40NjMgMTA0LjA0MyAxMzEuNTQ5IDEwMi4yMDEgMTQwLjM2NEMxMDAuMTQ4IDE0Mi41MyA5MS4xODk3IDE0My4xNSA4NC45MTExIDE0My40M0M3OC43ODA3IDE0My44OSA3OC44OTg1IDE0MS4wMCA3OC4zMjUyIDEzOC4wNkM3Ni4xMTI3IDEyMi42NSA3My42ODAzIDEwNS44OTcgNzAuOTc1NiA4OC40NTE2QzY5LjA1MjMgNzYuOTcyNyA2Ny40ODM4IDY2LjE3MzkgNjUuOTE1IDU1LjM3NjRDNjUuNDgxNyA1NS40MDMyIDY1LjA0NzYgNTUuNDI4NyA2NC42MTQzIDU1LjQ1NTVWMTQ3LjgwSDQzVjAuNTI3Nzc1SDc3LjQ0MDRDODEuOTE1NiAzMi4wNTY2IDg2LjM0MTUgNjMuMjQ3NiA5MC43Njg2IDk0LjQzNzlDOTEuMDEwOSA5NC40MjkxIDkxLjI1MzggOTQuNDIxMyA5MS40OTYxIDk0LjQxMjVDOTUuODQ4IDYzLjI0NDcgMTAwLjIwMiAzMi4wNzU5IDEwNC42MTcgMC40NTE2MDNIMTM3Ljc4M1YxMzkuMzNaIi8+CjxwYXRoIGlkPSJzdHJva2UzXzFfMjYiIGQ9Ik0zNzMuMTI5IDE0MC4wNEwzNDkuOTg1IDEzOC42MFYwLjUyOEgzNzMuMTI5VjE0MC4wNFoiLz4KPHBhdGggaWQ9InN0cm9rZTRfMV8yNiIgZD0iTTMwNy45MzYgMTE2LjI0TDM0MS42NCAxMTcuNjVWMTM4LjE1TDI4NC45MzggMTM2LjE0VjAuNTI4SDMwNy45MzZWMTE2LjI0WiIvPgo8cGF0aCBpZD0ic3Ryb2tlNV8xXzI2IiBkPSJNMjc2LjQ2OCAyMC45OEgyNDIuNjc2VjU3LjI1NzNIMjY4LjQ1NFY3OS4zOTVIMjQyLjQ4OFYxMzUuOTBIMjIwLjMxNVYwLjUyOEgyNzYuNDY4VjIwLjk4WiIvPgo8L2RlZnM+Cjwvc3ZnPgo=" alt="MSFLIX" class="h-8 sm:h-9 w-auto object-contain">
+        </a>
+
+        <nav aria-label="Navegação principal" class="hidden lg:flex items-center gap-gutter-lg whitespace-nowrap">
+          <a href="../samuflix-browse-hero/SamuflixBrowseHero.html" class="nav-item font-body text-title-md text-dark-on-surface/75 hover:text-dark-on-surface transition-colors duration-state-change rounded-sm px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Início</span>
+          </a>
+          <a href="../samuflix-explore/SamuflixExplore.html" class="nav-item font-body text-title-md text-dark-on-surface/75 hover:text-dark-on-surface transition-colors duration-state-change rounded-sm px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Séries</span>
+          </a>
+          <a href="../samuflix-browse-top10/SamuflixBrowseTop10.html" aria-current="page" class="nav-item font-title text-title-md text-dark-on-surface border-b-2 border-brand-red px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Filmes</span>
+          </a>
+          <a href="../samuflix-browse-hover-games/SamuflixBrowseHoverGames.html" class="nav-item font-body text-title-md text-dark-on-surface/75 hover:text-dark-on-surface transition-colors duration-state-change rounded-sm px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Novidades</span>
+          </a>
+          <a href="../samuflix-mylist-grid/SamuflixMyListGrid.html" class="nav-item font-body text-title-md text-dark-on-surface/75 hover:text-dark-on-surface transition-colors duration-state-change rounded-sm px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Minha lista</span>
+          </a>
+          <a href="../samuflix-categories/SamuflixCategories.html" class="nav-item font-body text-title-md text-dark-on-surface/75 hover:text-dark-on-surface transition-colors duration-state-change rounded-sm px-gutter-xs py-gutter-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span data-design-text-token="title-md">Idiomas</span>
+          </a>
+        </nav>
+      </div>
+
+      <!-- Right Utility Actions -->
+      <div class="flex items-center gap-gutter-sm whitespace-nowrap">
+        <a href="../samuflix-search/SamuflixSearch.html" aria-label="Pesquisar no catálogo" class="nav-item inline-flex items-center justify-center w-12 h-12 rounded-full text-dark-on-surface hover:bg-dark-surface-container-high/70 transition-colors duration-state-change focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+          <span class="material-symbols-outlined text-[26px]" aria-hidden="true">search</span>
+        </a>
+
+        <button type="button" aria-label="Notificações" class="nav-item inline-flex items-center justify-center w-12 h-12 rounded-full text-dark-on-surface hover:bg-dark-surface-container-high/70 transition-colors duration-state-change focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+          <span class="material-symbols-outlined text-[26px]" aria-hidden="true">notifications</span>
+        </button>
+
+        <a href="../samuflix-choose-profile/SamuflixChooseProfile.html" aria-label="Trocar perfil" class="nav-item inline-flex items-center gap-gutter-xs rounded-sm p-gutter-xs hover:bg-dark-surface-container-high/60 transition-colors duration-state-change focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+          <span class="w-10 h-10 rounded-sm overflow-hidden inline-flex items-center justify-center">
+            <svg viewBox="0 0 32 32" class="w-full h-full" aria-hidden="true">
+              <rect width="32" height="32" fill="#1573B8"></rect>
+              <circle cx="11" cy="12" r="1.6" fill="#FFFFFF"></circle>
+              <circle cx="21" cy="12" r="1.6" fill="#FFFFFF"></circle>
+              <path d="M10 19 C13 22.5, 19 22.5, 22 19" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" fill="none"></path>
+            </svg>
+          </span>
+          <span class="material-symbols-outlined text-[22px] text-dark-on-surface" aria-hidden="true">arrow_drop_down</span>
+        </a>
+      </div>
+    </header>
+
+    <main class="w-full px-gutter-md sm:px-gutter-xl lg:px-page-margin pb-gutter-xl pt-28 flex flex-col gap-section">
+
+      <!-- Row 1: Top 10 filmes hoje no Brasil -->
+      <section aria-labelledby="top10-movies-heading" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 id="top10-movies-heading" data-design-text-token="headline-md" class="font-headline text-headline-md text-dark-on-surface">Top 10 filmes hoje no Brasil</h2>
+          <div aria-hidden="true" class="flex items-center gap-1">
+            <span class="w-4 h-0.5 bg-dark-on-surface rounded-full"></span>
+            <span class="w-3 h-0.5 bg-dark-outline rounded-full"></span>
+          </div>
+        </div>
+
+        <div class="relative flex items-center">
+          <div class="w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-sm">
+            <!-- #1 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="10" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">1</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_1.png" alt="1. A Origem" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+                
+              </div>
+            </a>
+
+            <!-- #2 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">2</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_2.png" alt="2. Interestelar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+                
+              </div>
+            </a>
+
+            <!-- #3 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">3</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_3.png" alt="3. Avatar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+                
+              </div>
+            </a>
+
+            <!-- #4 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">4</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_4.png" alt="4. Breaking Bad" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              </div>
+            </a>
+
+            <!-- #5 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">5</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_5.png" alt="5. The Last of Us" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+                
+              </div>
+            </a>
+
+            <!-- #6 -->
+            <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+              <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+                <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">6</text>
+              </svg>
+              <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+                <img src="images/image_6.png" alt="6. Stranger Things" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+                
+              </div>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 2: Mulheres que dominam a tela -->
+      <section aria-labelledby="women-lead-heading" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 id="women-lead-heading" data-design-text-token="headline-md" class="font-headline text-headline-md text-dark-on-surface">Protagonistas que dominam a tela</h2>
+          <div aria-hidden="true" class="flex items-center gap-1">
+            <span class="w-4 h-0.5 bg-dark-on-surface rounded-full"></span>
+            <span class="w-3 h-0.5 bg-dark-outline rounded-full"></span>
+            <span class="w-3 h-0.5 bg-dark-outline rounded-full"></span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-sm">
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_7.png" alt="Fazendo a Diferença" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_5.png" alt="The Last of Us" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_6.png" alt="Stranger Things" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_8.png" alt="Catástrofe" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_3.png" alt="Avatar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_9.png" alt="Acerte as Contas" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+        </div>
+      </section>
+
+      <!-- Row 3: Top 10 séries hoje no Brasil -->
+      <section aria-labelledby="top10-series-heading" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 id="top10-series-heading" data-design-text-token="headline-md" class="font-headline text-headline-md text-dark-on-surface">Top 10 séries hoje no Brasil</h2>
+          <div aria-hidden="true" class="flex items-center gap-1">
+            <span class="w-4 h-0.5 bg-dark-on-surface rounded-full"></span>
+            <span class="w-3 h-0.5 bg-dark-outline rounded-full"></span>
+          </div>
+        </div>
+
+        <div class="w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-sm">
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="10" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">1</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_4.png" alt="1. Breaking Bad" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              
+            </div>
+          </a>
+
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">2</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_5.png" alt="2. The Last of Us" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              
+            </div>
+          </a>
+
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">3</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_6.png" alt="3. Stranger Things" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              
+            </div>
+          </a>
+
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">4</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_1.png" alt="4. A Origem" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              
+            </div>
+          </a>
+
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">5</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_2.png" alt="5. Interestelar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              
+            </div>
+          </a>
+
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative flex items-end h-44 sm:h-48 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <svg viewBox="0 0 90 140" class="w-20 h-full shrink-0 -mr-5 select-none" aria-hidden="true">
+              <text x="4" y="128" fill="#141414" stroke="#545454" stroke-width="4" font-family="Bebas Neue, sans-serif" font-size="140">6</text>
+            </svg>
+            <div class="relative flex-1 h-full rounded-sm overflow-hidden bg-dark-surface-container-low">
+              <img src="images/image_3.png" alt="6. Avatar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm bg-brand-red text-on-brand-red px-gutter-xs py-0.5 rounded-sm absolute bottom-2 left-2 right-2 text-center">Adicionado hoje</span>
+            </div>
+          </a>
+        </div>
+      </section>
+
+      <!-- Row 4: Séries aclamadas pela crítica -->
+      <section aria-labelledby="acclaimed-heading" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 id="acclaimed-heading" data-design-text-token="headline-md" class="font-headline text-headline-md text-dark-on-surface">Séries aclamadas pela crítica</h2>
+          <div aria-hidden="true" class="flex items-center gap-1">
+            <span class="w-4 h-0.5 bg-dark-on-surface rounded-full"></span>
+            <span class="w-3 h-0.5 bg-dark-outline rounded-full"></span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-sm">
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_10.png" alt="Breaking Bad" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_11.png" alt="Piloto" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_12.png" alt="Resto Cinza" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_5.png" alt="The Last of Us" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_6.png" alt="Stranger Things" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item group relative aspect-video rounded-sm overflow-hidden bg-dark-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface">
+            <img src="images/image_2.png" alt="Interestelar" class="w-full h-full object-cover transition-transform duration-state-change group-hover:scale-105">
+            <div class="absolute inset-0 bg-gradient-to-t from-dark-surface/90 via-transparent to-transparent"></div>
+            
+          </a>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      document.addEventListener('keydown', (e) => {
+        if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        const items = Array.from(document.querySelectorAll('.nav-item')).filter((el) => el.offsetParent !== null);
+        const cur = document.activeElement;
+        if (!items.includes(cur)) {
+          e.preventDefault();
+          items[0]?.focus();
+          return;
+        }
+        e.preventDefault();
+        const r = cur.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        let best = null;
+        let bestScore = Infinity;
+        items.forEach((el) => {
+          if (el === cur) return;
+          const er = el.getBoundingClientRect();
+          const dx = (er.left + er.width / 2) - cx;
+          const dy = (er.top + er.height / 2) - cy;
+          const valid =
+            (e.key === 'ArrowRight' && dx > 10) ||
+            (e.key === 'ArrowLeft' && dx < -10) ||
+            (e.key === 'ArrowDown' && dy > 10) ||
+            (e.key === 'ArrowUp' && dy < -10);
+          if (!valid) return;
+          const dist = Math.hypot(dx, dy);
+          if (dist < bestScore) { bestScore = dist; best = el; }
+        });
+        best?.focus();
+      });
+    })();
+  </script>
+
+
+<iframe data-snapdom-internal aria-hidden="true" style="position: absolute; left: -9999px; top: 0px; width: 0px; height: 0px; border: 0px; visibility: hidden; pointer-events: none;"></iframe></body></html>

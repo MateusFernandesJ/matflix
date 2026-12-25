@@ -1,0 +1,266 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark" data-qb-installed="true"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MSFLIX — Histórico</title>
+  <link rel="icon" type="image/svg+xml" href="../../images/icon-ms.svg">
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-red': '#E50914',
+        'on-brand-red': '#FFFFFF',
+        'status-new': '#46D369',
+        'light-primary': '#C11119',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#E50914',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#333333',
+        'light-on-secondary': '#FFFFFF',
+        'light-background': '#FAFAFA',
+        'light-on-background': '#141414',
+        'light-surface': '#FAFAFA',
+        'light-surface-container-low': '#F4F4F5',
+        'light-surface-container': '#ECECEF',
+        'light-surface-container-high': '#E5E5E5',
+        'light-surface-container-highest': '#DCDCDC',
+        'light-on-surface': '#141414',
+        'light-on-surface-variant': '#545454',
+        'light-outline': '#808080',
+        'light-outline-variant': '#D2D2D2',
+        'light-error': '#C11119',
+        'light-on-error': '#FFFFFF',
+        'dark-primary': '#EB3942',
+        'dark-on-primary': '#151515',
+        'dark-primary-container': '#E50914',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#E5E5E5',
+        'dark-on-secondary': '#141414',
+        'dark-background': '#141414',
+        'dark-on-background': '#FFFFFF',
+        'dark-surface': '#141414',
+        'dark-surface-container-low': '#181818',
+        'dark-surface-container': '#232323',
+        'dark-surface-container-high': '#262626',
+        'dark-surface-container-highest': '#2A2A2A',
+        'dark-on-surface': '#FFFFFF',
+        'dark-on-surface-variant': '#B3B3B3',
+        'dark-outline': '#545454',
+        'dark-outline-variant': '#333333',
+        'dark-error': '#EB3942',
+        'dark-on-error': '#151515',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '48px',
+      },
+      fontFamily: {
+        'display': ['"Bebas Neue"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['55px', { lineHeight: '60px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['36px', { lineHeight: '40px', letterSpacing: '0.25px', fontWeight: '400' }],
+        'display-tv': ['112px', { lineHeight: '116px', letterSpacing: '1px', fontWeight: '400' }],
+        'headline-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-tv-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-tv-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-tv': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['17px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-tv': ['22px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-tv': ['18px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased selection:bg-brand-red selection:text-on-brand-red">
+  <div class="min-h-[1024px] w-full bg-dark-surface flex flex-col overflow-x-hidden" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Header -->
+    
+
+    <main class="w-full px-gutter-md sm:px-gutter-xl lg:px-page-margin py-gutter-lg flex flex-col gap-gutter-xl">
+      <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-dark-on-surface">Histórico de reprodução</h1>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface-variant">Retome de onde parou ou remova itens do seu histórico recente.</p>
+        </div>
+        <button id="clear-history" type="button" class="nav-item px-gutter-md py-gutter-xs rounded-sm bg-dark-surface-container text-dark-on-surface-variant hover:text-dark-on-surface font-label text-label-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+          LIMPAR HISTÓRICO
+        </button>
+      </section>
+
+      <!-- History List -->
+      <section id="history-list" aria-label="Episódios assistidos recentemente" class="flex flex-col gap-gutter-sm pb-gutter-xl">
+        <article class="history-row flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md p-gutter-md rounded-md bg-dark-surface-container-low">
+          <a href="../samuflix-player/SamuflixPlayer.html" class="nav-item flex items-center gap-gutter-md flex-1 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <div class="relative w-40 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0">
+              <img src="images/image_1.png" alt="Piloto" class="w-full h-full object-cover">
+              <div class="absolute bottom-0 left-0 right-0 h-1 bg-dark-outline-variant"><div class="h-full w-2/5 bg-brand-red"></div></div>
+            </div>
+            <div class="flex flex-col gap-1 min-w-0">
+              <span class="font-title text-title-md text-dark-on-surface">Breaking Bad · T1:E1 — Piloto</span>
+              <span class="font-body text-label-lg text-dark-on-surface-variant">Assistido hoje</span>
+            </div>
+          </a>
+          <button type="button" aria-label="Remover do histórico" class="remove-row nav-item inline-flex items-center justify-center w-9 h-9 rounded-full bg-dark-surface-container text-dark-on-surface-variant hover:text-dark-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </article>
+
+        <article class="history-row flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md p-gutter-md rounded-md bg-dark-surface-container-low">
+          <a href="../samuflix-player/SamuflixPlayer.html" class="nav-item flex items-center gap-gutter-md flex-1 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <div class="relative w-40 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0">
+              <img src="images/image_2.png" alt="O Gato Está no Saco" class="w-full h-full object-cover">
+              <div class="absolute bottom-0 left-0 right-0 h-1 bg-dark-outline-variant"><div class="h-full w-full bg-brand-red"></div></div>
+            </div>
+            <div class="flex flex-col gap-1 min-w-0">
+              <span class="font-title text-title-md text-dark-on-surface">Breaking Bad · T1:E2 — O Gato Está no Saco</span>
+              <span class="font-body text-label-lg text-dark-on-surface-variant">Assistido ontem</span>
+            </div>
+          </a>
+          <button type="button" aria-label="Remover do histórico" class="remove-row nav-item inline-flex items-center justify-center w-9 h-9 rounded-full bg-dark-surface-container text-dark-on-surface-variant hover:text-dark-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </article>
+
+        <article class="history-row flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md p-gutter-md rounded-md bg-dark-surface-container-low">
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item flex items-center gap-gutter-md flex-1 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <div class="relative w-40 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0">
+              <img src="images/image_3.png" alt="E o Saco no Rio" class="w-full h-full object-cover">
+              <div class="absolute bottom-0 left-0 right-0 h-1 bg-dark-outline-variant"><div class="h-full w-3/4 bg-brand-red"></div></div>
+            </div>
+            <div class="flex flex-col gap-1 min-w-0">
+              <span class="font-title text-title-md text-dark-on-surface">The Last of Us · T1:E3 — Por Muito Tempo</span>
+              <span class="font-body text-label-lg text-dark-on-surface-variant">Assistido há 3 dias</span>
+            </div>
+          </a>
+          <button type="button" aria-label="Remover do histórico" class="remove-row nav-item inline-flex items-center justify-center w-9 h-9 rounded-full bg-dark-surface-container text-dark-on-surface-variant hover:text-dark-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </article>
+
+        <article class="history-row flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md p-gutter-md rounded-md bg-dark-surface-container-low">
+          <a href="../samuflix-detail/SamuflixDetail.html" class="nav-item flex items-center gap-gutter-md flex-1 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-dark-on-surface rounded-sm">
+            <div class="relative w-40 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0">
+              <img src="images/image_4.png" alt="Interestelar" class="w-full h-full object-cover">
+              <div class="absolute bottom-0 left-0 right-0 h-1 bg-dark-outline-variant"><div class="h-full w-full bg-brand-red"></div></div>
+            </div>
+            <div class="flex flex-col gap-1 min-w-0">
+              <span class="font-title text-title-md text-dark-on-surface">Interestelar</span>
+              <span class="font-body text-label-lg text-dark-on-surface-variant">Assistido na semana passada </span>
+            </div>
+          </a>
+          <button type="button" aria-label="Remover do histórico" class="remove-row nav-item inline-flex items-center justify-center w-9 h-9 rounded-full bg-dark-surface-container text-dark-on-surface-variant hover:text-dark-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const list = document.getElementById('history-list');
+      document.querySelectorAll('.remove-row').forEach((btn) => {
+        btn.addEventListener('click', () => btn.closest('.history-row').remove());
+      });
+      document.getElementById('clear-history')?.addEventListener('click', () => {
+        list.innerHTML = '<p class="font-body text-body-md text-dark-on-surface-variant py-gutter-xl">Seu histórico de reprodução está vazio.</p>';
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          document.querySelector('a[href="../samuflix-catalog-netflix/SamuflixCatalogNetflix.html"]')?.click();
+          return;
+        }
+        if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        const items = Array.from(document.querySelectorAll('.nav-item')).filter((el) => el.offsetParent !== null);
+        const cur = document.activeElement;
+        if (!items.includes(cur)) {
+          e.preventDefault();
+          items[0]?.focus();
+          return;
+        }
+        e.preventDefault();
+        const r = cur.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        let best = null;
+        let bestScore = Infinity;
+        items.forEach((el) => {
+          if (el === cur) return;
+          const er = el.getBoundingClientRect();
+          const dx = (er.left + er.width / 2) - cx;
+          const dy = (er.top + er.height / 2) - cy;
+          const valid =
+            (e.key === 'ArrowRight' && dx > 10) ||
+            (e.key === 'ArrowLeft' && dx < -10) ||
+            (e.key === 'ArrowDown' && dy > 10) ||
+            (e.key === 'ArrowUp' && dy < -10);
+          if (!valid) return;
+          const dist = Math.hypot(dx, dy);
+          if (dist < bestScore) { bestScore = dist; best = el; }
+        });
+        best?.focus();
+      });
+    })();
+  </script>
+
+
+</body></html>
