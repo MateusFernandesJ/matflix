@@ -67,10 +67,19 @@ function Navbar(props: {
   const [progress, setProgress] = createSignal(0);
 
   onMount(() => {
-    const onScroll = () => setProgress(Math.min(1, Math.max(0, window.scrollY / 80)));
+    const onScroll = () => {
+      // 0 at the top of the page, 1 when the hero is fully scrolled past: the navbar goes black linearly.
+      const hero = document.querySelector<HTMLElement>(".ch-hero");
+      const heroHeight = hero?.offsetHeight ?? window.innerHeight;
+      setProgress(heroHeight > 0 ? Math.min(1, Math.max(0, window.scrollY / heroHeight)) : 0);
+    };
     window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
     onScroll();
-    onCleanup(() => window.removeEventListener("scroll", onScroll));
+    onCleanup(() => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    });
   });
 
   return (

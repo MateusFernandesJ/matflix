@@ -13,8 +13,8 @@
   right: 0;
   z-index: 50;
   width: 100%;
+  /* Linear with scroll: 0 at the top, 1 when the hero is scrolled past. No CSS transition so it never lags. */
   background-color: rgba(0, 0, 0, var(--ch-nav-progress, 0));
-  transition: background-color 300ms ease;
 }
 
 /* Subtle top scrim from the hero so links stay legible at scrollY === 0. */
@@ -25,8 +25,8 @@
   z-index: 0;
   pointer-events: none;
   background: linear-gradient(to bottom, var(--ch-nav-top-scrim) 0%, var(--ch-nav-top-scrim-end) 100%);
-  opacity: calc(1 - var(--ch-nav-progress, 0));
-  transition: opacity 300ms ease;
+  /* The scrim fades out in the first ~12% of the hero scroll so only the linear black ramp remains. */
+  opacity: max(0, calc(1 - var(--ch-nav-progress, 0) * 8));
 }
 
 .ch-nav__inner {
@@ -173,7 +173,7 @@
 .ch-hero {
   position: relative;
   width: 100%;
-  min-height: 680px;
+  min-height: clamp(760px, 86vh, 940px);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -210,7 +210,7 @@
   position: relative;
   z-index: var(--z-raised);
   width: 100%;
-  padding: 112px var(--gutter-md) var(--gutter-xl);
+  padding: 160px var(--gutter-md) var(--gutter-xl);
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -252,7 +252,7 @@
 .ch-hero__title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(36px, 8.75vw, var(--fs-display-tv));
+  font-size: clamp(30px, 6.4vw, 84px);
   line-height: 1.04;
   font-weight: 400;
   letter-spacing: 1px;
