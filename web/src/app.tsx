@@ -8,6 +8,8 @@ import {
   getCacheStats,
   getSeasonEpisodes,
   loadCatalogPage,
+  loadChristmasCatalog,
+  loadChristmasHeroSlides,
   loadHomeCatalog,
   preloadImage,
   resolveCatalogTitle,
@@ -22,6 +24,9 @@ import {
   type UnifiedTitle,
   type WatchEntry,
 } from "./catalog";
+import { ChristmasShowcaseSection } from "./christmas-section";
+import { HERO_CHRISTMAS_IDS } from "./christmas";
+import { HeroSlider } from "./hero-slider";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import {
   ArrowBackIcon,
@@ -140,14 +145,17 @@ export function App() {
   // Home state
   const [home, setHome] = createSignal<HomeCatalog>({
     featured: null,
+    heroSlides: [],
     continueWatching: [],
     myList: [],
+    christmasMovies: [],
     sciFiAdventure: [],
     rows: [],
   });
   const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
   const [categoryMenuOpen, setCategoryMenuOpen] = createSignal(false);
   const [homeLoading, setHomeLoading] = createSignal(false);
+  const [christmasLoading, setChristmasLoading] = createSignal(false);
   const [homeError, setHomeError] = createSignal("");
 
   // Infinite catalog state per active tab
@@ -335,8 +343,21 @@ export function App() {
     const keys = apiKeys();
     const genreParams = { sort_by: "popularity.desc", include_adult: "false" };
     try {
-      // Phase 1: only the hero source blocks the first paint.
-      const trendingAll = await searchCatalog("", "all", keys);
+      // Phase 1: load trending fallback & primary Christmas hero in parallel so first paint already shows a Christmas classic.
+      const [trendingAll, primaryChristmasHero] = await Promise.all([
+        searchCatalog("", "all", keys),
+        resolveCatalogTitle(
+          { id: HERO_CHRISTMAS_IDS[0], mediaType: "movie" },
+          keys,
+          { includeEpisodes: false },
+        )
+          .then((item) =>
+            item && item.backdropUrl
+              ? { ...item, backdropUrl: item.backdropUrl.replace(/\/t\/p\/w(?:342|780)\//, "/t/p/w1280/") }
+              : item,
+          )
+          .catch(() => null),
+      ]);
 
       const activeWatches = watchHistory().filter((w) => !isCompletedMovie(w));
       const continueWatching: UnifiedTitle[] = activeWatches.length
@@ -351,6 +372,7 @@ export function App() {
       ].filter((r) => r.items.length > 0);
 
       const heroCandidate =
+        primaryChristmasHero ||
         trendingAll.find((t) => t.backdropUrl) ||
         continueWatching.find((t) => t.backdropUrl) ||
         trendingAll[0] ||
@@ -358,35 +380,36 @@ export function App() {
         null;
 
       // Release loading screen as soon as the first view is ready.
-      setHome({
+      setHome((prev) => ({
         featured: heroCandidate,
+        heroSlides: heroCandidate ? [heroCandidate] : prev.heroSlides,
         continueWatching,
         myList: myListEntries,
+        christmasMovies: prev.christmasMovies,
         sciFiAdventure: [],
         rows,
-      });
+      }));
       setHomeLoading(false);
       if (!catalogReady()) setCatalogReady(true);
 
-      // Enrich the hero in the background so the splash releases sooner.
-      if (heroCandidate) {
-        void resolveCatalogTitle(
-          { id: heroCandidate.id, mediaType: heroCandidate.mediaType },
-          keys,
-          { includeEpisodes: false, imageQuality: "card" },
-        )
-          .then((enriched) => {
-            if (!enriched) return;
-            setHome((prev) =>
-              prev.featured && prev.featured.id === heroCandidate.id && prev.featured.mediaType === heroCandidate.mediaType
-                ? { ...prev, featured: enriched }
-                : prev,
-            );
-          })
-          .catch(() => {
-            // Keep un-enriched candidate
-          });
-      }
+      // Editorial Christmas collection + 5-slide Christmas hero carousel (checked against catalog availability).
+      setChristmasLoading(true);
+      void loadChristmasCatalog(keys)
+        .then(async (christmasMovies) => {
+          setHome((prev) => ({ ...prev, christmasMovies }));
+          const slides = await loadChristmasHeroSlides(keys, christmasMovies, 5);
+          if (slides.length > 0) {
+            setHome((prev) => ({
+              ...prev,
+              featured: slides[0],
+              heroSlides: slides,
+            }));
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          setChristmasLoading(false);
+        });
 
       // Phase 1b: first catalog rows load after the hero and do not block its paint.
       void (async () => {
@@ -1237,7 +1260,8 @@ export function App() {
     setSearchResults([]);
     setWatchHistory([]);
     setMyList([]);
-    setHome({ featured: null, continueWatching: [], myList: [], sciFiAdventure: [], rows: [] });
+    setHome({ featured: null, heroSlides: [], continueWatching: [], myList: [], christmasMovies: [], sciFiAdventure: [], rows: [] });
+    setChristmasLoading(false);
     setView("home");
     setNavStack(["home"]);
     if (splashTimer) {
@@ -1484,32 +1508,27 @@ export function App() {
     onCleanup(() => observer.disconnect());
   });
 
-  const featured = createMemo(() => {
+  const heroSlides = createMemo<UnifiedTitle[]>(() => {
     const allRows = home().rows || [];
     const f = navFilter();
     if (f === "anime") {
-      return (
-        allRows.find((r) => r.key === "anime-series")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
+      const animeList = (allRows.find((r) => r.key === "anime-series")?.items || infiniteItems())
+        .filter((i) => i.backdropUrl || i.posterUrl)
+        .slice(0, 5);
+      if (animeList.length) return animeList;
     }
     if (f === "tv") {
-      return (
-        allRows.find((r) => r.key === "trending-series")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
+      const tvList = (allRows.find((r) => r.key === "trending-series")?.items || infiniteItems())
+        .filter((i) => i.backdropUrl || i.posterUrl)
+        .slice(0, 5);
+      if (tvList.length) return tvList;
     }
-    if (f === "movie") {
-      return (
-        allRows.find((r) => r.key === "trending-movies")?.items[0] ||
-        infiniteItems().find((i) => i.backdropUrl) ||
-        home().featured
-      );
-    }
-    return home().featured;
+    const slides = home().heroSlides;
+    if (slides.length > 0) return slides;
+    return home().featured ? [home().featured!] : [];
   });
+
+  const featured = createMemo(() => heroSlides()[0] || home().featured);
 
   const showRow = (group: "continue" | "mylist" | "scifi") => {
     const f = navFilter();
@@ -1648,231 +1667,155 @@ export function App() {
           ======================= */}
       <Show when={view() === "home"}>
         <div class="hero-wrapper">
-          <Show when={featured()?.backdropUrl || featured()?.posterUrl}>
-            {(src) => <img class="hero-bg" src={src()} alt={featured()?.title || ""} />}
-          </Show>
-          <div class="hero-scrim-v" />
-          <div class="hero-scrim-h" />
+          <div class="hero-header-overlay">
+            <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
+              <div class="topbar-left">
+                <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="MSflix">
+                  <img src="/logo.svg" alt="MSflix" class="brand-logo" />
+                </button>
+                <nav class="top-nav" aria-label="Navegação principal">
+                  <For
+                    each={[
+                      { id: "all" as NavFilter, label: "Início" },
+                      { id: "tv" as NavFilter, label: "Séries" },
+                      { id: "movie" as NavFilter, label: "Filmes" },
+                      { id: "anime" as NavFilter, label: "Animes" },
+                      { id: "mylist" as NavFilter, label: "Minha lista" },
+                    ]}
+                  >
+                    {(item) => (
+                      <button
+                        type="button"
+                        class="top-nav-link nav-item focusable"
+                        aria-pressed={navFilter() === item.id}
+                        onClick={() => setNavFilter(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    )}
+                  </For>
+                </nav>
+              </div>
 
-          <header class={`topbar ${scrolled() ? "topbar--scrolled" : ""}`}>
-            <div class="topbar-left">
-              <button type="button" class="brand-btn nav-item focusable" onClick={() => setNavFilter("all")} aria-label="MSflix">
-                <img src="/logo.svg" alt="MSflix" class="brand-logo" />
-              </button>
-              <nav class="top-nav" aria-label="Navegação principal">
-                <For
-                  each={[
-                    { id: "all" as NavFilter, label: "Início" },
-                    { id: "tv" as NavFilter, label: "Séries" },
-                    { id: "movie" as NavFilter, label: "Filmes" },
-                    { id: "anime" as NavFilter, label: "Animes" },
-                    { id: "mylist" as NavFilter, label: "Minha lista" },
-                  ]}
-                >
-                  {(item) => (
-                    <button
-                      type="button"
-                      class="top-nav-link nav-item focusable"
-                      aria-pressed={navFilter() === item.id}
-                      onClick={() => setNavFilter(item.id)}
-                    >
-                      {item.label}
-                    </button>
-                  )}
-                </For>
-              </nav>
-            </div>
-
-            <div class="topbar-actions">
-              <button
-                type="button"
-                class="icon-btn nav-item focusable"
-                aria-label="Pesquisar no catálogo"
-                onClick={openSearch}
-              >
-                <SearchIcon size={22} />
-              </button>
-
-              <button
-                type="button"
-                class="icon-btn nav-item focusable"
-                aria-label="Abrir histórico"
-                title="Histórico"
-                onClick={openHistory}
-              >
-                <ClockIcon size={22} />
-              </button>
-
-              <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
+              <div class="topbar-actions">
                 <button
                   type="button"
-                  class="profile-toggle nav-item focusable"
-                  aria-label="Perfil e preferências"
-                  aria-expanded={profileOpen()}
-                  onClick={() => setProfileOpen(!profileOpen())}
+                  class="icon-btn nav-item focusable"
+                  aria-label="Pesquisar no catálogo"
+                  onClick={openSearch}
                 >
-                  <span class="profile-avatar">{authUser()?.initial || "S"}</span>
-                  <DropDownIcon size={18} />
+                  <SearchIcon size={22} />
                 </button>
 
-                <Show when={profileOpen()}>
-                  <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
-                    <div class="profile-menu__head">
-                      <div class="profile-menu__account">
-                        <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
-                        <Show when={authUser()?.user}>
-                          <span class="profile-menu__handle">@{authUser()?.user}</span>
-                        </Show>
+                <button
+                  type="button"
+                  class="icon-btn nav-item focusable"
+                  aria-label="Abrir histórico"
+                  title="Histórico"
+                  onClick={openHistory}
+                >
+                  <ClockIcon size={22} />
+                </button>
+
+                <div class="profile-wrap" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="profile-toggle nav-item focusable"
+                    aria-label="Perfil e preferências"
+                    aria-expanded={profileOpen()}
+                    onClick={() => setProfileOpen(!profileOpen())}
+                  >
+                    <span class="profile-avatar">{authUser()?.initial || "S"}</span>
+                    <DropDownIcon size={18} />
+                  </button>
+
+                  <Show when={profileOpen()}>
+                    <div class="profile-menu" role="dialog" aria-label="Preferências rápidas">
+                      <div class="profile-menu__head">
+                        <div class="profile-menu__account">
+                          <span class="profile-menu__title">{authUser()?.name || "Conta"}</span>
+                          <Show when={authUser()?.user}>
+                            <span class="profile-menu__handle">@{authUser()?.user}</span>
+                          </Show>
+                        </div>
+                        <span class="mono-badge">4K HDR</span>
                       </div>
-                      <span class="mono-badge">4K HDR</span>
-                    </div>
-                    <label class="profile-menu__row">
-                      <span>Reprodução automática</span>
-                      <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
-                    </label>
-                    <label class="profile-menu__row">
-                      <span>Legendas em PT-BR</span>
-                      <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
-                    </label>
-                    <Show when={authUser()?.isAdmin}>
+                      <label class="profile-menu__row">
+                        <span>Reprodução automática</span>
+                        <input type="checkbox" checked={autoplay()} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+                      </label>
+                      <label class="profile-menu__row">
+                        <span>Legendas em PT-BR</span>
+                        <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
+                      </label>
+                      <Show when={authUser()?.isAdmin}>
+                        <button
+                          type="button"
+                          class="profile-menu__action focusable"
+                          onClick={openAdmin}
+                        >
+                          <SettingsIcon size={16} />
+                          <span>Painel Admin</span>
+                        </button>
+                      </Show>
                       <button
                         type="button"
                         class="profile-menu__action focusable"
-                        onClick={openAdmin}
+                        onClick={() => {
+                          setProfileOpen(false);
+                          setSettingsOpen(true);
+                        }}
                       >
                         <SettingsIcon size={16} />
-                        <span>Painel Admin</span>
+                        <span>Conta e cache</span>
                       </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="profile-menu__action focusable"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        setSettingsOpen(true);
-                      }}
-                    >
-                      <SettingsIcon size={16} />
-                      <span>Conta e cache</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="profile-menu__action profile-menu__action--danger focusable"
-                      onClick={handleLogout}
-                    >
-                      <LogoutIcon size={16} />
-                      <span>Sair da conta</span>
-                    </button>
-                  </div>
-                </Show>
-              </div>
-            </div>
-          </header>
-
-          <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
-            <For
-              each={[
-                { id: "all" as NavFilter, label: "Início" },
-                { id: "tv" as NavFilter, label: "Séries" },
-                { id: "movie" as NavFilter, label: "Filmes" },
-                { id: "anime" as NavFilter, label: "Animes" },
-                { id: "mylist" as NavFilter, label: "Minha lista" },
-              ]}
-            >
-              {(item) => (
-                <button
-                  type="button"
-                  class="chip focusable"
-                  aria-pressed={navFilter() === item.id}
-                  onClick={() => setNavFilter(item.id)}
-                >
-                  {item.label}
-                </button>
-              )}
-            </For>
-          </nav>
-
-          <div class="hero-content">
-            <Show
-              when={featured()}
-              fallback={
-                <div class="hero-info">
-                  <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
-                    <span>MSflix</span>
-                  </div>
-                  <h1 class="hero-title">{homeLoading() ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
-                  <p class="hero-overview">
-                    {homeError() || "Conectado a TMDB, Fanart.tv, OMDb e TVMaze com cache local e player sem perda."}
-                  </p>
-                  <Show when={!hasTmdb() || homeError()}>
-                    <div class="hero-actions">
-                      <button type="button" class="btn btn--red focusable" onClick={() => refreshHome()}>
-                        <SettingsIcon size={18} />
-                        <span>Tentar novamente</span>
+                      <button
+                        type="button"
+                        class="profile-menu__action profile-menu__action--danger focusable"
+                        onClick={handleLogout}
+                      >
+                        <LogoutIcon size={16} />
+                        <span>Sair da conta</span>
                       </button>
                     </div>
                   </Show>
                 </div>
-              }
-            >
-              {(hero) => (
-                <div class="hero-info">
-                  <div class="hero-badge">
-                    <img src="/icon.svg" alt="" />
-                    <span>{hero().mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
-                    <Show when={hero().imdbRating}>
-                      <span class="hero-badge__rating">★ {hero().imdbRating}</span>
-                    </Show>
-                  </div>
+              </div>
+            </header>
 
-                  <Show
-                    when={hero().logoUrl}
-                    fallback={<h1 class="hero-title">{hero().title}</h1>}
+            <nav class="mobile-nav no-scrollbar" aria-label="Filtros mobile">
+              <For
+                each={[
+                  { id: "all" as NavFilter, label: "Início" },
+                  { id: "tv" as NavFilter, label: "Séries" },
+                  { id: "movie" as NavFilter, label: "Filmes" },
+                  { id: "anime" as NavFilter, label: "Animes" },
+                  { id: "mylist" as NavFilter, label: "Minha lista" },
+                ]}
+              >
+                {(item) => (
+                  <button
+                    type="button"
+                    class="chip focusable"
+                    aria-pressed={navFilter() === item.id}
+                    onClick={() => setNavFilter(item.id)}
                   >
-                    {(logo) => <img class="hero-logo" src={logo()} alt={hero().title} />}
-                  </Show>
-
-                  <div class="hero-meta">
-                    <span>{hero().mediaType === "tv" ? "Série" : "Filme"}</span>
-                    <span class="hero-meta__sep">•</span>
-                    <Show when={hero().genres.length > 0}>
-                      <span>{hero().genres.slice(0, 2).join(" • ")}</span>
-                      <span class="hero-meta__sep">•</span>
-                    </Show>
-                    <span>{hero().year}</span>
-                    <Show when={hero().runtimeLabel && hero().runtimeLabel !== "N/D"}>
-                      <span class="hero-meta__sep">•</span>
-                      <span>{hero().runtimeLabel}</span>
-                    </Show>
-                  </div>
-
-                  <p class="hero-overview">{hero().overview || "Sinopse não disponível."}</p>
-
-                  <div class="hero-actions">
-                    <button
-                      type="button"
-                      class="btn btn--primary nav-item focusable"
-                      aria-label={`Assistir ${hero().title}`}
-                      onClick={(event) => activateTitle(event, hero(), true)}
-                    >
-                      <PlayIcon size={22} />
-                      <span>Assistir</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn--secondary nav-item focusable"
-                      aria-label={`Mais informações sobre ${hero().title}`}
-                      onClick={(event) => activateTitle(event, hero())}
-                    >
-                      <InfoIcon size={20} />
-                      <span>Mais informações</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </Show>
+                    {item.label}
+                  </button>
+                )}
+              </For>
+            </nav>
           </div>
+
+          <HeroSlider
+            slides={heroSlides()}
+            homeLoading={homeLoading()}
+            homeError={homeError()}
+            hasTmdb={hasTmdb()}
+            onRetry={() => refreshHome()}
+            onWatch={(event, item) => activateTitle(event, item, true)}
+            onOpenInfo={(event, item) => activateTitle(event, item)}
+          />
         </div>
 
         <main class="catalog-main">
@@ -1986,6 +1929,16 @@ export function App() {
                 </div>
               </Show>
             </section>
+          </Show>
+
+          {/* Row 3: Melhores Filmes de Natal (integrated from Figma HTML reference) */}
+          <Show when={(navFilter() === "all" || navFilter() === "movie") && (christmasLoading() || filterByNav(home().christmasMovies).length > 0)}>
+            <ChristmasShowcaseSection
+              items={filterByNav(home().christmasMovies)}
+              loading={christmasLoading()}
+              tmdbToken={settings().tmdbToken}
+              onOpen={(item) => openDetail(item)}
+            />
           </Show>
 
           {/* Category filter dropdown */}

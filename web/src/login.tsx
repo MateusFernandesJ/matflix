@@ -103,7 +103,7 @@ export function LoginScreen(props: LoginScreenProps) {
 
       <header class="login-header">
         <div class="login-header__inner">
-          <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="153" />
+          <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="199" />
         </div>
       </header>
 
@@ -203,7 +203,7 @@ export function LoginScreen(props: LoginScreenProps) {
 
       <Show when={submitting()}>
         <div class="login-loading" role="status" aria-live="polite" aria-label="Entrando">
-          <img src="/logo.svg" alt="MSflix" class="login-loading__logo" width="500" height="153" />
+          <img src="/logo.svg" alt="MSflix" class="login-loading__logo" width="500" height="199" />
           <span class="player-spinner player-spinner--lg" aria-hidden="true" />
         </div>
       </Show>

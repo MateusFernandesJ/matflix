@@ -21,7 +21,7 @@ export function NotFoundPage(props: NotFoundPageProps) {
             onClick={props.onGoHome}
             aria-label="Voltar ao MSflix"
           >
-            <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="153" />
+            <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" width="500" height="199" />
           </button>
         </div>
       </header>
