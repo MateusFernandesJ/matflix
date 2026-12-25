@@ -126,4 +126,32 @@
   --reel-lens-b: #0b0b0c;
   --reel-cut: #060607;
   --reel-sweep-fade: rgba(229, 9, 20, 0);
+
+  /* Catalog home (Stitch: Início + Top 10 e Coleções) */
+  --ch-nav-top-scrim: rgba(0, 0, 0, 0.7);
+  --ch-nav-top-scrim-end: rgba(0, 0, 0, 0);
+  --ch-scrim-v-top: rgba(20, 20, 20, 0.85);
+  --ch-scrim-h-start: rgba(20, 20, 20, 0.95);
+  --ch-scrim-h-mid: rgba(20, 20, 20, 0.55);
+  --ch-card-scrim: rgba(20, 20, 20, 0.9);
+  --ch-avatar-blue: #1573b8;
+  --ch-profile-hover: rgba(38, 38, 38, 0.6);
+  --ch-nav-icon-hover: rgba(38, 38, 38, 0.7);
+
+  /* Type scale used by the catalog home (DESIGN.md) */
+  --fs-display-tv: 112px;
+  --fs-headline-tv-lg: 36px;
+  --fs-headline-md: 22px;
+  --fs-title-tv: 24px;
+  --fs-title-md: 16px;
+  --fs-body-tv: 22px;
+  --fs-body-md: 14px;
+  --fs-label-sm: 12px;
+  --lh-headline-tv-lg: 44px;
+  --lh-headline-md: 28px;
+  --lh-title-tv: 30px;
+  --lh-title-md: 22px;
+  --lh-body-tv: 30px;
+  --lh-body-md: 20px;
+  --lh-label-sm: 16px;
 }
