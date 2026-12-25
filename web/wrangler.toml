@@ -22,3 +22,17 @@ binding = "DB"
 database_name = "matflix-auth"
 migrations_dir = "migrations"
 database_id = "73b636df-614b-45b6-bf35-14aa81ff07ea"
+
+[previews.vars]
+AUTH_DISPLAY_NAME = "Mateus"
+AUTH_USER = "mateus"
+FENIX_BASE = "https://api.ascenda.digital"
+TRAILER_BASE = "https://api.ascenda.digital"
+
+[[previews.kv_namespaces]]
+binding = "AUTH_KV"
+id = "dc50881fd32840178a1b62b5d579125b"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_id = "73b636df-614b-45b6-bf35-14aa81ff07ea"

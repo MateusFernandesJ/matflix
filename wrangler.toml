@@ -1,3 +1,17 @@
 name = "matflix"
 compatibility_date = "2026-12-20"
 assets = { directory = "./web/dist", not_found_handling = "single-page-application" }
+
+[previews.vars]
+AUTH_DISPLAY_NAME = "Mateus"
+AUTH_USER = "mateus"
+FENIX_BASE = "https://api.ascenda.digital"
+TRAILER_BASE = "https://api.ascenda.digital"
+
+[[previews.kv_namespaces]]
+binding = "AUTH_KV"
+id = "dc50881fd32840178a1b62b5d579125b"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_id = "73b636df-614b-45b6-bf35-14aa81ff07ea"
