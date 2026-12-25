@@ -10,7 +10,8 @@ pode atingir Production.
 - Branch: `preview`
 - Root directory: `web`
 - Build command: `pnpm install --frozen-lockfile && pnpm build`
-- Deploy command: `npx wrangler deploy`
+- Preview command: `npx wrangler preview`
+- Production deploy command: `npx wrangler deploy` (não usar na branch `preview`)
 - Backend Rust: não publicar nesta branch; o frontend usa o backend já existente
   em `https://api.ascenda.digital`.
 
