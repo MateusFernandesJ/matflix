@@ -13,6 +13,12 @@ import {
 import type { UnifiedEpisode } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
 import {
+  planStreamTransition,
+  sanitizeResumeSeconds,
+  type PlaybackStartMode,
+  type PlaybackUnitIdentity,
+} from "./playback-state";
+import {
   CACHE_LOOKUP_TIMEOUT_MS,
   DEFAULT_CLIP_DURATION_SECONDS,
   buildResumeStorageKey,
@@ -62,6 +68,9 @@ type Props = {
   seasonNumber?: number;
   malId?: number | null;
   cacheContext?: CacheContext;
+  startMode?: PlaybackStartMode;
+  resumePositionSeconds?: number | null;
+  switchingEpisode?: boolean;
   onSelectStream?: (stream: Stream) => void;
   onSelectEpisode?: (episode: UnifiedEpisode) => void;
   onProgress?: (ratio: number) => void;
@@ -152,10 +161,15 @@ export function Player(props: Props) {
   let barPlayBtn!: HTMLButtonElement;
   let hlsInstance: HlsType | null = null;
   let attachSeq = 0;
+  let playbackSeq = 0;
   let hideTimer: number | undefined;
+  let endTransitionTimer: number | undefined;
   let retries = 0;
   let pendingResume: number | null = null;
-  let loadedSource = "";
+  let loadedStreamIdentity = "";
+  let loadedUnit: PlaybackUnitIdentity | null = null;
+  let loadedStreamRef: Stream | null = null;
+  let isSourceResetting = false;
   let isScrubbing = false;
   let isVolDragging = false;
   let pinchStartDist = 0;
@@ -347,35 +361,62 @@ export function Player(props: Props) {
     }
   };
 
-  const resumeKeyFor = (stream: Stream) =>
+  const currentUnitIdentity = (): PlaybackUnitIdentity => ({
+    mediaType: props.cacheContext?.mediaType ?? "movie",
+    id: props.cacheContext?.id ?? 0,
+    season: props.seasonNumber ?? props.cacheContext?.season ?? 0,
+    episode: props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
+  });
+
+  const resumeKeyFor = (stream: Stream, unit: PlaybackUnitIdentity = currentUnitIdentity()) =>
     buildResumeStorageKey({
       user: props.user,
-      mediaType: props.cacheContext?.mediaType ?? "movie",
-      id: props.cacheContext?.id ?? 0,
-      season: props.seasonNumber ?? props.cacheContext?.season ?? 0,
-      episode: props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
+      mediaType: unit.mediaType,
+      id: unit.id,
+      season: unit.season,
+      episode: unit.episode,
       streamId: streamKeyFor(stream),
     });
 
   const saveLocalPosition = () => {
-    if (!video || !Number.isFinite(video.currentTime)) return;
+    if (!video || !Number.isFinite(video.currentTime) || isSourceResetting || video.ended) return;
+    const stream = loadedStreamRef ?? props.stream;
+    const unit = loadedUnit ?? currentUnitIdentity();
     const t = video.currentTime;
     try {
-      localStorage.setItem(resumeKeyFor(props.stream), String(t));
+      localStorage.setItem(resumeKeyFor(stream, unit), String(t));
     } catch {
       // Ignore storage quota errors
     }
     lastSaveAt = Date.now();
   };
 
+  const clearSavedPosition = (stream: Stream, unit: PlaybackUnitIdentity) => {
+    try {
+      localStorage.removeItem(resumeKeyFor(stream, unit));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const triggerExitSaveAndFill = (sendCacheFill: boolean) => {
-    const pos = video && Number.isFinite(video.currentTime) ? video.currentTime : current();
-    const dur = maxDuration();
-    if (Number.isFinite(pos) && pos >= 0) {
-      try {
-        localStorage.setItem(resumeKeyFor(props.stream), String(pos));
-      } catch {
-        // Ignore storage quota errors
+    const stream = loadedStreamRef ?? props.stream;
+    const unit = loadedUnit ?? currentUnitIdentity();
+    const pos = isSourceResetting
+      ? 0
+      : video && Number.isFinite(video.currentTime)
+        ? video.currentTime
+        : current();
+    const dur = isSourceResetting ? 0 : maxDuration();
+    if (Number.isFinite(pos) && pos >= 0 && !isSourceResetting) {
+      if (video?.ended || (dur > 0 && pos >= dur - 5)) {
+        clearSavedPosition(stream, unit);
+      } else {
+        try {
+          localStorage.setItem(resumeKeyFor(stream, unit), String(pos));
+        } catch {
+          // Ignore storage quota errors
+        }
       }
       lastSaveAt = Date.now();
       const progress = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
@@ -384,16 +425,17 @@ export function Player(props: Props) {
         positionSeconds: pos,
         durationSeconds: dur,
         progress,
-        season: props.seasonNumber ?? props.cacheContext?.season ?? 0,
-        episode: props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
-        stream: props.stream,
+        season: unit.season,
+        episode: unit.episode,
+        stream,
       });
     }
     if (
       !sendCacheFill ||
-      isHlsStream(props.stream) ||
+      isSourceResetting ||
+      isHlsStream(stream) ||
       !isCacheEnabled() ||
-      !cacheTokenFor(props.stream) ||
+      !cacheTokenFor(stream) ||
       !Number.isFinite(pos) ||
       pos < 1 ||
       !Number.isFinite(dur) ||
@@ -401,12 +443,12 @@ export function Player(props: Props) {
     ) {
       return;
     }
-    const exitKey = `${props.stream.token}:${Math.round(pos)}`;
+    const exitKey = `${stream.token}:${Math.round(pos)}`;
     const now = Date.now();
     if (exitKey === lastExitFillKey && now - lastExitFillAt < 2500) return;
     lastExitFillKey = exitKey;
     lastExitFillAt = now;
-    void requestCacheFill(props.settings, props.stream, {
+    void requestCacheFill(props.settings, stream, {
       positionSeconds: pos,
       durationSeconds: dur,
       clipDurationSeconds: DEFAULT_CLIP_DURATION_SECONDS,
@@ -627,8 +669,89 @@ export function Player(props: Props) {
     scheduleHide();
   };
 
-  const attachVideoSource = async (source: string) => {
+  const requestEpisodeSwitch = (ep: UnifiedEpisode) => {
+    if (!props.onSelectEpisode) return;
+    window.clearTimeout(endTransitionTimer);
+    endTransitionTimer = undefined;
+    resetPlaybackIntent();
+    if (video && !video.paused) {
+      try {
+        video.pause();
+      } catch {
+        // ignore
+      }
+    }
+    setBuffering(true);
+    setEndingSoon(false);
+    props.onSelectEpisode(ep);
+  };
+
+  const applyPendingResume = () => {
+    if (!video) return;
+    const d = maxDuration();
+    if (pendingResume === null) {
+      if (isSourceResetting) {
+        isSourceResetting = false;
+        if (video.currentTime > 0.25) {
+          try {
+            video.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+        setCurrent(0);
+      }
+      return;
+    }
+    if (!d || !Number.isFinite(d) || d <= 0) {
+      return;
+    }
+    const target = sanitizeResumeSeconds(pendingResume, d);
+    pendingResume = null;
+    isSourceResetting = false;
+    if (target !== null) {
+      try {
+        video.currentTime = target;
+      } catch {
+        // ignore
+      }
+      setCurrent(target);
+    } else {
+      if (video.currentTime > 0.25) {
+        try {
+          video.currentTime = 0;
+        } catch {
+          // ignore
+        }
+      }
+      setCurrent(0);
+    }
+  };
+
+  const resetVideoElementForTransition = () => {
+    attachSeq += 1;
+    if (hlsInstance) {
+      hlsInstance.destroy();
+      hlsInstance = null;
+    }
+    if (!video) return;
+    try {
+      video.pause();
+    } catch {
+      // ignore
+    }
+    video.removeAttribute("src");
+    video.load();
+    try {
+      video.currentTime = 0;
+    } catch {
+      // ignore
+    }
+  };
+
+  const attachVideoSource = async (source: string, seqOverride?: number) => {
     const seq = ++attachSeq;
+    const expectedPlayback = seqOverride ?? playbackSeq;
     if (hlsInstance) {
       hlsInstance.destroy();
       hlsInstance = null;
@@ -641,7 +764,7 @@ export function Player(props: Props) {
       try {
         // hls.js é carregado sob demanda: só entra no bundle quando o stream é HLS.
         const { default: Hls } = await import("hls.js");
-        if (seq !== attachSeq || !video) return;
+        if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing || !video) return;
         if (Hls.isSupported()) {
           const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
           hlsInstance = hls;
@@ -651,9 +774,11 @@ export function Player(props: Props) {
           // immediately after attachMedia can be rejected before the manifest is
           // ready, leaving anime playback stuck on the player screen.
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing) return;
             playVideo();
           });
           hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing) return;
             if (data.fatal) {
               if (retries < 3) retryPlayback(false);
               else {
@@ -668,10 +793,11 @@ export function Player(props: Props) {
       } catch {
         // Falha ao carregar hls.js: cai para o src direto abaixo.
       }
-      if (seq !== attachSeq || !video) return;
+      if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing || !video) return;
     }
     video.src = source;
     video.load();
+    playVideo();
   };
 
   const retryPlayback = (manual = false) => {
@@ -679,12 +805,11 @@ export function Player(props: Props) {
     if (manual) retries = 0;
     retries += 1;
     const cur = video.currentTime > 1 ? video.currentTime : current();
-    if (cur > 1) pendingResume = cur;
+    if (cur > 1 && !isSourceResetting) pendingResume = cur;
     setErrorMsg("");
     setBuffering(true);
     usingCacheSource = false;
-    attachVideoSource(streamUrl(props.settings, props.stream, false));
-    video.play().catch(() => undefined);
+    void attachVideoSource(streamUrl(props.settings, props.stream, false), playbackSeq);
   };
 
   const resetCacheState = () => {
@@ -695,22 +820,18 @@ export function Player(props: Props) {
     setCacheStatus("off");
   };
 
-  const beginPlaybackForStream = (stream: Stream) => {
+  const beginPlaybackForStream = (stream: Stream, seq: number) => {
     resetCacheState();
     const startWithUrl = (url: string, fromCache: boolean) => {
+      if (seq !== playbackSeq || isClosing || !video) return;
       usingCacheSource = fromCache;
-      loadedSource = url;
-      attachVideoSource(url);
       untrack(() => {
         video.playbackRate = speed();
         video.defaultPlaybackRate = speed();
         video.volume = volume();
         video.muted = muted();
       });
-      video.play().catch(() => {
-        setBuffering(false);
-        setPlaying(false);
-      });
+      void attachVideoSource(url, seq);
     };
 
     const token = cacheTokenFor(stream);
@@ -725,7 +846,7 @@ export function Player(props: Props) {
     const timer = window.setTimeout(() => controller.abort(), CACHE_LOOKUP_TIMEOUT_MS);
     void fetchCacheAvailability(props.settings, stream, { signal: controller.signal }).then((avail) => {
       window.clearTimeout(timer);
-      if (cacheLookupAbort !== controller || isClosing) return;
+      if (cacheLookupAbort !== controller || seq !== playbackSeq || isClosing) return;
       const chosen = selectPlaybackSource(props.settings, stream, avail, cacheFailed);
       if (chosen.mode === "cache") {
         setCacheStatus(avail?.fully_cached ? "hit" : "partial");
@@ -784,38 +905,90 @@ export function Player(props: Props) {
     ),
   );
 
-  // Reload video when the active stream changes.
+  // Reload video when the active stream or playback unit changes.
   createEffect(
     on(
-      () => [props.stream.token, props.stream.playback_url, props.stream.cache_playback_url ?? ""] as const,
-      ([token, playbackUrl]) => {
+      () => [
+        props.stream.token,
+        props.stream.playback_url,
+        props.stream.cache_playback_url ?? "",
+        props.cacheContext?.mediaType ?? "movie",
+        props.cacheContext?.id ?? 0,
+        props.seasonNumber ?? props.cacheContext?.season ?? 0,
+        props.currentEpisodeNumber ?? props.cacheContext?.episode ?? 0,
+      ] as const,
+      ([token, playbackUrl, , mediaType, id, season, episode]) => {
         if (!video) return;
         const streamIdentity = `${token}:${playbackUrl}`;
-        if (streamIdentity === loadedSource) return;
-        const isQualitySwitch = loadedSource !== "" && current() > 2;
-        const preserveTime = isQualitySwitch ? current() : null;
+        const nextUnit: PlaybackUnitIdentity = { mediaType, id, season, episode };
+        const sameUnit =
+          loadedUnit !== null &&
+          loadedUnit.mediaType === nextUnit.mediaType &&
+          loadedUnit.id === nextUnit.id &&
+          loadedUnit.season === nextUnit.season &&
+          loadedUnit.episode === nextUnit.episode;
+        if (sameUnit && streamIdentity === loadedStreamIdentity) return;
+
+        window.clearTimeout(endTransitionTimer);
+        endTransitionTimer = undefined;
+
+        let savedPositionSeconds: number | null = null;
+        try {
+          const rawSaved = Number(localStorage.getItem(resumeKeyFor(props.stream, nextUnit)) || "0");
+          if (Number.isFinite(rawSaved) && rawSaved > 5) {
+            savedPositionSeconds = rawSaved;
+          } else if (
+            typeof props.resumePositionSeconds === "number" &&
+            Number.isFinite(props.resumePositionSeconds) &&
+            props.resumePositionSeconds > 5
+          ) {
+            savedPositionSeconds = props.resumePositionSeconds;
+          }
+        } catch {
+          savedPositionSeconds =
+            typeof props.resumePositionSeconds === "number" &&
+            Number.isFinite(props.resumePositionSeconds) &&
+            props.resumePositionSeconds > 5
+              ? props.resumePositionSeconds
+              : null;
+        }
+
+        const startMode: PlaybackStartMode = props.startMode ?? "resume";
+        const plan = planStreamTransition({
+          prevUnit: loadedUnit,
+          nextUnit,
+          prevStreamIdentity: loadedStreamIdentity,
+          nextStreamIdentity: streamIdentity,
+          currentSeconds: untrack(() => current()),
+          startMode,
+          savedPositionSeconds,
+        });
+
+        loadedUnit = nextUnit;
+        loadedStreamIdentity = streamIdentity;
+        loadedStreamRef = props.stream;
+        const seq = ++playbackSeq;
         retries = 0;
         lastExitFillKey = "";
         setErrorMsg("");
         setBuffering(true);
+        setPlaying(false);
         setEndingSoon(false);
         setEndTransition(null);
+        resetPlaybackIntent();
 
-        if (preserveTime !== null) {
-          pendingResume = preserveTime;
-        } else {
+        pendingResume = plan.pendingResumeSeconds;
+        if (plan.kind !== "quality_switch") {
+          isSourceResetting = true;
           setCurrent(0);
           setDuration(0);
           setBuffered(0);
-          try {
-            const saved = Number(localStorage.getItem(resumeKeyFor(props.stream)) || "0");
-            pendingResume = Number.isFinite(saved) && saved > 5 ? saved : null;
-          } catch {
-            pendingResume = null;
-          }
+          resetVideoElementForTransition();
+        } else {
+          isSourceResetting = false;
         }
 
-        beginPlaybackForStream(props.stream);
+        beginPlaybackForStream(props.stream, seq);
       },
     ),
   );
@@ -983,6 +1156,7 @@ export function Player(props: Props) {
         hlsInstance = null;
       }
       window.clearTimeout(hideTimer);
+      window.clearTimeout(endTransitionTimer);
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("webkitfullscreenchange", onFsChange);
       window.removeEventListener("keydown", onKeyDown, true);
@@ -1073,25 +1247,34 @@ export function Player(props: Props) {
         }}
         onPause={() => {
           setPlaying(false);
-          saveLocalPosition();
+          if (!isSourceResetting) {
+            saveLocalPosition();
+          }
           if (!isClosing) {
             scheduleHide();
           }
         }}
         onEnded={() => {
+          if (isSourceResetting || isClosing) return;
           setPlaying(false);
-          saveLocalPosition();
+          const stream = loadedStreamRef ?? props.stream;
+          const unit = loadedUnit ?? currentUnitIdentity();
+          clearSavedPosition(stream, unit);
           triggerExitSaveAndFill(false);
           const next = nextEpisode();
           if (next && props.onSelectEpisode) {
             setEndTransition("episode");
-            window.setTimeout(() => {
-              if (!isClosing) props.onSelectEpisode?.(next);
+            window.clearTimeout(endTransitionTimer);
+            endTransitionTimer = window.setTimeout(() => {
+              endTransitionTimer = undefined;
+              if (!isClosing) requestEpisodeSwitch(next);
             }, 1100);
           } else {
             alignHistoryTarget();
             setEndTransition("film");
-            window.setTimeout(() => {
+            window.clearTimeout(endTransitionTimer);
+            endTransitionTimer = window.setTimeout(() => {
+              endTransitionTimer = undefined;
               if (!isClosing) {
                 props.onFilmFinished?.();
                 props.onClose();
@@ -1100,7 +1283,7 @@ export function Player(props: Props) {
           }
         }}
         onTimeUpdate={() => {
-          if (isClosing) return;
+          if (isClosing || isSourceResetting) return;
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
@@ -1113,20 +1296,20 @@ export function Player(props: Props) {
           }
         }}
         onProgress={updateBuffer}
-        onDurationChange={() => setDuration(maxDuration())}
+        onDurationChange={() => {
+          if (isSourceResetting && pendingResume === null && !video?.currentSrc) return;
+          setDuration(maxDuration());
+          applyPendingResume();
+        }}
         onLoadedMetadata={() => {
           const d = maxDuration();
           setDuration(d);
           syncTracks();
-          if (pendingResume !== null && d && pendingResume < d - 5) {
-            video.currentTime = pendingResume;
-            setCurrent(pendingResume);
-          }
-          pendingResume = null;
+          applyPendingResume();
           updateBuffer();
         }}
         onError={() => {
-          if (isClosing) return;
+          if (isClosing || isSourceResetting) return;
           if (usingCacheSource) {
             usingCacheSource = false;
             cacheFailed = true;
@@ -1136,8 +1319,7 @@ export function Player(props: Props) {
             if (cur > 1) pendingResume = cur;
             setErrorMsg("");
             setBuffering(true);
-            attachVideoSource(streamUrl(props.settings, props.stream, false));
-            video.play().catch(() => undefined);
+            void attachVideoSource(streamUrl(props.settings, props.stream, false), playbackSeq);
             return;
           }
           if (retries < 3) {
@@ -1248,11 +1430,11 @@ export function Player(props: Props) {
           </div>
         </Show>
 
-        <Show when={!errorMsg() && buffering()}>
-          <SnowflakeLoader label="Carregando vídeo" />
+        <Show when={!errorMsg() && (buffering() || props.switchingEpisode)}>
+          <SnowflakeLoader label={props.switchingEpisode ? "Carregando episódio" : "Carregando vídeo"} />
         </Show>
 
-        <Show when={!errorMsg() && !buffering()}>
+        <Show when={!errorMsg() && !buffering() && !props.switchingEpisode}>
           <button
             type="button"
             class="center-play nav-item focusable"
@@ -1432,7 +1614,7 @@ export function Player(props: Props) {
                         class="next-ep-card nav-item focusable"
                         onClick={() => {
                           setOpenPopover(null);
-                          props.onSelectEpisode?.(next());
+                          requestEpisodeSwitch(next());
                         }}
                       >
                         <Show
@@ -1478,7 +1660,7 @@ export function Player(props: Props) {
                             classList={{ "is-active": ep.episodeNumber === props.currentEpisodeNumber }}
                             onClick={() => {
                               setOpenPopover(null);
-                              props.onSelectEpisode?.(ep);
+                              requestEpisodeSwitch(ep);
                             }}
                           >
                             <span>{ep.episodeNumber} - {ep.name}</span>

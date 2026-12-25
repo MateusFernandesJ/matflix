@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
@@ -49,6 +49,7 @@ import { continueStorageKey, myListStorageKey, streamKeyFor } from "./cache-clie
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
+import type { PlaybackStartMode } from "./playback-state";
 import { contentKindFromMedia, getContentSpec, type ContentKind, type PlaybackUnit } from "./content";
 import {
   buildApiStreamsPath,
@@ -210,9 +211,14 @@ export function App() {
   const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
   const [playerStream, setPlayerStream] = createSignal<Stream | null>(null);
   const [playerItem, setPlayerItem] = createSignal<UnifiedTitle | null>(null);
+  const [playbackStartMode, setPlaybackStartMode] = createSignal<PlaybackStartMode>("resume");
+  const [resumePositionHint, setResumePositionHint] = createSignal<number | null>(null);
+  const [episodeSwitching, setEpisodeSwitching] = createSignal(false);
+  const [detailEpisodePicked, setDetailEpisodePicked] = createSignal(false);
   let closingPlayer = false;
   let detailRequestId = 0;
   let seasonRequestId = 0;
+  let episodeSwitchSeq = 0;
 
   createEffect(() => {
     const stream = activePlayer();
@@ -572,6 +578,8 @@ export function App() {
 
     // Mark that we are closing so the popstate handler does not reopen the player.
     closingPlayer = true;
+    episodeSwitchSeq += 1;
+    setEpisodeSwitching(false);
 
     // Unmount immediately instead of waiting for an asynchronous popstate.
     // This also makes the button work for a direct /watch URL with no detail
@@ -768,6 +776,9 @@ export function App() {
     opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
   ) => {
     const requestId = ++detailRequestId;
+    episodeSwitchSeq += 1;
+    setEpisodeSwitching(false);
+    setDetailEpisodePicked(false);
     setProfileOpen(false);
     setActivePlayer(null);
     setPlayerStream(null);
@@ -993,6 +1004,21 @@ export function App() {
     const kind = contentKindFromMedia(item.mediaType, item.isAnime);
     const unit = explicitUnit ?? currentUnitForItem(item, kind);
     const savedWatch = watchHistory().find((w) => sameTitle(w, item));
+    const matchesSavedUnit = Boolean(
+      savedWatch &&
+      (unit.mode !== "episodic" ||
+        (savedWatch.season === unit.season && savedWatch.episode === unit.episode)),
+    );
+    const shouldResume = !detailEpisodePicked();
+    const hintSeconds =
+      shouldResume &&
+      matchesSavedUnit &&
+      typeof savedWatch?.positionSeconds === "number" &&
+      Number.isFinite(savedWatch.positionSeconds) &&
+      savedWatch.positionSeconds > 5 &&
+      (savedWatch.progress ?? 0) < 0.95
+        ? savedWatch.positionSeconds
+        : null;
 
     setStreamsLoading(true);
     setStreamMessage("");
@@ -1001,6 +1027,8 @@ export function App() {
       const found = await fetchContentStreams(item, unit);
       setStreams(found);
       if (found.length) {
+        setPlaybackStartMode(shouldResume ? "resume" : "beginning");
+        setResumePositionHint(hintSeconds);
         openPlayer(pickPreferredStream(found, savedWatch?.streamId), {
           skipPush: opts?.skipPush,
           unit,
@@ -1023,7 +1051,7 @@ export function App() {
   const playEpisodeFromPlayer = async (ep: UnifiedEpisode) => {
     const item = detail();
     if (!item) return;
-    setSelectedEpisode(ep);
+    const reqId = ++episodeSwitchSeq;
     const kind = contentKindFromMedia(item.mediaType, item.isAnime);
     const unit: PlaybackUnit = {
       mode: "episodic",
@@ -1031,27 +1059,42 @@ export function App() {
       episode: ep.episodeNumber,
     };
     const epLabel = `T${unit.season}:E${unit.episode}`;
-    recordWatch(item, {
-      episodeLabel: epLabel,
-      progress: 0.1,
-      season: unit.season,
-      episode: ep.episodeNumber,
-    });
+    setEpisodeSwitching(true);
     const currentSt = window.history.state as HistoryState | null;
-    historyPort().replaceState(
-      historyStateForWatch(kind, item.id, unit, Boolean(currentSt?.fromDetail)),
-      buildWatchPath(kind, item.id, unit),
-    );
     try {
       const found = await fetchContentStreams(item, unit);
+      if (reqId !== episodeSwitchSeq || !activePlayer() || detail()?.id !== item.id) return;
       if (found.length) {
-        setStreams(found);
-        setActivePlayer(pickPreferredStream(found));
+        const chosenStream = pickPreferredStream(found);
+        batch(() => {
+          setSelectedEpisode(ep);
+          setDetailEpisodePicked(false);
+          setStreams(found);
+          setPlaybackStartMode("beginning");
+          setResumePositionHint(null);
+          setActivePlayer(chosenStream);
+          setEpisodeSwitching(false);
+        });
+        recordWatch(item, {
+          episodeLabel: epLabel,
+          progress: 0,
+          positionSeconds: 0,
+          season: unit.season,
+          episode: ep.episodeNumber,
+          stream: chosenStream,
+        });
+        historyPort().replaceState(
+          historyStateForWatch(kind, item.id, unit, Boolean(currentSt?.fromDetail)),
+          buildWatchPath(kind, item.id, unit),
+        );
       } else {
+        setEpisodeSwitching(false);
         setActivePlayer(null);
         setStreamMessage(`Nenhum arquivo retornado para ${epLabel}.`);
       }
     } catch (error) {
+      if (reqId !== episodeSwitchSeq) return;
+      setEpisodeSwitching(false);
       setActivePlayer(null);
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar próximo episódio.");
     }
@@ -2505,7 +2548,10 @@ export function App() {
                             type="button"
                             class="chip nav-item focusable"
                             aria-pressed={selectedSeason() === s.seasonNumber}
-                            onClick={() => loadSeason(item(), s.seasonNumber)}
+                            onClick={() => {
+                              setDetailEpisodePicked(true);
+                              void loadSeason(item(), s.seasonNumber);
+                            }}
                           >
                             {s.name || `Temporada ${s.seasonNumber}`}
                           </button>
@@ -2537,7 +2583,10 @@ export function App() {
                               type="button"
                               class="episode-card nav-item focusable"
                               aria-pressed={selectedEpisode()?.episodeNumber === ep.episodeNumber}
-                              onClick={() => setSelectedEpisode(ep)}
+                              onClick={() => {
+                                setDetailEpisodePicked(true);
+                                setSelectedEpisode(ep);
+                              }}
                             >
                               <div class="episode-frame">
                                 <Show
@@ -2627,12 +2676,16 @@ export function App() {
             season: currentPlayerItem()!.mediaType === "tv" ? selectedSeason() : undefined,
             episode: currentPlayerItem()!.mediaType === "tv" ? selectedEpisode()?.episodeNumber ?? 1 : undefined,
           }}
+          startMode={playbackStartMode()}
+          resumePositionSeconds={resumePositionHint()}
+          switchingEpisode={episodeSwitching()}
           onSelectStream={(nextStream) => setActivePlayer(nextStream)}
           onSelectEpisode={playEpisodeFromPlayer}
           onExitSave={(info) => {
             const episode = selectedEpisode();
             const item = currentPlayerItem();
             if (!item) return;
+            setDetailEpisodePicked(false);
             const epLabel = item.mediaType === "tv" && episode
               ? `T${info.season || selectedSeason()}:E${info.episode || episode.episodeNumber}`
               : undefined;
