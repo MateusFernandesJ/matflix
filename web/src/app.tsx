@@ -1,4 +1,5 @@
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import Lenis from "lenis";
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
@@ -139,8 +140,13 @@ export function App() {
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
   const [profileOpen, setProfileOpen] = createSignal(false);
-  const [scrolled, setScrolled] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [lenisInstance, setLenisInstance] = createSignal<Lenis | null>(null);
+  const [reducedMotion, setReducedMotion] = createSignal(
+    typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
   const [autoplay, setAutoplay] = createSignal(true);
   const [subtitlesPt, setSubtitlesPt] = createSignal(true);
 
@@ -580,6 +586,22 @@ export function App() {
     return { mode: "standalone" };
   };
 
+  const scrollPageTo = (target: number | HTMLElement, opts?: { immediate?: boolean }) => {
+    const instance = lenisInstance();
+    const immediate = opts?.immediate ?? reducedMotion();
+    if (instance) {
+      instance.resize();
+      instance.scrollTo(target, { immediate, force: true });
+      return;
+    }
+    const behavior: ScrollBehavior = immediate ? "auto" : "smooth";
+    if (typeof target === "number") {
+      window.scrollTo({ top: target, behavior });
+    } else {
+      target.scrollIntoView({ behavior, block: "start" });
+    }
+  };
+
   const goHome = () => {
     setActivePlayer(null);
     closeDetailStateOnly();
@@ -588,7 +610,7 @@ export function App() {
     setNavStack(["home"]);
     commitHistoryPush(historyPort(), { view: "home" }, "/");
     if (!home().featured) void refreshHome();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    scrollPageTo(0);
   };
 
   const openSubpage = (target: "mylist" | "categories" | "history", path: string) => {
@@ -598,7 +620,7 @@ export function App() {
     setView(target);
     setNavStack((prev) => (prev[prev.length - 1] === target ? prev : ([...prev, target] as View[]).slice(-10)));
     commitHistoryPush(historyPort(), { view: target }, path);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    scrollPageTo(0);
   };
 
   const openMyList = () => openSubpage("mylist", "/minha-lista");
@@ -618,8 +640,8 @@ export function App() {
     }
     const scrollToTarget = () => {
       const target = document.getElementById(anchorId);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-      else window.scrollTo({ top: 0, behavior: "smooth" });
+      if (target) scrollPageTo(target);
+      else scrollPageTo(0);
     };
     if (wasHome) scrollToTarget();
     else requestAnimationFrame(() => requestAnimationFrame(scrollToTarget));
@@ -634,7 +656,7 @@ export function App() {
   const navigateCatalogNav = (id: CatalogNavId) => {
     setProfileOpen(false);
     if (id === "home") {
-      if (view() === "home") window.scrollTo({ top: 0, behavior: "smooth" });
+      if (view() === "home") scrollPageTo(0);
       else goHome();
       return;
     }
@@ -680,7 +702,10 @@ export function App() {
     window.clearTimeout(recommendationsHighlightTimer);
     setRecommendationsHighlight(true);
     requestAnimationFrame(() => {
-      document.querySelector(".detail-recommendations")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      document.querySelector(".detail-recommendations")?.scrollIntoView({
+        behavior: reducedMotion() ? "auto" : "smooth",
+        block: "center",
+      });
     });
     recommendationsHighlightTimer = window.setTimeout(() => setRecommendationsHighlight(false), 1500);
   };
@@ -934,7 +959,7 @@ export function App() {
     setSelectedEpisode(null);
     setDetailLoading(true);
     requestAnimationFrame(() => {
-      modalBackdropEl?.scrollTo({ top: 0, behavior: "smooth" });
+      modalBackdropEl?.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
     });
     if (!autoWatch) {
       void loadDetailExtras(item);
@@ -1266,7 +1291,7 @@ export function App() {
       closeDetailStateOnly();
       setProfileOpen(false);
       setView(route.view);
-      window.scrollTo({ top: 0 });
+      scrollPageTo(0, { immediate: true });
       return;
     }
     if (route.view === "home") {
@@ -1596,9 +1621,63 @@ export function App() {
       }
       if (best) {
         best.focus({ preventScroll: false });
-        best.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+        best.scrollIntoView({
+          block: "nearest",
+          inline: "nearest",
+          behavior: reducedMotion() ? "auto" : "smooth",
+        });
       }
     };
+
+    const motionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let rafId: number | null = null;
+    let activeLenis: Lenis | null = null;
+
+    const stopLenis = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (activeLenis) {
+        activeLenis.destroy();
+        activeLenis = null;
+      }
+      setLenisInstance(null);
+    };
+
+    const startLenis = () => {
+      if (activeLenis || motionQuery?.matches) return;
+      const instance = new Lenis({
+        lerp: 0.1,
+        smoothWheel: true,
+        respectReducedMotion: true,
+        prevent: (node) =>
+          node.classList.contains("modal-backdrop") ||
+          node.classList.contains("cinema-player"),
+      });
+      activeLenis = instance;
+      setLenisInstance(instance);
+      if (detailModal() || settingsOpen() || activePlayer()) {
+        instance.stop();
+      }
+      const raf = (time: number) => {
+        activeLenis?.raf(time);
+        rafId = window.requestAnimationFrame(raf);
+      };
+      rafId = window.requestAnimationFrame(raf);
+    };
+
+    startLenis();
+
+    const onMotionChange = (event: MediaQueryListEvent) => {
+      setReducedMotion(event.matches);
+      if (event.matches) stopLenis();
+      else startLenis();
+    };
+    motionQuery?.addEventListener?.("change", onMotionChange);
 
     const onClickOutside = (event: MouseEvent) => {
       if (!profileOpen()) return;
@@ -1606,10 +1685,6 @@ export function App() {
       if (target?.closest?.(".profile-wrap")) return;
       setProfileOpen(false);
     };
-
-    const onScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", onScroll, { passive: true });
-    onScroll();
 
     // Any proxied call returning 401 (expired/invalid session) sends the user back to the login screen.
     const onUnauthorized = () => clearSessionState();
@@ -1619,13 +1694,22 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", onClickOutside);
     onCleanup(() => {
-      window.removeEventListener("scroll", onScroll);
+      motionQuery?.removeEventListener?.("change", onMotionChange);
+      stopLenis();
       window.removeEventListener("samflix:unauthorized", onUnauthorized);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("click", onClickOutside);
       window.clearTimeout(searchTimer);
     });
+  });
+
+  createEffect(() => {
+    const instance = lenisInstance();
+    const overlayOpen = Boolean(detailModal() || settingsOpen() || activePlayer());
+    if (!instance) return;
+    if (overlayOpen) instance.stop();
+    else instance.start();
   });
 
   const loadNextCatalogPage = async (reset = false) => {
@@ -2255,6 +2339,7 @@ export function App() {
               modalBackdropEl = el;
             }}
             class="modal-backdrop"
+            data-lenis-prevent
             onClick={closeDetail}
             onScroll={handleModalScroll}
           >
@@ -2682,7 +2767,7 @@ function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onC
   const [notice, setNotice] = createSignal("");
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" data-lenis-prevent onClick={props.onClose}>
       <div class="modal-card" role="dialog" aria-label="Conta e configurações" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <h2>Conta e cache</h2>
