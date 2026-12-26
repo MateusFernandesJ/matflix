@@ -464,9 +464,14 @@
 }
 
 .ch-carousel__viewport {
+  min-width: 0;
   overflow: hidden;
-  overflow: clip;
   touch-action: pan-y pinch-zoom;
+  cursor: grab;
+}
+
+.ch-carousel__viewport:active {
+  cursor: grabbing;
 }
 
 .ch-carousel__track {
@@ -494,7 +499,8 @@
 
 @media (min-width: 1024px) {
   .ch-carousel__slide {
-    flex-basis: 14.5%;
+    /* Five cards plus a visible part of the next one. */
+    flex-basis: 18%;
   }
 }
 

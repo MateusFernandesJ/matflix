@@ -2,6 +2,7 @@ import { For, Show, createEffect, createSignal, on, onCleanup, type JSX } from "
 import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
 import type { UnifiedTitle } from "./catalog";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
+import { HeroSlider } from "./hero-slider";
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon } from "./icons";
 
 export type CatalogRowSection = {
@@ -21,8 +22,11 @@ export type CatalogRowSection = {
 
 type CatalogHomeProps = {
   hero: UnifiedTitle | null;
+  heroSlides: UnifiedTitle[];
   loading: boolean;
   heroError: string;
+  hasTmdb: boolean;
+  onRetry: () => void;
   rows: CatalogRowSection[];
   profileOpen: boolean;
   profileMenu: () => JSX.Element;
@@ -409,10 +413,12 @@ export function CatalogHomePage(props: CatalogHomeProps) {
         onToggleProfile={() => props.onToggleProfile()}
       />
 
-      <Hero
-        hero={props.hero}
-        loading={props.loading}
-        error={props.heroError}
+      <HeroSlider
+        slides={props.heroSlides.length > 0 ? props.heroSlides : props.hero ? [props.hero] : []}
+        homeLoading={props.loading}
+        homeError={props.heroError}
+        hasTmdb={props.hasTmdb}
+        onRetry={() => props.onRetry()}
         onWatch={(event, item) => props.onWatch(event, item)}
         onOpenInfo={(event, item) => props.onOpenInfo(event, item)}
       />

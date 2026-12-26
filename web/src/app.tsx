@@ -232,6 +232,9 @@ export function App() {
   let seasonRequestId = 0;
   let episodeSwitchSeq = 0;
 
+  let pauseLenisRaf = () => {};
+  let resumeLenisRaf = () => {};
+
   createEffect(() => {
     const stream = activePlayer();
     const item = detail();
@@ -1636,11 +1639,31 @@ export function App() {
     let rafId: number | null = null;
     let activeLenis: Lenis | null = null;
 
-    const stopLenis = () => {
+    const stopRaf = () => {
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+    };
+
+    const startRaf = () => {
+      if (rafId !== null || !activeLenis) return;
+      const raf = (time: number) => {
+        if (!activeLenis) {
+          rafId = null;
+          return;
+        }
+        activeLenis.raf(time);
+        rafId = window.requestAnimationFrame(raf);
+      };
+      rafId = window.requestAnimationFrame(raf);
+    };
+
+    pauseLenisRaf = stopRaf;
+    resumeLenisRaf = startRaf;
+
+    const stopLenis = () => {
+      stopRaf();
       if (activeLenis) {
         activeLenis.destroy();
         activeLenis = null;
@@ -1651,6 +1674,7 @@ export function App() {
     const startLenis = () => {
       if (activeLenis || motionQuery?.matches) return;
       const instance = new Lenis({
+        autoRaf: false,
         lerp: 0.1,
         smoothWheel: true,
         respectReducedMotion: true,
@@ -1662,12 +1686,9 @@ export function App() {
       setLenisInstance(instance);
       if (detailModal() || settingsOpen() || activePlayer()) {
         instance.stop();
+      } else {
+        startRaf();
       }
-      const raf = (time: number) => {
-        activeLenis?.raf(time);
-        rafId = window.requestAnimationFrame(raf);
-      };
-      rafId = window.requestAnimationFrame(raf);
     };
 
     startLenis();
@@ -1696,6 +1717,8 @@ export function App() {
     onCleanup(() => {
       motionQuery?.removeEventListener?.("change", onMotionChange);
       stopLenis();
+      pauseLenisRaf = () => {};
+      resumeLenisRaf = () => {};
       window.removeEventListener("samflix:unauthorized", onUnauthorized);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
@@ -1708,8 +1731,13 @@ export function App() {
     const instance = lenisInstance();
     const overlayOpen = Boolean(detailModal() || settingsOpen() || activePlayer());
     if (!instance) return;
-    if (overlayOpen) instance.stop();
-    else instance.start();
+    if (overlayOpen) {
+      instance.stop();
+      pauseLenisRaf();
+    } else {
+      instance.start();
+      resumeLenisRaf();
+    }
   });
 
   const loadNextCatalogPage = async (reset = false) => {
@@ -1815,6 +1843,8 @@ export function App() {
 
   // Catalog home rows: map the loaded catalog into the Stitch sections (Início + Top 10 e Coleções).
   const catalogHomeRows = createMemo<CatalogRowSection[]>(() => {
+    const ROW_CARD_LIMIT = 12;
+    const TOP_CARD_LIMIT = 10;
     const h = home();
     const row = (key: string) => h.rows.find((r) => r.key === key)?.items ?? [];
     const catalogLoading = homeLoading() || !catalogReady();
@@ -1833,7 +1863,7 @@ export function App() {
       if (seen.has(key)) continue;
       seen.add(key);
       nextItems.push(item);
-      if (nextItems.length === 6) break;
+      if (nextItems.length === ROW_CARD_LIMIT) break;
     }
 
     const series = row("trending-series");
@@ -1855,7 +1885,7 @@ export function App() {
       {
         key: "mylist",
         title: "Minha lista",
-        items: h.myList.slice(0, 6),
+        items: h.myList.slice(0, ROW_CARD_LIMIT),
         style: "home",
         indicatorCount: 0,
         loading: catalogLoading,
@@ -1866,7 +1896,7 @@ export function App() {
       {
         key: "top-movies",
         title: "Top 10 filmes hoje no Brasil",
-        items: row("trending-movies").slice(0, 6),
+        items: row("trending-movies").slice(0, TOP_CARD_LIMIT),
         style: "collection",
         numbered: true,
         indicatorCount: 2,
@@ -1876,7 +1906,7 @@ export function App() {
       {
         key: "protagonists",
         title: "Protagonistas que dominam a tela",
-        items: (row("scifi").length > 0 ? row("scifi") : row("trending-movies")).slice(0, 6),
+        items: (row("scifi").length > 0 ? row("scifi") : row("trending-movies")).slice(0, ROW_CARD_LIMIT),
         style: "collection",
         indicatorCount: 3,
         loading: catalogLoading,
@@ -1884,7 +1914,7 @@ export function App() {
       {
         key: "top-series",
         title: "Top 10 séries hoje no Brasil",
-        items: series.slice(0, 6),
+        items: series.slice(0, TOP_CARD_LIMIT),
         style: "collection",
         numbered: true,
         indicatorCount: 2,
@@ -1894,7 +1924,7 @@ export function App() {
       {
         key: "acclaimed",
         title: "Séries aclamadas pela crítica",
-        items: (acclaimedSeries.length > 0 ? acclaimedSeries : series.slice(0, 6)),
+        items: (acclaimedSeries.length > 0 ? acclaimedSeries : series.slice(0, ROW_CARD_LIMIT)),
         style: "collection",
         indicatorCount: 2,
         loading: catalogLoading,
@@ -2098,8 +2128,11 @@ export function App() {
       <Show when={view() === "home"}>
         <CatalogHomePage
           hero={featured()}
+          heroSlides={heroSlides()}
           loading={homeLoading() || !catalogReady()}
           heroError={homeError()}
+          hasTmdb={hasTmdb()}
+          onRetry={() => void refreshHome()}
           rows={catalogHomeRows()}
           profileOpen={profileOpen()}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
