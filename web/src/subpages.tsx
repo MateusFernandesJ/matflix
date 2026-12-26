@@ -20,7 +20,7 @@ export function MyListPage(props: {
   onTop10: () => void;
 }) {
   return (
-    <main class="sp-main sp-main--list" aria-labelledby="mylist-title">
+    <main class="sp-main sp-main--list" aria-labelledby="mylist-title" aria-busy={props.loading}>
       <header class="sp-head">
         <h1 id="mylist-title" class="sp-title">
           Minha lista
@@ -30,8 +30,8 @@ export function MyListPage(props: {
       <Show
         when={props.items.length > 0 || !props.loading}
         fallback={
-          <div class="sp-grid" aria-hidden="true">
-            <For each={SKELETON_KEYS}>{() => <div class="ch-skeleton" />}</For>
+          <div class="sp-grid" role="status" aria-label="Carregando sua lista">
+            <For each={SKELETON_KEYS}>{() => <div class="ch-skeleton" aria-hidden="true" />}</For>
           </div>
         }
       >
@@ -201,14 +201,19 @@ export function HistoryPage(props: {
           </h1>
           <p class="sp-subtitle">Retome de onde parou ou remova itens do seu histórico recente.</p>
         </div>
-        <button type="button" class="sp-clear nav-item focusable" onClick={() => props.onClear()}>
+        <button
+          type="button"
+          class="sp-clear nav-item focusable"
+          disabled={props.entries.length === 0}
+          onClick={() => props.onClear()}
+        >
           LIMPAR HISTÓRICO
         </button>
       </header>
 
       <Show
         when={props.entries.length > 0}
-        fallback={<p class="sp-hist-empty">Seu histórico de reprodução está vazio.</p>}
+        fallback={<p class="sp-hist-empty" role="status">Seu histórico de reprodução está vazio.</p>}
       >
         <section class="sp-hist" aria-label="Episódios assistidos recentemente">
           <For each={props.entries}>
@@ -229,7 +234,14 @@ export function HistoryPage(props: {
                     >
                       {(src) => <img src={src()} alt="" width="320" height="180" loading="lazy" decoding="async" />}
                     </Show>
-                    <span class="sp-hist-bar" aria-hidden="true">
+                    <span
+                      class="sp-hist-bar"
+                      role="progressbar"
+                      aria-label={`Progresso de ${historyEntryTitle(entry)}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(historyProgress(entry) * 100)}
+                    >
                       <span class="sp-hist-bar__fill" style={{ width: `${Math.round(historyProgress(entry) * 100)}%` }} />
                     </span>
                   </span>
@@ -241,7 +253,7 @@ export function HistoryPage(props: {
                 <button
                   type="button"
                   class="sp-hist-remove nav-item focusable"
-                  aria-label="Remover do histórico"
+                  aria-label={`Remover ${historyEntryTitle(entry)} do histórico`}
                   onClick={() => props.onRemove(entry)}
                 >
                   <CloseIcon size={18} />

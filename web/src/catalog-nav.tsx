@@ -13,6 +13,24 @@ const NAV_ITEMS: Array<{ id: CatalogNavId; label: string }> = [
   { id: "languages", label: "Idiomas" },
 ];
 
+function NavLinks(props: { active: () => CatalogNavId | null; onNavigate: (id: CatalogNavId) => void }) {
+  return (
+    <For each={NAV_ITEMS}>
+      {(item) => (
+        <button
+          type="button"
+          class="ch-nav__link nav-item focusable"
+          classList={{ "is-active": props.active() === item.id }}
+          aria-current={props.active() === item.id ? "page" : undefined}
+          onClick={() => props.onNavigate(item.id)}
+        >
+          {item.label}
+        </button>
+      )}
+    </For>
+  );
+}
+
 function BellIcon() {
   return (
     <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -77,19 +95,7 @@ export function CatalogNavbar(props: {
           </a>
 
           <nav class="ch-nav__links" aria-label="Navegação principal">
-            <For each={NAV_ITEMS}>
-              {(item) => (
-                <button
-                  type="button"
-                  class="ch-nav__link nav-item focusable"
-                  classList={{ "is-active": props.active() === item.id }}
-                  aria-current={props.active() === item.id ? "page" : undefined}
-                  onClick={() => props.onNavigate(item.id)}
-                >
-                  {item.label}
-                </button>
-              )}
-            </For>
+            <NavLinks active={props.active} onNavigate={props.onNavigate} />
           </nav>
         </div>
 
@@ -113,6 +119,7 @@ export function CatalogNavbar(props: {
               type="button"
               class="ch-nav__profile nav-item focusable"
               aria-label="Perfil e preferências"
+              aria-haspopup="dialog"
               aria-expanded={props.profileOpen}
               onClick={() => props.onToggleProfile()}
             >
@@ -130,6 +137,10 @@ export function CatalogNavbar(props: {
           </div>
         </div>
       </div>
+
+      <nav class="ch-nav__mobile" aria-label="Navegação principal">
+        <NavLinks active={props.active} onNavigate={props.onNavigate} />
+      </nav>
     </header>
   );
 }

@@ -1,5 +1,6 @@
-import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
+import type { EmblaOptionsType, EmblaPluginType } from "embla-carousel";
 import Autoplay from "embla-carousel-autoplay";
+import createEmblaCarousel from "embla-carousel-solid";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { UnifiedTitle } from "./catalog";
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon, SettingsIcon } from "./icons";
@@ -14,50 +15,53 @@ type HeroSliderProps = {
   onOpenInfo: (event: MouseEvent, item: UnifiedTitle) => void;
 };
 
-export function HeroSlider(props: HeroSliderProps) {
-  const [selectedIndex, setSelectedIndex] = createSignal(0);
-  const [viewportEl, setViewportEl] = createSignal<HTMLDivElement | null>(null);
-  let embla: EmblaCarouselType | undefined;
+const MAX_SLIDES = 5;
+const AUTOPLAY_DELAY_MS = 10_000;
 
-  const slideKey = createMemo(() => props.slides.map((s) => `${s.mediaType}:${s.id}`).join("|"));
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function slideId(slide: UnifiedTitle, index: number): string {
+  return `hero-slide-${slide.mediaType}-${slide.id}-${index}`;
+}
+
+export function HeroSlider(props: HeroSliderProps) {
+  const slides = createMemo(() => props.slides.slice(0, MAX_SLIDES));
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
+
+  const options = createMemo<EmblaOptionsType>(() => ({
+    loop: slides().length > 1,
+    align: "start",
+    containScroll: "trimSnaps",
+    duration: 28,
+  }));
+
+  const plugins = createMemo<EmblaPluginType[]>(() => {
+    if (slides().length <= 1 || prefersReducedMotion()) return [];
+    return [
+      Autoplay({
+        delay: AUTOPLAY_DELAY_MS,
+        stopOnInteraction: false,
+        stopOnMouseEnter: true,
+        stopOnFocusIn: true,
+        playOnInit: true,
+      }),
+    ];
+  });
+
+  const [viewportRef, emblaApi] = createEmblaCarousel(options, plugins);
 
   createEffect(() => {
-    const viewport = viewportEl();
-    const count = props.slides.length;
-    void slideKey();
-
-    if (embla) {
-      embla.destroy();
-      embla = undefined;
-    }
-
-    if (!viewport || count === 0) {
+    const api = emblaApi();
+    if (!api) {
       setSelectedIndex(0);
       return;
     }
-
-    const plugins =
-      count > 1
-        ? [
-            Autoplay({
-              delay: 6500,
-              stopOnInteraction: false,
-              stopOnMouseEnter: true,
-              stopOnFocusIn: true,
-            }),
-          ]
-        : [];
-
-    const api = EmblaCarousel(
-      viewport,
-      {
-        loop: count > 1,
-        align: "start",
-        duration: 28,
-      },
-      plugins,
-    );
-    embla = api;
 
     const syncSelected = () => {
       setSelectedIndex(api.selectedScrollSnap());
@@ -69,26 +73,34 @@ export function HeroSlider(props: HeroSliderProps) {
     onCleanup(() => {
       api.off("select", syncSelected);
       api.off("reInit", syncSelected);
-      api.destroy();
-      if (embla === api) embla = undefined;
     });
   });
 
   const handlePrev = () => {
-    embla?.scrollPrev();
+    emblaApi()?.scrollPrev();
   };
 
   const handleNext = () => {
-    embla?.scrollNext();
+    emblaApi()?.scrollNext();
   };
 
   const handleSelect = (index: number) => {
-    embla?.scrollTo(index);
+    emblaApi()?.scrollTo(index);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      emblaApi()?.scrollPrev();
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      emblaApi()?.scrollNext();
+    }
   };
 
   return (
     <Show
-      when={props.slides.length > 0}
+      when={slides().length > 0}
       fallback={
         <div class="hero-scrim-wrap">
           <div class="hero-scrim-v" />
@@ -96,7 +108,7 @@ export function HeroSlider(props: HeroSliderProps) {
           <div class="hero-content">
             <div class="hero-info">
               <div class="hero-badge">
-                <img src="/icon.svg" alt="" />
+                <img src="/icon.svg" alt="" width="16" height="16" />
                 <span>MSflix</span>
               </div>
               <h1 class="hero-title">{props.homeLoading ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
@@ -116,17 +128,26 @@ export function HeroSlider(props: HeroSliderProps) {
         </div>
       }
     >
-      <div class="hero-slider" role="region" aria-roledescription="carrossel" aria-label="Destaques">
-        <div class="hero-slider__viewport" ref={(el) => setViewportEl(el)}>
+      <div
+        class="hero-slider"
+        role="region"
+        aria-roledescription="carrossel"
+        aria-label="Destaques"
+        onKeyDown={handleKeyDown}
+      >
+        <div class="hero-slider__viewport" ref={viewportRef}>
           <div class="hero-slider__track">
-            <For each={props.slides}>
+            <For each={slides()}>
               {(slide, index) => {
                 const isActive = () => index() === selectedIndex();
+                const slideLabel = `${index() + 1} de ${slides().length}: ${slide.title}`;
                 return (
                   <article
+                    id={slideId(slide, index())}
                     class="hero-slider__slide"
+                    role="group"
                     aria-roledescription="slide"
-                    aria-label={`${index() + 1} de ${props.slides.length}: ${slide.title}`}
+                    aria-label={slideLabel}
                     aria-hidden={!isActive()}
                   >
                     <Show when={slide.backdropUrl || slide.posterUrl}>
@@ -134,8 +155,11 @@ export function HeroSlider(props: HeroSliderProps) {
                         <img
                           class="hero-bg"
                           src={src()}
-                          alt={slide.title}
+                          alt=""
+                          width="1280"
+                          height="720"
                           loading={index() === 0 ? "eager" : "lazy"}
+                          fetchpriority={index() === 0 ? "high" : undefined}
                           decoding="async"
                         />
                       )}
@@ -146,7 +170,7 @@ export function HeroSlider(props: HeroSliderProps) {
                     <div class="hero-content">
                       <div class="hero-info">
                         <div class="hero-badge">
-                          <img src="/icon.svg" alt="" />
+                          <img src="/icon.svg" alt="" width="16" height="16" />
                           <span>{slide.mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
                           <Show when={slide.imdbRating}>
                             <span class="hero-badge__rating">★ {slide.imdbRating}</span>
@@ -154,14 +178,22 @@ export function HeroSlider(props: HeroSliderProps) {
                         </div>
 
                         <Show when={slide.logoUrl} fallback={<h1 class="hero-title">{slide.title}</h1>}>
-                          {(logo) => <img class="hero-logo" src={logo()} alt={slide.title} />}
+                          {(logo) => (
+                            <img
+                              class="hero-logo"
+                              src={logo()}
+                              alt={slide.title}
+                              loading={index() === 0 ? "eager" : "lazy"}
+                              decoding="async"
+                            />
+                          )}
                         </Show>
 
                         <div class="hero-meta">
                           <span>{slide.mediaType === "tv" ? "Série" : "Filme"}</span>
                           <span class="hero-meta__sep">•</span>
-                          <Show when={slide.genres.length > 0}>
-                            <span>{slide.genres.slice(0, 2).join(" • ")}</span>
+                          <Show when={(slide.genres || []).length > 0}>
+                            <span>{(slide.genres || []).slice(0, 2).join(" • ")}</span>
                             <span class="hero-meta__sep">•</span>
                           </Show>
                           <span>{slide.year}</span>
@@ -206,7 +238,7 @@ export function HeroSlider(props: HeroSliderProps) {
           </div>
         </div>
 
-        <Show when={props.slides.length > 1}>
+        <Show when={slides().length > 1}>
           <button
             type="button"
             class="hero-slider__arrow hero-slider__arrow--prev nav-item focusable"
@@ -224,15 +256,15 @@ export function HeroSlider(props: HeroSliderProps) {
             <ChevronRightIcon size={24} />
           </button>
 
-          <div class="hero-slider__dots" role="tablist" aria-label="Selecionar destaque">
-            <For each={props.slides}>
+          <div class="hero-slider__dots" role="group" aria-label="Selecionar destaque">
+            <For each={slides()}>
               {(slide, index) => (
                 <button
                   type="button"
-                  role="tab"
                   class="hero-slider__dot nav-item focusable"
                   classList={{ "is-active": index() === selectedIndex() }}
-                  aria-selected={index() === selectedIndex()}
+                  aria-current={index() === selectedIndex() ? "true" : undefined}
+                  aria-controls={slideId(slide, index())}
                   aria-label={`Ir para destaque ${index() + 1}: ${slide.title}`}
                   onClick={() => handleSelect(index())}
                 />
