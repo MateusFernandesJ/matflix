@@ -455,26 +455,88 @@
   line-height: var(--lh-body-md);
 }
 
-.ch-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--gutter-md);
+/* ========================
+   CARD ROWS (Embla carousel)
+   ======================== */
+.ch-carousel {
+  position: relative;
+  min-width: 0;
 }
 
-.ch-grid--collection {
+.ch-carousel__viewport {
+  overflow: hidden;
+  overflow: clip;
+  touch-action: pan-y pinch-zoom;
+}
+
+.ch-carousel__track {
+  display: flex;
+  gap: var(--gutter-md);
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ch-row--collection .ch-carousel__track {
   gap: var(--gutter-sm);
 }
 
+/* Width leaves a peek of the next card at every breakpoint. */
+.ch-carousel__slide {
+  flex: 0 0 42%;
+  min-width: 0;
+}
+
 @media (min-width: 640px) {
-  .ch-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .ch-carousel__slide {
+    flex-basis: 30.5%;
   }
 }
 
 @media (min-width: 1024px) {
-  .ch-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+  .ch-carousel__slide {
+    flex-basis: 14.5%;
   }
+}
+
+.ch-carousel__arrow {
+  position: absolute;
+  top: 50%;
+  z-index: var(--z-raised);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--surface-glass);
+  color: var(--dark-on-surface);
+  transform: translateY(-50%);
+  cursor: pointer;
+  transition: opacity var(--dur-state) var(--ease-state), background-color var(--dur-state) var(--ease-state);
+}
+
+.ch-carousel__arrow--prev {
+  left: var(--gutter-sm);
+}
+
+.ch-carousel__arrow--next {
+  right: var(--gutter-sm);
+}
+
+.ch-carousel__arrow:hover:not(:disabled) {
+  background: var(--surface-high-glass);
+}
+
+.ch-carousel__arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ch-carousel__arrow:focus-visible {
+  outline: 2px solid var(--dark-on-surface);
+  outline-offset: 2px;
 }
 
 /* ========================
@@ -640,13 +702,13 @@
   animation: ch-shimmer 1.4s linear infinite;
 }
 
-.ch-grid--collection .ch-skeleton {
+.ch-row--collection .ch-skeleton {
   aspect-ratio: auto;
   height: 176px;
 }
 
 @media (min-width: 640px) {
-  .ch-grid--collection .ch-skeleton {
+  .ch-row--collection .ch-skeleton {
     height: 192px;
   }
 }

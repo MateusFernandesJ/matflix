@@ -1,7 +1,8 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup, type JSX } from "solid-js";
+import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
 import type { UnifiedTitle } from "./catalog";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
-import { InfoIcon, PlayIcon } from "./icons";
+import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon } from "./icons";
 
 export type CatalogRowSection = {
   key: string;
@@ -181,6 +182,112 @@ function RowSection(props: {
   const hasContent = () =>
     props.section.items.length > 0 || Boolean(props.section.loading) || Boolean(props.section.emptyMessage);
 
+  const reduceMotion = () =>
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const [viewportEl, setViewportEl] = createSignal<HTMLDivElement | undefined>();
+  const [emblaApi, setEmblaApi] = createSignal<EmblaCarouselType | undefined>();
+
+  createEffect(
+    on(viewportEl, (viewport) => {
+      if (!viewport) return;
+      const api = EmblaCarousel(viewport, {
+        align: "start",
+        loop: false,
+        containScroll: "trimSnaps",
+        slidesToScroll: 1,
+        duration: reduceMotion() ? 0 : 24,
+      });
+      setEmblaApi(api);
+      onCleanup(() => {
+        api.destroy();
+        if (emblaApi() === api) setEmblaApi(undefined);
+      });
+    }),
+  );
+
+  const [canPrev, setCanPrev] = createSignal(false);
+  const [canNext, setCanNext] = createSignal(false);
+
+  createEffect(() => {
+    const api = emblaApi();
+    if (!api) {
+      setCanPrev(false);
+      setCanNext(false);
+      return;
+    }
+    const sync = () => {
+      setCanPrev(api.canScrollPrev());
+      setCanNext(api.canScrollNext());
+    };
+    api.on("select", sync);
+    api.on("reInit", sync);
+    sync();
+    onCleanup(() => {
+      api.off("select", sync);
+      api.off("reInit", sync);
+    });
+  });
+
+  const itemsKey = () =>
+    props.section.items.map((item) => `${item.mediaType}:${item.id}`).join("|");
+
+  createEffect(
+    on(
+      itemsKey,
+      () => {
+        queueMicrotask(() => {
+          const api = emblaApi();
+          if (api) api.reInit();
+        });
+      },
+      { defer: true },
+    ),
+  );
+
+  const scrollPrev = () => emblaApi()?.scrollPrev();
+  const scrollNext = () => emblaApi()?.scrollNext();
+
+  const handleFocusIn = (event: FocusEvent) => {
+    const api = emblaApi();
+    if (!api) return;
+    const target = event.target as HTMLElement | null;
+    const slide = target?.closest<HTMLElement>(".ch-carousel__slide");
+    if (!slide) return;
+    const index = api.slideNodes().indexOf(slide);
+    if (index < 0) return;
+    if (!api.slidesInView().includes(index)) api.scrollTo(index);
+  };
+
+  let wheelAccum = 0;
+  let wheelTimer: number | undefined;
+  let wheelLockUntil = 0;
+
+  onCleanup(() => {
+    if (wheelTimer !== undefined) window.clearTimeout(wheelTimer);
+  });
+
+  const handleWheel = (event: WheelEvent) => {
+    if (!event.shiftKey) return;
+    const api = emblaApi();
+    if (!api) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (delta === 0) return;
+    event.preventDefault();
+    wheelAccum += delta;
+    if (wheelTimer !== undefined) window.clearTimeout(wheelTimer);
+    wheelTimer = window.setTimeout(() => {
+      wheelAccum = 0;
+      wheelTimer = undefined;
+    }, 180);
+    const now = performance.now();
+    if (Math.abs(wheelAccum) < 24 || now < wheelLockUntil) return;
+    if (wheelAccum > 0) api.scrollNext();
+    else api.scrollPrev();
+    wheelAccum = 0;
+    wheelLockUntil = now + 120;
+  };
+
   return (
     <Show when={hasContent()}>
       <section
@@ -222,29 +329,66 @@ function RowSection(props: {
           when={props.section.items.length > 0 || props.section.loading}
           fallback={<p class="ch-row__empty">{props.section.emptyMessage}</p>}
         >
-          <div class="ch-grid" classList={{ "ch-grid--collection": props.section.style === "collection" }}>
-            <Show
-              when={props.section.items.length > 0}
-              fallback={
-                <For each={SKELETON_KEYS}>
-                  {() => <div class="ch-skeleton" aria-hidden="true" />}
-                </For>
-              }
+          <div class="ch-carousel">
+            <div
+              class="ch-carousel__viewport"
+              ref={(el) => setViewportEl(el)}
+              onWheel={handleWheel}
+              onFocusIn={handleFocusIn}
             >
-              <For each={props.section.items}>
-                {(item, index) =>
-                  props.section.numbered ? (
-                    <Top10Card
-                      item={item}
-                      rank={index() + 1}
-                      addedToday={props.isAddedToday(item)}
-                      onOpen={props.onOpen}
-                    />
-                  ) : (
-                    <LandscapeCard item={item} original={props.isOriginal(item)} onOpen={props.onOpen} />
-                  )
-                }
-              </For>
+              <div class="ch-carousel__track">
+                <Show
+                  when={props.section.items.length > 0}
+                  fallback={
+                    <For each={SKELETON_KEYS}>
+                      {() => (
+                        <div class="ch-carousel__slide">
+                          <div class="ch-skeleton" aria-hidden="true" />
+                        </div>
+                      )}
+                    </For>
+                  }
+                >
+                  <For each={props.section.items}>
+                    {(item, index) => (
+                      <div class="ch-carousel__slide">
+                        {props.section.numbered ? (
+                          <Top10Card
+                            item={item}
+                            rank={index() + 1}
+                            addedToday={props.isAddedToday(item)}
+                            onOpen={props.onOpen}
+                          />
+                        ) : (
+                          <LandscapeCard item={item} original={props.isOriginal(item)} onOpen={props.onOpen} />
+                        )}
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+            </div>
+            <Show when={props.section.items.length > 0}>
+              <button
+                type="button"
+                class="ch-carousel__arrow ch-carousel__arrow--prev focusable"
+                aria-label={`Anterior: ${props.section.title}`}
+                aria-disabled={canPrev() ? "false" : "true"}
+                disabled={!canPrev()}
+                onClick={scrollPrev}
+              >
+                <ChevronLeftIcon size={22} />
+              </button>
+              <button
+                type="button"
+                class="ch-carousel__arrow ch-carousel__arrow--next focusable"
+                aria-label={`Próximo: ${props.section.title}`}
+                aria-disabled={canNext() ? "false" : "true"}
+                disabled={!canNext()}
+                onClick={scrollNext}
+              >
+                <ChevronRightIcon size={22} />
+              </button>
             </Show>
           </div>
         </Show>
