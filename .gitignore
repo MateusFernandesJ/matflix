@@ -17,3 +17,10 @@ tmdb/
 
 web/.dev.vars
 .dev.vars
+
+# Local/generated exports and duplicated design assets
+/filme.ascenda.digital-*.html
+/saida.txt
+/web/src.zip
+/stitch_remix_of_interface_*
+/web/public/icons/
