@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { DropDownIcon, SearchIcon } from "./icons";
 
 export type CatalogNavId = "home" | "series" | "movies" | "anime" | "news" | "mylist" | "languages";
@@ -15,20 +15,53 @@ const NAV_ITEMS: Array<{ id: CatalogNavId; label: string }> = [
 ];
 
 function NavLinks(props: { active: () => CatalogNavId | null; onNavigate: (id: CatalogNavId) => void }) {
+  let trackEl: HTMLDivElement | undefined;
+  const [pill, setPill] = createSignal({ x: 0, width: 0, visible: false });
+
+  const updatePill = () => {
+    const active = trackEl?.querySelector<HTMLElement>(".ch-nav__link.is-active");
+    if (!trackEl || !active) return;
+    const trackRect = trackEl.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    setPill({ x: activeRect.left - trackRect.left, width: activeRect.width, visible: true });
+  };
+
+  createEffect(() => {
+    props.active();
+    queueMicrotask(updatePill);
+  });
+
+  onMount(() => {
+    window.addEventListener("resize", updatePill);
+    updatePill();
+    onCleanup(() => window.removeEventListener("resize", updatePill));
+  });
+
   return (
-    <For each={NAV_ITEMS}>
-      {(item) => (
-        <button
-          type="button"
-          class="ch-nav__link nav-item focusable"
-          classList={{ "is-active": props.active() === item.id }}
-          aria-current={props.active() === item.id ? "page" : undefined}
-          onClick={() => props.onNavigate(item.id)}
-        >
-          {item.label}
-        </button>
-      )}
-    </For>
+    <div class="ch-nav__links-track" ref={trackEl}>
+      <span
+        class="ch-nav__active-pill"
+        aria-hidden="true"
+        style={{
+          transform: `translateX(${pill().x}px)`,
+          width: `${pill().width}px`,
+          opacity: pill().visible ? 1 : 0,
+        }}
+      />
+      <For each={NAV_ITEMS}>
+        {(item) => (
+          <button
+            type="button"
+            class="ch-nav__link nav-item focusable"
+            classList={{ "is-active": props.active() === item.id }}
+            aria-current={props.active() === item.id ? "page" : undefined}
+            onClick={() => props.onNavigate(item.id)}
+          >
+            {item.label}
+          </button>
+        )}
+      </For>
+    </div>
   );
 }
 

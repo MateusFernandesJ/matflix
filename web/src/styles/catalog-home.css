@@ -78,8 +78,6 @@
 
 .ch-nav__links {
   display: none;
-  align-items: center;
-  gap: var(--gutter-lg);
   white-space: nowrap;
 }
 
@@ -90,9 +88,10 @@
 }
 
 .ch-nav__link {
+  position: relative;
+  z-index: 1;
   background: none;
   border: 0;
-  border-bottom: 2px solid transparent;
   border-radius: var(--radius-sm);
   padding: var(--gutter-xs);
   font-family: var(--font-body);
@@ -100,7 +99,7 @@
   line-height: var(--lh-title-md);
   font-weight: 500;
   color: rgba(255, 255, 255, 0.75);
-  transition: color var(--dur-state) var(--ease-state), border-color var(--dur-state) var(--ease-state);
+  transition: color var(--dur-state) var(--ease-state);
 }
 
 .ch-nav__link:hover {
@@ -110,7 +109,25 @@
 .ch-nav__link.is-active {
   font-weight: 600;
   color: var(--dark-on-surface);
-  border-bottom-color: var(--brand-red);
+}
+
+.ch-nav__links-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--gutter-lg);
+}
+
+.ch-nav__active-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: #2e2e2e;
+  pointer-events: none;
+  transition: transform 280ms var(--ease-state), width 280ms var(--ease-state), opacity 120ms ease;
 }
 
 .ch-nav__actions {

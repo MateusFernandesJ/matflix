@@ -499,10 +499,13 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: var(--gutter-lg);
   padding: 0 var(--gutter-md) var(--gutter-sm);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.ch-nav__mobile .ch-nav__links-track {
+  gap: var(--gutter-lg);
 }
 
 .ch-nav__mobile::-webkit-scrollbar {
