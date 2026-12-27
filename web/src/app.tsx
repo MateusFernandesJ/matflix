@@ -1939,6 +1939,7 @@ export function App() {
     }
 
     const series = row("trending-series");
+    const movies = row("trending-movies").filter((item) => !item.isAnime);
     const acclaimedSeries = series
       .filter((item) => typeof item.voteAverage === "number")
       .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
@@ -1991,6 +1992,14 @@ export function App() {
         loading: catalogLoading,
       },
       {
+        key: "movies-featured",
+        title: "Filmes em destaque",
+        items: movies.slice(0, ROW_CARD_LIMIT),
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
         key: "top-series",
         title: "Top 10 séries hoje no Brasil",
         items: series.slice(0, TOP_CARD_LIMIT),
@@ -2028,6 +2037,14 @@ export function App() {
         key: "anime-popular",
         title: "Animes populares",
         items: animeItems.slice(0, ROW_CARD_LIMIT),
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
+        key: "series-featured",
+        title: "Séries em destaque",
+        items: series.slice(0, ROW_CARD_LIMIT),
         style: "home",
         indicatorCount: 3,
         loading: catalogLoading,
@@ -2073,6 +2090,14 @@ export function App() {
         loading: catalogLoading,
       },
       {
+        key: "anime-featured",
+        title: "Animes em destaque",
+        items: animeItems.slice(0, ROW_CARD_LIMIT),
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
         key: "horror",
         title: "Terror",
         items: row("horror").slice(0, ROW_CARD_LIMIT),
@@ -2093,8 +2118,27 @@ export function App() {
 
   const catalogRowsForView = createMemo<CatalogRowSection[]>(() => {
     const filter = view() === "catalog" ? navFilter() : "all";
-    if (filter === "all") return catalogHomeRows();
-    return catalogHomeRows()
+    const baseRows = catalogHomeRows();
+    if (filter === "all") return baseRows;
+
+    const seriesItems = home().rows.find((item) => item.key === "trending-series")?.items ?? [];
+    const seriesCategory = (key: string, title: string, pattern: RegExp): CatalogRowSection => ({
+      key,
+      title,
+      items: seriesItems.filter((item) => item.genres.some((genre) => pattern.test(genre))).slice(0, 12),
+      style: "home",
+      indicatorCount: 3,
+      loading: homeLoading() || !catalogReady(),
+    });
+    const seriesCategoryRows = [
+      seriesCategory("series-action", "Séries de ação e aventura", /ação|action|aventura|adventure/i),
+      seriesCategory("series-comedy", "Séries de comédia", /comédia|comedy/i),
+      seriesCategory("series-drama", "Séries dramáticas", /drama/i),
+      seriesCategory("series-scifi", "Séries de ficção científica", /ficção científica|science fiction|sci-fi/i),
+      seriesCategory("series-crime", "Séries de suspense e crime", /crime|suspense|thriller|mistério|mystery/i),
+    ];
+
+    return [...baseRows, ...(filter === "tv" ? seriesCategoryRows : [])]
       .map((section) => ({ ...section, items: filterByNav(section.items) }))
       .filter((section) => section.items.length > 0 || Boolean(section.loading));
   });
