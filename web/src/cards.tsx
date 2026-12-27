@@ -240,7 +240,7 @@ export function NetflixCard(props: NetflixCardProps) {
     <div
       ref={slotEl}
       class="card-slot"
-      classList={{ "is-expanded": expanded() }}
+      classList={{ "is-expanded": expanded(), "is-anime": props.item.isAnime }}
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}
     >

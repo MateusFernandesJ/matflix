@@ -461,6 +461,11 @@
 .ch-carousel {
   position: relative;
   min-width: 0;
+  z-index: 1;
+}
+
+.ch-carousel:has(.card-slot.is-expanded) {
+  z-index: 40;
 }
 
 .ch-carousel__viewport {
@@ -468,6 +473,10 @@
   overflow: hidden;
   touch-action: pan-y pinch-zoom;
   cursor: grab;
+}
+
+.ch-carousel__viewport:has(.card-slot.is-expanded) {
+  overflow: visible;
 }
 
 .ch-carousel__viewport:active {
@@ -585,9 +594,11 @@
   z-index: 2;
 }
 
-.ch-card:hover,
-.ch-card:focus-visible {
-  transform: translateY(-4px);
+.ch-card__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--ch-card-scrim) 0%, transparent 52%);
 }
 
 .ch-card--anime {
@@ -597,13 +608,6 @@
 .ch-card--anime:hover,
 .ch-card--anime:focus-visible {
   box-shadow: 0 14px 30px rgb(0 0 0 / 58%);
-}
-
-.ch-card__scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(to top, var(--ch-card-scrim) 0%, transparent 52%);
 }
 
 .ch-card__fallback {

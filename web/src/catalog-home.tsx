@@ -3,6 +3,7 @@ import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
 import { fetchTitledBackdrop, type UnifiedTitle } from "./catalog";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { HeroSlider } from "./hero-slider";
+import { NetflixCard } from "./cards";
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon } from "./icons";
 
 export type CatalogRowSection = {
@@ -424,7 +425,11 @@ function RowSection(props: {
                             onOpen={props.onOpen}
                           />
                         ) : (
-                          <LandscapeCard item={item} tmdbToken={props.tmdbToken} original={props.isOriginal(item)} onOpen={props.onOpen} />
+                          <NetflixCard
+                            item={item}
+                            tmdbToken={props.tmdbToken}
+                            onOpen={() => props.onOpen(item)}
+                          />
                         )}
                       </div>
                     )}

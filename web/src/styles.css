@@ -2853,7 +2853,7 @@ body.is-scroll-locked {
   z-index: 50;
 }
 
-.card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
+.card-slot { position: relative; width: 100%; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }
 .card-slot.is-expanded { z-index: 60; }
 
 .nf-card {
@@ -2866,10 +2866,12 @@ body.is-scroll-locked {
   overflow: hidden;
   transition: transform .35s cubic-bezier(.2, 0, 0, 1), box-shadow .35s ease;
   transform-origin: center center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .6);
+  box-shadow: none;
   cursor: pointer;
 }
-.card-slot.is-expanded .nf-card { transform: scale(1.42) translateY(-15%); box-shadow: 0 14px 36px rgba(0, 0, 0, .92); z-index: 100; pointer-events: auto; }
+.card-slot.is-anime .nf-card { box-shadow: 0 8px 22px rgb(0 0 0 / 38%); }
+.card-slot.is-expanded .nf-card { transform: scale(1.42) translateY(-15%); z-index: 100; pointer-events: auto; }
+.card-slot.is-anime.is-expanded .nf-card { box-shadow: 0 14px 36px rgb(0 0 0 / 92%); }
 .nf-card:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .nf-card__open {
   position: absolute;
