@@ -476,7 +476,7 @@
 .viewport-card,
 .viewport-card__placeholder {
   width: 100%;
-  aspect-ratio: 9 / 16;
+  aspect-ratio: 16 / 9;
 }
 
 .viewport-card__placeholder {
@@ -716,12 +716,10 @@
 }
 
 .ch-top10-card__rank {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  z-index: 2;
+  flex: 0 0 80px;
   width: 80px;
   height: 100%;
+  margin-right: -20px;
   overflow: visible;
   user-select: none;
   pointer-events: none;
@@ -740,7 +738,8 @@
   position: relative;
   z-index: 1;
   display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 100%;
   border-radius: var(--radius-sm);
   overflow: hidden;
