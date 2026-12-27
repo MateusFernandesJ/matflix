@@ -267,11 +267,6 @@ export function DetailModal(props: DetailModalProps) {
   const certPill = () => formatCertificationPill(cert());
   const certDesc = () => formatCertificationDesc(cert());
 
-  const mediaEyebrow = () => {
-    if (props.item.isAnime) return "ANIME";
-    return props.item.mediaType === "tv" ? "SÉRIE" : "FILME";
-  };
-
   const isRecentRelease = () => {
     const year = Number(props.item.year);
     return Number.isFinite(year) && year >= new Date().getFullYear() - 1;
@@ -386,9 +381,10 @@ export function DetailModal(props: DetailModalProps) {
           </div>
 
           <div class="dm-hero__bottom" classList={{ "is-idle": props.modalIdle }}>
-            <span class="dm-hero__eyebrow">{mediaEyebrow()}</span>
             <h1 id="dm-hero-title" class="dm-hero__title">
-              {props.item.title}
+              <Show when={props.item.logoUrl} fallback={props.item.title}>
+                {(logo) => <img class="dm-hero__logo" src={logo()} alt={props.item.title} decoding="async" />}
+              </Show>
             </h1>
 
             <div class="dm-hero__actions">
