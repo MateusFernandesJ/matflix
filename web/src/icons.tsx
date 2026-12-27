@@ -348,3 +348,20 @@ export function LogoutIcon(p: IconProps) {
     </svg>
   );
 }
+
+export function SpaceBarIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 10v4h16v-4" />
+    </svg>
+  );
+}
+
+export function BackspaceIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-7-7z" />
+      <path d="m11 9 6 6M17 9l-6 6" />
+    </svg>
+  );
+}

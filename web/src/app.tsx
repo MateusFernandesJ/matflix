@@ -32,12 +32,12 @@ import { CatalogHomePage, type CatalogRowSection } from "./catalog-home";
 import { MSLogo } from "../../msflix-motion/src/kit/MSLogo";
 import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
-import { categoryBySlug, type GenreCategory } from "./categories";
+import { searchCategoryBySlug, type GenreCategory } from "./categories";
+import { SearchPage } from "./search-page";
 import { CategoriesPage, HistoryPage, MyListPage } from "./subpages";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import { DetailModal } from "./detail-modal";
 import {
-  ArrowBackIcon,
   CheckIcon,
   ClockIcon,
   CloseIcon,
@@ -47,7 +47,6 @@ import {
   LogoutIcon,
   PlayIcon,
   PlusIcon,
-  SearchIcon,
   SettingsIcon,
   ThumbsUpIcon,
   VolumeOffIcon,
@@ -515,7 +514,14 @@ export function App() {
     }
   };
 
+  let searchRequestId = 0;
   const runSearch = async (text = query(), filter = searchFilter(), genre = searchGenre()) => {
+    const requestId = ++searchRequestId;
+    const isStale = () => requestId !== searchRequestId;
+    // Sem isso, fechar um detalhe (history.back) restauraria a busca antiga.
+    if (view() === "search" && window.location.pathname === "/search") {
+      historyPort().replaceState({ view: "search" }, buildSearchPath(text, filter, genre));
+    }
     if (!hasTmdb()) {
       setSearchError("Não foi possível pesquisar no catálogo.");
       setSearchResults([]);
@@ -524,15 +530,21 @@ export function App() {
     setSearchLoading(true);
     setSearchError("");
     try {
-      const category = genre ? categoryBySlug(genre) : undefined;
+      const category = genre ? searchCategoryBySlug(genre) : undefined;
       if (genre && !category) {
         setSearchResults([]);
+        return;
+      }
+      if (category?.trending) {
+        const items = await searchCatalog("", category.trending, apiKeys());
+        if (!isStale()) setSearchResults(items);
         return;
       }
       if (category) {
         // Genre browse: TMDB discover per media type, interleaved so movies and series share the grid.
         const keys = apiKeys();
-        const params = { sort_by: "popularity.desc", include_adult: "false" };
+        const params: Record<string, string> = { sort_by: category.sortBy ?? "popularity.desc", include_adult: "false" };
+        if (category.minVotes) params["vote_count.gte"] = String(category.minVotes);
         const wantsMovies = filter !== "tv" && filter !== "anime";
         const wantsSeries = filter !== "movie" && filter !== "anime";
         const [movies, series] = await Promise.all([
@@ -555,15 +567,17 @@ export function App() {
             merged.push(item);
           }
         }
-        setSearchResults(merged);
+        if (!isStale()) setSearchResults(merged);
         return;
       }
       const items = await searchCatalog(text, filter, apiKeys());
-      setSearchResults(items);
+      if (!isStale()) setSearchResults(items);
     } catch (error) {
+      if (isStale()) return;
+      setSearchResults([]);
       setSearchError(error instanceof Error ? error.message : "Pesquisa falhou.");
     } finally {
-      setSearchLoading(false);
+      if (!isStale()) setSearchLoading(false);
     }
   };
 
@@ -576,6 +590,31 @@ export function App() {
       runSearch(value, searchFilter(), "");
     }, 280);
   };
+
+  const resetSearch = (filter: SearchFilter, genre: string) => {
+    window.clearTimeout(searchTimer);
+    setQuery("");
+    setSearchFilter(filter);
+    setSearchGenre(genre);
+    void runSearch("", filter, genre);
+  };
+
+  const searchHeading = () => {
+    if (searchGenre()) return searchCategoryBySlug(searchGenre())?.label || "Resultados";
+    return query().trim() ? `Resultados para "${query().trim()}"` : "Suas Recomendações de Busca";
+  };
+
+  // Mesmo critério do selo do modal de detalhes: os 10 primeiros das tendências.
+  const top10Keys = createMemo(
+    () =>
+      new Set(
+        home()
+          .rows.filter((row) => row.key === "trending-movies" || row.key === "trending-series")
+          .flatMap((row) => row.items.slice(0, 10))
+          .map((item) => `${item.mediaType}:${item.id}`),
+      ),
+  );
+  const isTop10Title = (item: UnifiedTitle) => top10Keys().has(`${item.mediaType}:${item.id}`);
 
   const historyPort = () => ({
     location: { pathname: window.location.pathname, search: window.location.search },
@@ -860,6 +899,7 @@ export function App() {
     );
     commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath(query(), searchFilter()));
     runSearch(query(), searchFilter(), "");
+    scrollPageTo(0, { immediate: true });
   };
 
   const openGenreSearch = (category: GenreCategory) => {
@@ -875,6 +915,7 @@ export function App() {
     );
     commitHistoryPush(historyPort(), { view: "search" }, buildSearchPath("", "all", category.slug));
     void runSearch("", "all", category.slug);
+    scrollPageTo(0, { immediate: true });
   };
 
   const loadSeason = async (item: UnifiedTitle, seasonNum: number, preferredEpisodeNum?: number) => {
@@ -2437,153 +2478,41 @@ export function App() {
           VIEW 2: SEARCH PAGE
           ======================= */}
       <Show when={view() === "search"}>
-        <div class="page-container">
-          <header class="page-header">
-            <div class="page-header__left">
-              <button
-                type="button"
-                class="btn btn--secondary btn--sm nav-item focusable"
-                onClick={goBack}
-              >
-                <ArrowBackIcon size={18} />
-                <span>VOLTAR</span>
-              </button>
-              <button
-                type="button"
-                class="brand-btn nav-item focusable"
-                onClick={goHome}
-                aria-label="MSflix"
-              >
-                <img src="/logo.svg" alt="MSflix" class="brand-logo brand-logo--lg" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              class="icon-btn icon-btn--muted nav-item focusable"
-              aria-label="Configurações"
-              onClick={() => setSettingsOpen(true)}
-            >
-              <SettingsIcon size={22} />
-            </button>
-          </header>
-
-          <form
-            class="search-form"
-            role="search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              window.clearTimeout(searchTimer);
-              runSearch(query(), searchFilter(), searchGenre());
-            }}
-          >
-            <span class="search-form__icon">
-              <SearchIcon size={22} />
-            </span>
-            <input
-              type="search"
-              class="nav-item"
-              value={query()}
-              aria-label="Digite o que quer assistir"
-              placeholder="Digite o que quer assistir..."
-              autocomplete="off"
-              autofocus
-              onInput={(e) => handleSearchInput(e.currentTarget.value)}
-            />
-          </form>
-
-          <div class="search-toolbar">
-            <div class="chip-group" role="group" aria-label="Filtrar por tipo">
-              <For
-                each={[
-                  { id: "all" as SearchFilter, label: "Todos" },
-                  { id: "tv" as SearchFilter, label: "Séries" },
-                  { id: "movie" as SearchFilter, label: "Filmes" },
-                  { id: "anime" as SearchFilter, label: "Animes" },
-                ]}
-              >
-                {(chip) => (
-                  <button
-                    type="button"
-                    class="chip nav-item focusable"
-                    aria-pressed={searchFilter() === chip.id}
-                    onClick={() => {
-                      setSearchFilter(chip.id);
-                      runSearch(query(), chip.id, searchGenre());
-                    }}
-                  >
-                    {chip.label}
-                  </button>
-                )}
-              </For>
-            </div>
-
-            <div class="results-heading">
-              <h1>{searchGenre() ? categoryBySlug(searchGenre())?.label || "Resultados" : "Resultados"}</h1>
-              <span class="results-count">({searchResults().length})</span>
-            </div>
-          </div>
-
-          <Show when={searchError()}>
-            <div class="inline-banner">
-              <p>{searchError()}</p>
-              <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setSettingsOpen(true)}>
-                Configurações
-              </button>
-            </div>
-          </Show>
-
-          <Show
-            when={!searchLoading()}
-            fallback={
-              <div class="results-grid">
-                <For each={[1, 2, 3, 4, 5, 6]}>
-                  {() => <div class="result-card__frame skeleton" />}
-                </For>
-              </div>
-            }
-          >
-            <Show
-              when={searchResults().length > 0}
-              fallback={
-                <div class="empty-box">
-                  <p>
-                    {query().trim()
-                      ? `Nenhum resultado encontrado para "${query().trim()}".`
-                      : "Nenhum título disponível para este filtro."}
-                  </p>
-                  <button
-                    type="button"
-                    class="btn btn--red focusable"
-                    onClick={() => {
-                      setQuery("");
-                      setSearchFilter("all");
-                      setSearchGenre("");
-                      runSearch("", "all", "");
-                    }}
-                  >
-                    Limpar busca
-                  </button>
-                </div>
-              }
-            >
-              <div class="netflix-grid">
-                <For each={searchResults()}>
-                  {(item) => (
-                    <NetflixCard
-                      item={item}
-                      tmdbToken={settings().tmdbToken}
-                      inMyList={isInMyList(item)}
-                      onOpen={() => openDetail(item)}
-                      onPlay={() => openDetail(item, true)}
-                      onToggleList={() => toggleMyList(item)}
-                    />
-                  )}
-                </For>
-              </div>
-            </Show>
-          </Show>
-        </div>
+        <CatalogNavbar
+          solid
+          active={() => null}
+          profileOpen={profileOpen()}
+          profileMenu={profileMenu}
+          onNavigate={navigateCatalogNav}
+          onOpenSearch={openSearch}
+          onToggleProfile={() => setProfileOpen(!profileOpen())}
+        />
+        <SearchPage
+          query={query()}
+          filter={searchFilter()}
+          genre={searchGenre()}
+          heading={searchHeading()}
+          results={searchResults()}
+          loading={searchLoading()}
+          error={searchError()}
+          isTop10={isTop10Title}
+          onQueryChange={handleSearchInput}
+          onSubmit={() => {
+            window.clearTimeout(searchTimer);
+            void runSearch();
+          }}
+          onSelectShortcut={(slug) => resetSearch("all", slug)}
+          onClearFilter={() => {
+            window.clearTimeout(searchTimer);
+            setSearchFilter("all");
+            void runSearch(query(), "all", searchGenre());
+          }}
+          onClear={() => resetSearch("all", "")}
+          onRetry={() => void runSearch()}
+          onOpenItem={(item) => {
+            void openDetail(item);
+          }}
+        />
       </Show>
 
       {/* =======================

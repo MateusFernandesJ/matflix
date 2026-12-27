@@ -7,6 +7,7 @@
 @import "./fonts.css";
 @import "./styles/catalog-home.css";
 @import "./styles/subpages.css";
+@import "./styles/search.css";
 @import "./styles/detail-modal.css";
 
 .app-shell {
@@ -1050,50 +1051,6 @@ body.is-scroll-locked {
   gap: var(--gutter-lg);
 }
 
-.search-form {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  background: var(--dark-surface-low);
-  border-radius: var(--radius-sm);
-  padding: 12px var(--gutter-md);
-  gap: var(--gutter-md);
-  border: 1px solid var(--dark-outline-variant);
-}
-
-.search-form:focus-within {
-  outline: 2px solid var(--dark-on-surface);
-  outline-offset: 2px;
-}
-
-.search-form__icon {
-  color: var(--dark-on-surface-variant);
-  display: inline-flex;
-}
-
-.search-form input {
-  width: 100%;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  font-size: 17px;
-  line-height: 24px;
-  color: var(--dark-on-surface);
-  outline: none;
-}
-
-.search-form input::placeholder {
-  color: var(--dark-on-surface-variant);
-}
-
-.search-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--gutter-md);
-}
-
 .chip-group {
   display: flex;
   flex-wrap: wrap;
@@ -1120,26 +1077,6 @@ body.is-scroll-locked {
 .chip[aria-pressed="true"] {
   background: var(--brand-red);
   color: var(--on-brand-red);
-}
-
-.results-heading {
-  display: flex;
-  align-items: baseline;
-  gap: var(--gutter-sm);
-}
-
-.results-heading h1 {
-  margin: 0;
-  font-size: 22px;
-  line-height: 28px;
-  font-weight: 600;
-  text-wrap: balance;
-}
-
-.results-count {
-  font-size: 14px;
-  color: var(--dark-on-surface-variant);
-  font-variant-numeric: tabular-nums;
 }
 
 .results-grid {
