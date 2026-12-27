@@ -2748,23 +2748,37 @@ export function App() {
           item={detail()!}
           extras={detailExtras()}
           token={settings().tmdbToken}
+          navbar={
+            <TvNavbar
+              active={tvActiveNav()}
+              initial={authUser()?.initial || "M"}
+              onNavigate={(id) => {
+                closeDetailStateOnly();
+                navigateTv(id);
+              }}
+              onSearch={openSearch}
+              onSettings={() => setSettingsOpen(true)}
+            />
+          }
+          watched={watchHistory().find((entry) => sameTitle(entry, detail()!))}
           inMyList={isInMyList(detail()!)}
           streamsLoading={streamsLoading()}
           streamMessage={streamMessage()}
           selectedSeason={selectedSeason()}
+          selectedEpisode={selectedEpisode()}
           episodes={seasonEpisodes()}
           episodesLoading={episodesLoading()}
           similar={similarTo(detail()!)}
           isOriginal={isOriginalTitle}
           onWatch={() => void handleWatch(detail()!)}
           onToggleList={() => toggleMyList(detail()!)}
-          onClose={closeDetail}
           onSelectSeason={(season) => {
             setDetailEpisodePicked(true);
             void loadSeason(detail()!, season);
           }}
-          onSelectEpisode={(episode) => {
-            setDetailEpisodePicked(true);
+          onPlayEpisode={(episode, resume) => {
+            // Só o episódio salvo no histórico continua de onde parou.
+            setDetailEpisodePicked(!resume);
             setSelectedEpisode(episode);
             void handleWatch(detail()!, { mode: "episodic", season: selectedSeason(), episode: episode.episodeNumber });
           }}

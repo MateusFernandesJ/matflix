@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { ApiKeys, UnifiedTitle } from "../catalog";
 import { PlayIcon, SearchIcon, SettingsIcon } from "../icons";
-import { TitleLogo, createTitleMeta, sizedImage, titleKey } from "./parts";
+import { RatingPill, TitleLogo, createTitleMeta, sizedImage, titleKey } from "./parts";
 import { focusElement } from "./remote";
 
 export type TvNavId = "home" | "series" | "movies" | "anime" | "mylist";
@@ -111,10 +111,10 @@ function Hero(props: {
   return (
     <div class="tv-hero">
       <Show when={item()} fallback={<p class="tv-loading" role="status">Carregando catálogo…</p>}>
-        <Show when={sizedImage(item()!.backdropUrl || item()!.posterUrl, "w1280")}>
-          {(src) => <img class="tv-fill" src={src()} alt="" fetchpriority="high" />}
+        {/* keyed: cada troca de destaque reinicia a transição da imagem. */}
+        <Show when={sizedImage(item()!.backdropUrl || item()!.posterUrl, "w1280")} keyed>
+          {(src) => <img class="tv-hero__art" src={src} alt="" fetchpriority="high" />}
         </Show>
-        <span class="tv-hero__shade" aria-hidden="true" />
         <Show when={props.isOriginal(item()!)}>
           <img class="tv-hero__ms" src="/icon.svg" alt="" />
         </Show>
@@ -123,7 +123,7 @@ function Hero(props: {
           <div class="tv-meta">
             <For each={meta().parts}>{(part) => <span>{part}</span>}</For>
             <Show when={meta().rating}>
-              <span class="tv-meta__rating">{meta().rating}</span>
+              <RatingPill cert={meta().rating} />
             </Show>
           </div>
           <p class="tv-synopsis">{meta().overview}</p>
@@ -155,13 +155,32 @@ function Hero(props: {
   );
 }
 
+/** Desliza o conteúdo novo a partir do lado para onde o controle foi. Só transform e opacity. */
+function slide(root: HTMLElement | undefined, direction: number): void {
+  if (!root || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  for (const el of root.querySelectorAll<HTMLElement>(".tv-fill, .tv-logo")) {
+    el.animate?.(
+      [
+        { opacity: 0.25, transform: `translateX(${Math.sign(direction) * 6}%)` },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" },
+    );
+  }
+}
+
 function Spotlight(props: { items: UnifiedTitle[]; token: string; keys: ApiKeys; onOpen: (item: UnifiedTitle) => void }) {
   const [index, setIndex] = createSignal(0);
   const total = () => props.items.length;
   const at = (offset: number) => props.items[(index() + offset) % total()];
   const current = () => (total() ? at(0) : undefined);
   const meta = createTitleMeta(current, () => props.keys);
-  const step = (delta: number) => total() && setIndex((i) => (i + delta + total()) % total());
+  let grid: HTMLDivElement | undefined;
+  const step = (delta: number) => {
+    if (!total()) return;
+    setIndex((i) => (i + delta + total()) % total());
+    slide(grid, delta);
+  };
   let button: HTMLButtonElement | undefined;
 
   createEffect(on(total, () => setIndex(0), { defer: true }));
@@ -171,7 +190,7 @@ function Spotlight(props: { items: UnifiedTitle[]; token: string; keys: ApiKeys;
       <Show when={current()!.backdropUrl}>
         {(src) => <img class="tv-ambient" src={src()} alt="" />}
       </Show>
-      <div class="tv-spot">
+      <div class="tv-spot" ref={grid}>
         <div class="tv-spot__main" data-tv-row>
           <button
             type="button"
@@ -214,7 +233,7 @@ function Spotlight(props: { items: UnifiedTitle[]; token: string; keys: ApiKeys;
         <div class="tv-meta tv-meta--muted">
           <For each={meta().parts}>{(part) => <span>{part}</span>}</For>
           <Show when={meta().rating}>
-            <span>{meta().rating}</span>
+            <RatingPill cert={meta().rating} />
           </Show>
         </div>
         <p class="tv-synopsis">{meta().overview}</p>

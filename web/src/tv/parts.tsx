@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { ageColor, ageTextColor } from "../cards";
 import { fetchTitleExtras, fetchTmdbLogo, resolveCatalogTitle, type ApiKeys, type UnifiedTitle } from "../catalog";
 
 export const titleKey = (item: UnifiedTitle) => `${item.mediaType}:${item.id}`;
@@ -54,6 +55,19 @@ export type TitleMeta = { parts: string[]; rating: string; overview: string };
 
 export const ratingLabel = (certification: string) => (/^\d+$/.test(certification) ? `${certification}+` : certification);
 
+/** Selo de classificação indicativa, com o mesmo esquema de cores da web. */
+export function RatingPill(props: { cert: string }) {
+  return (
+    <span
+      class="tv-rating"
+      classList={{ "tv-rating--dark": props.cert === "18" }}
+      style={{ background: ageColor(props.cert), color: ageTextColor(props.cert) }}
+    >
+      {ratingLabel(props.cert)}
+    </span>
+  );
+}
+
 /** Gênero, ano, duração e classificação do título em foco (sem "Série"/"Filme"). */
 export function createTitleMeta(item: () => UnifiedTitle | undefined, keys: () => ApiKeys) {
   const [meta, setMeta] = createSignal<TitleMeta>({ parts: [], rating: "", overview: "" });
@@ -83,7 +97,7 @@ export function createTitleMeta(item: () => UnifiedTitle | undefined, keys: () =
             fetchTitleExtras(input, keys().tmdbToken),
           ])
             .then(([full, extras]) => {
-              if (item() && titleKey(item()!) === key) setMeta(describe(full ?? current, ratingLabel(extras.certification || "L")));
+              if (item() && titleKey(item()!) === key) setMeta(describe(full ?? current, extras.certification));
             })
             .catch(() => undefined);
         }, 250);

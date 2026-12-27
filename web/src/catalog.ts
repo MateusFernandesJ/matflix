@@ -1320,6 +1320,9 @@ export type TitleExtras = {
   trailerKey: string | null;
   titledBackdrop: string | null;
   certification: string;
+  tagline?: string;
+  /** Motivos da classificação indicativa, quando o TMDB informa. */
+  contentWarnings?: string[];
   cast: string[];
   directors: string[];
   writers: string[];
@@ -1361,14 +1364,18 @@ type TmdbVideoRaw = { key?: string; site?: string; type?: string; iso_639_1?: st
 type TmdbExtrasRaw = TmdbDetailRaw & {
   credits?: { cast?: { name?: string }[]; crew?: { name?: string; job?: string }[] };
   keywords?: { keywords?: { name?: string }[]; results?: { name?: string }[] };
-  release_dates?: { results?: { iso_3166_1?: string; release_dates?: { certification?: string }[] }[] };
-  content_ratings?: { results?: { iso_3166_1?: string; rating?: string }[] };
+  tagline?: string;
+  release_dates?: { results?: { iso_3166_1?: string; release_dates?: { certification?: string; descriptors?: string[] }[] }[] };
+  content_ratings?: { results?: { iso_3166_1?: string; rating?: string; descriptors?: string[] }[] };
 };
+
+/** Sem classificação brasileira no catálogo: não presumir "Livre". */
+const UNKNOWN_CERTIFICATION = "N/D";
 
 const EMPTY_EXTRAS: TitleExtras = {
   trailerKey: null,
   titledBackdrop: null,
-  certification: "L",
+  certification: UNKNOWN_CERTIFICATION,
   cast: [],
   directors: [],
   writers: [],
@@ -1384,7 +1391,7 @@ export async function fetchTitleExtras(
   token: string,
 ): Promise<TitleExtras> {
   if (!token.trim()) return EMPTY_EXTRAS;
-  const cacheKey = `tmdb:extras:${item.mediaType}:${item.id}`;
+  const cacheKey = `tmdb:extras:v2:${item.mediaType}:${item.id}`;
   const cached = readCache<TitleExtras>(cacheKey);
   if (cached) return cached;
 
@@ -1410,14 +1417,17 @@ export async function fetchTitleExtras(
       null;
     const bestVideo = pickBest(ptVideos) || pickBest(unknownLanguage) || pickBest(enVideos);
 
-    let certification = "L";
+    let certification = UNKNOWN_CERTIFICATION;
+    let contentWarnings: string[] = [];
     if (item.mediaType === "movie") {
       const brRelease = details.release_dates?.results?.find((entry) => entry.iso_3166_1 === "BR");
       const found = brRelease?.release_dates?.find((entry) => entry.certification?.trim())?.certification?.trim();
       if (found) certification = found;
+      contentWarnings = brRelease?.release_dates?.find((entry) => entry.descriptors?.length)?.descriptors ?? [];
     } else {
       const brRating = details.content_ratings?.results?.find((entry) => entry.iso_3166_1 === "BR");
       if (brRating?.rating?.trim()) certification = brRating.rating.trim();
+      contentWarnings = brRating?.descriptors ?? [];
     }
 
     const crew = details.credits?.crew || [];
@@ -1426,6 +1436,8 @@ export async function fetchTitleExtras(
       trailerKey: bestVideo?.key || null,
       titledBackdrop,
       certification,
+      tagline: details.tagline?.trim() || "",
+      contentWarnings,
       cast: (details.credits?.cast || []).map((member) => member.name || "").filter(Boolean).slice(0, 12),
       directors: crew.filter((member) => member.job === "Director").map((member) => member.name || "").filter(Boolean),
       writers: crew

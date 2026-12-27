@@ -218,18 +218,6 @@
   margin: 0 calc(var(--u) * 14);
 }
 
-.tv-meta > .tv-meta__rating {
-  margin-left: calc(var(--u) * 16);
-  padding: 0 calc(var(--u) * 16);
-  border-radius: var(--radius-sm);
-  background: var(--brand-red);
-  font-weight: 700;
-}
-
-.tv-meta > .tv-meta__rating::before {
-  content: none;
-}
-
 .tv-meta--muted {
   color: var(--dark-on-surface-variant);
   font-size: calc(var(--u) * 36);
@@ -429,56 +417,406 @@
   font-size: calc(var(--u) * 28);
 }
 
+/* Destaque: a imagem inteira (16:9, sem corte), encostada à direita. */
+.tv-hero__art {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  width: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  mask-image: linear-gradient(to right, transparent, #000 22%);
+  animation: tv-slide-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@keyframes tv-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--u) * 48));
+  }
+}
+
+/* Transição entre cards: só transform e opacity (compostas pela GPU). */
+.is-tv .tv-card,
+.is-tv .tvd__episode {
+  transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.is-tv .tv-card:focus,
+.is-tv .tvd__episode:focus {
+  transform: scale(1.06);
+  z-index: 1;
+}
+
+/* Classificação indicativa */
+.tv-rating {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.4em;
+  padding: 0.1em 0.5em;
+  border-radius: var(--radius-sm);
+  font-size: calc(var(--u) * 26);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+/* O preto do 18 some no fundo escuro sem um contorno. */
+.tv-rating--dark {
+  box-shadow: inset 0 0 0 1px var(--dark-outline);
+}
+
+.tv-meta > span.tv-rating {
+  margin-left: calc(var(--u) * 16);
+}
+
+.tv-meta > span.tv-rating::before {
+  content: none;
+}
+
 /* Detalhes */
 .tvd {
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
-  overflow: hidden auto;
+  overflow: hidden;
+  /* clip: o foco nunca rola a tela por baixo da navbar. */
+  overflow: clip;
   background: var(--dark-surface);
 }
 
-.tvd__hero {
-  flex: none;
-  min-height: 92vh;
+.tvd__backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 0.25s;
 }
 
-.tvd__cast {
+.tvd__backdrop.is-ambient {
+  opacity: 0.2;
+}
+
+.tvd__scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to right, var(--dark-surface), var(--scrim-heavy) 40%, transparent 85%),
+    linear-gradient(to top, var(--dark-surface), transparent 40%);
+}
+
+.tvd .tvn {
+  background: transparent;
+}
+
+.tvd__view {
+  position: absolute;
+  inset: var(--tv-nav) 0 0;
+  animation: tv-slide-in 0.25s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.tv-icon {
+  flex: none;
+  width: calc(var(--u) * 34);
+  height: calc(var(--u) * 34);
+}
+
+.tvd__info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: calc(var(--u) * 14);
+  padding: 0 var(--tv-pad);
+}
+
+.tvd__info > * {
+  max-width: calc(var(--u) * 860);
   margin: 0;
+}
+
+.tvd__logo {
+  width: calc(var(--u) * 560);
+  height: calc(var(--u) * 140);
+  font-size: calc(var(--u) * 90);
+}
+
+.tvd__logo--small {
+  width: calc(var(--u) * 460);
+  height: calc(var(--u) * 80);
+  font-size: calc(var(--u) * 64);
+}
+
+.tvd__facts {
+  display: flex;
+  font-size: calc(var(--u) * 34);
+  font-weight: 700;
+}
+
+.tvd__facts > span + span::before {
+  content: "·";
+  margin: 0 calc(var(--u) * 12);
+}
+
+.tvd__advisory {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 16);
+  min-height: calc(var(--u) * 36);
   color: var(--dark-on-surface-variant);
-  font-size: calc(var(--u) * 22);
+  font-size: calc(var(--u) * 26);
+}
+
+.tvd__tagline {
+  font-size: calc(var(--u) * 38);
+  line-height: 1.2;
+}
+
+.tvd__reactions {
+  display: flex;
+  gap: calc(var(--u) * 20);
+}
+
+.is-tv .tvd__round {
+  display: grid;
+  place-items: center;
+  width: calc(var(--u) * 64);
+  height: calc(var(--u) * 64);
+  border-radius: var(--radius-full);
+}
+
+.is-tv .tvd__round[aria-pressed="true"] {
+  background: var(--dark-surface-highest);
+  color: var(--brand-red);
+}
+
+.tvd__actions {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 8);
+  width: calc(var(--u) * 540);
+}
+
+.is-tv .tvd__action {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 16);
+  width: 100%;
+  height: calc(var(--u) * 66);
+  padding: 0 calc(var(--u) * 40);
+  border-radius: var(--radius-full);
+  font-size: calc(var(--u) * 32);
+  font-weight: 700;
+}
+
+.is-tv .tvd__action--primary {
+  height: calc(var(--u) * 78);
+}
+
+/* O botão em foco (ou o principal, sem foco em outro) é o preenchido, como no design. */
+.is-tv .tvd__action:focus,
+.is-tv .tvd__actions:not(:focus-within) .tvd__action--primary {
+  background: var(--dark-on-surface);
+  color: var(--dark-surface);
+  outline-color: var(--brand-red);
+}
+
+.is-tv .tvd__action--primary:not(:focus) {
+  background: var(--dark-surface-high);
+  color: var(--dark-on-surface);
+}
+
+.is-tv .tvd__actions:not(:focus-within) .tvd__action--primary {
+  background: var(--dark-on-surface);
+  color: var(--dark-surface);
 }
 
 .tvd__message {
   min-height: 1.4em;
   margin: 0;
-  font-size: calc(var(--u) * 24);
+  font-size: calc(var(--u) * 22);
 }
 
-.is-tv .tvd__season {
-  flex: none;
-  padding: calc(var(--u) * 12) calc(var(--u) * 28);
+/* Episódios */
+.tvd__eps,
+.tvd__extra {
+  display: flex;
+  flex-direction: column;
+}
+
+.is-tv .tvd__back {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 12);
+  height: calc(var(--u) * 54);
+  margin-left: var(--tv-pad);
+  padding: 0 calc(var(--u) * 32);
   border-radius: var(--radius-full);
   background: var(--dark-surface-high);
+  font-size: calc(var(--u) * 26);
+  font-weight: 600;
+}
+
+.tvd__spotlight {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: calc(var(--u) * 40);
+  align-items: center;
+  padding: calc(var(--u) * 4) var(--tv-pad) 0;
+}
+
+.tvd__spotlight-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--u) * 10);
+  min-width: 0;
+}
+
+.tvd__episode-title {
+  flex: none;
+  line-height: 1.3;
+  overflow: hidden;
+  max-width: 100%;
+  margin: 0;
+  font-size: calc(var(--u) * 36);
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tvd__episode-overview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  min-height: 2.7em;
+  color: var(--dark-on-surface-variant);
   font-size: calc(var(--u) * 24);
 }
 
-.is-tv .tvd__season[aria-current="page"] {
-  background: var(--dark-on-surface);
-  color: var(--dark-surface);
+.is-tv .tvd__resume {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 12);
+  height: calc(var(--u) * 66);
+  padding: 0 calc(var(--u) * 40);
+  border-radius: var(--radius-full);
+  background: var(--brand-red);
+  font-size: calc(var(--u) * 28);
+  font-weight: 700;
+}
+
+.tvd__still {
+  position: relative;
+  justify-self: end;
+  height: calc(var(--u) * 270);
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--dark-surface-container);
+}
+
+.tvd__still-img {
+  animation: tv-slide-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.tvd__remaining {
+  position: absolute;
+  left: calc(var(--u) * 16);
+  bottom: calc(var(--u) * 16);
+  padding: calc(var(--u) * 6) calc(var(--u) * 24);
+  border-radius: var(--radius-full);
+  background: var(--surface-glass);
+  font-size: calc(var(--u) * 22);
+}
+
+.tvd__season-picker {
+  position: relative;
+}
+
+.is-tv .tvd__season-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--u) * 24);
+  min-width: calc(var(--u) * 300);
+  height: calc(var(--u) * 60);
+  padding: 0 calc(var(--u) * 32);
+  border-radius: var(--radius-full);
+  background: var(--dark-surface-high);
+  font-size: calc(var(--u) * 26);
+}
+
+/* Abre para cima: abaixo do seletor está a faixa de episódios, na borda da tela. */
+.tvd-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--u) * 8);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  max-height: calc(var(--u) * 420);
+  overflow: hidden auto;
+  padding: calc(var(--u) * 8);
+  border-radius: var(--radius-md);
+  background: var(--dark-surface-container);
+}
+
+.is-tv .tvd-menu button {
+  flex: none;
+  padding: calc(var(--u) * 14) calc(var(--u) * 28);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: calc(var(--u) * 26);
+}
+
+.is-tv .tvd-menu button:focus {
+  outline-offset: -4px;
+}
+
+.is-tv .tvd-menu button[aria-selected="true"] {
+  background: var(--dark-surface-highest);
+}
+
+.tvd__strip {
+  gap: calc(var(--u) * 24);
+  padding-block: calc(var(--u) * 12);
+}
+
+.tvd__eps .tv-head {
+  padding-top: calc(var(--u) * 8);
+  padding-bottom: 0;
+}
+
+.tvd__eps .tvd__logo--small {
+  height: calc(var(--u) * 60);
+}
+
+/* Nada encolhe na vertical: a tela inteira cabe em 900 unidades. */
+.tvd__eps > * {
+  flex: none;
 }
 
 .is-tv .tvd__episode {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: calc(var(--u) * 8);
-  width: calc(var(--u) * 320);
-  border-radius: var(--radius-default);
+  gap: calc(var(--u) * 6);
+  width: calc(var(--u) * 330);
+  padding: calc(var(--u) * 14);
+  border-radius: var(--radius-md);
+  background: var(--dark-surface-container);
   text-align: left;
-  font-size: calc(var(--u) * 22);
-  line-height: 1.4;
-  padding-bottom: calc(var(--u) * 4);
+}
+
+.is-tv .tvd__episode[aria-current] {
+  background: var(--dark-surface-high);
 }
 
 .tvd__thumb {
@@ -487,13 +825,111 @@
   aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: var(--radius-default);
-  background: var(--dark-surface-container);
+  background: var(--dark-surface-highest);
+}
+
+.tvd__play-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: calc(var(--u) * 56);
+  height: calc(var(--u) * 56);
+  translate: -50% -50%;
+  border: 2px solid var(--dark-on-surface);
+  border-radius: var(--radius-full);
+  background: var(--scrim-mid);
+  opacity: 0;
+}
+
+.tvd__episode:focus .tvd__play-badge {
+  opacity: 1;
+}
+
+.tvd__episode-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--u) * 12);
 }
 
 .tvd__episode-name {
   overflow: hidden;
+  font-size: calc(var(--u) * 26);
+  font-weight: 600;
+  line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.tvd__duration,
+.tvd__status {
+  flex: none;
+  color: var(--dark-on-surface-variant);
+  font-size: calc(var(--u) * 22);
+}
+
+.tvd__status {
+  min-height: 1.4em;
+}
+
+.tvd__status.is-done {
+  color: var(--status-new, #4ade80);
+}
+
+/* Trailers e mais */
+.tvd__extra {
+  justify-content: space-evenly;
+}
+
+.tvd__extra-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--u) * 20);
+  padding: 0 var(--tv-pad);
+}
+
+.tvd__cast {
+  max-width: calc(var(--u) * 860);
+  margin: 0;
+  color: var(--dark-on-surface-variant);
+  font-size: calc(var(--u) * 26);
+}
+
+.tvd-trailer {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-header) + 1);
+  background: #000;
+}
+
+.tvd-trailer video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tvd-trailer__bar {
+  position: absolute;
+  right: var(--tv-pad);
+  bottom: calc(var(--u) * 40);
+  display: flex;
+  gap: calc(var(--u) * 16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-hero__art,
+  .tvd__view,
+  .tvd__still-img {
+    animation: none;
+  }
+
+  .is-tv .tv-card,
+  .is-tv .tvd__episode {
+    transition: none;
+  }
 }
 
 /* Telas compartilhadas com a web, ajustadas para a TV */

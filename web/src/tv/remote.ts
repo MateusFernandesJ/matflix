@@ -15,10 +15,23 @@ const BACK_CODES = new Set([10009, 461]);
 const isDirection = (key: string): key is Direction =>
   key === "ArrowUp" || key === "ArrowDown" || key === "ArrowLeft" || key === "ArrowRight";
 
+const backStack: Array<() => void> = [];
+
+/** Telas internas (episódios, menu de temporada, trailer) tratam o "voltar" antes da navegação. */
+export function pushTvBack(handler: () => void): () => void {
+  backStack.push(handler);
+  return () => {
+    const index = backStack.lastIndexOf(handler);
+    if (index >= 0) backStack.splice(index, 1);
+  };
+}
+
 function scope(): HTMLElement {
   return (
     document.querySelector<HTMLElement>(".modal-card") ??
     document.querySelector<HTMLElement>(".cinema-player") ??
+    document.querySelector<HTMLElement>(".tvd-trailer") ??
+    document.querySelector<HTMLElement>(".tvd-menu") ??
     document.querySelector<HTMLElement>(".tvd") ??
     document.body
   );
@@ -134,7 +147,7 @@ function move(key: Direction): void {
       const nearest = [...targets].sort((a, b) => Math.abs(centerX(a) - x) - Math.abs(centerX(b) - x))[0];
       // Na navbar o foco volta para a seção ativa; nas fileiras, para a última posição visitada.
       const active = targets.find((el) => el.getAttribute("aria-current") === "page");
-      focusElement(active ?? remembered ?? (next.hasAttribute("data-tv-scroll") ? targets[0] : nearest));
+      focusElement(active ?? remembered ?? (next.matches("[data-tv-scroll], [data-tv-first]") ? targets[0] : nearest));
       return;
     }
   }
@@ -164,6 +177,12 @@ export function startTvRemote(handlers: { onBack: () => void; onSearch: () => vo
   const held = new Map<string, number>();
   let lastPop = 0;
 
+  const back = () => {
+    const top = backStack[backStack.length - 1];
+    if (top && !document.querySelector(".cinema-player, .modal-card")) top();
+    else handlers.onBack();
+  };
+
   const recent = (map: Map<string, number>, key: string) => performance.now() - (map.get(key) ?? -1e9) < DUPLICATE_MS;
 
   const dedupe = (event: KeyboardEvent) => {
@@ -183,7 +202,7 @@ export function startTvRemote(handlers: { onBack: () => void; onSearch: () => vo
 
     if (BACK_KEYS.has(event.key) || BACK_CODES.has(event.keyCode) || (event.key === "Backspace" && !isText)) {
       event.preventDefault();
-      handlers.onBack();
+      back();
       return;
     }
     const media = MEDIA_KEYS[event.key];
@@ -208,7 +227,7 @@ export function startTvRemote(handlers: { onBack: () => void; onSearch: () => vo
     if (action === "Back") {
       // O botão B também pode disparar o "voltar" do navegador; espera para não voltar duas vezes.
       window.setTimeout(() => {
-        if (performance.now() - lastPop > 500) handlers.onBack();
+        if (performance.now() - lastPop > 500) back();
       }, 180);
       return;
     }
