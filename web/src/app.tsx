@@ -875,7 +875,7 @@ export function App() {
         });
       }
     } finally {
-      setEpisodesLoading(false);
+      if (requestId === seasonRequestId) setEpisodesLoading(false);
     }
   };
 
@@ -985,6 +985,7 @@ export function App() {
     setSeasonEpisodes([]);
     setSelectedSeason(1);
     setSelectedEpisode(null);
+    setEpisodesLoading(item.mediaType === "tv");
     setDetailLoading(true);
     requestAnimationFrame(() => {
       modalBackdropEl?.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -1018,6 +1019,7 @@ export function App() {
       // Cards and the hero already have enough data to open the detail/player.
       // Keep that data usable when optional catalog enrichment is unavailable.
       if (!resolved) {
+        if (item.mediaType === "tv") setEpisodesLoading(false);
         if (autoWatch) await handleWatch(item, opts?.preferredUnit);
         return item;
       }
@@ -1107,6 +1109,7 @@ export function App() {
     } catch (error) {
       if (requestId !== detailRequestId) return null;
       setStreamMessage(error instanceof Error ? error.message : "Erro ao carregar detalhes.");
+      if (item.mediaType === "tv") setEpisodesLoading(false);
       // A transient TMDB/Fanart/OMDb failure must not make the hero/card appear dead.
       // Playback can still use the title payload that came from the catalog.
       if (autoWatch) await handleWatch(item, opts?.preferredUnit);
