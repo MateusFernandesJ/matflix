@@ -2844,7 +2844,13 @@ body.is-scroll-locked {
 }
 
 .catalog-main .carousel-track:has(.card-slot.is-expanded) {
+  position: relative;
   overflow: visible;
+}
+
+.catalog-main:has(.card-slot.is-expanded) {
+  position: relative;
+  z-index: 50;
 }
 
 .card-slot { position: relative; aspect-ratio: 16 / 9; z-index: 1; min-width: 0; }

@@ -1,6 +1,6 @@
-import { For, Show, createEffect, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
-import type { UnifiedTitle } from "./catalog";
+import { fetchTitledBackdrop, type UnifiedTitle } from "./catalog";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { HeroSlider } from "./hero-slider";
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon } from "./icons";
@@ -23,6 +23,7 @@ export type CatalogRowSection = {
 type CatalogHomeProps = {
   hero: UnifiedTitle | null;
   heroSlides: UnifiedTitle[];
+  tmdbToken: string;
   loading: boolean;
   heroError: string;
   hasTmdb: boolean;
@@ -44,6 +45,36 @@ const SKELETON_KEYS = ["s1", "s2", "s3", "s4", "s5", "s6"];
 
 const heroImageUrl = (url: string | null) =>
   url?.replace(/\/t\/p\/w(?:342|500|780)\//, "/t/p/w1280/") || null;
+
+const titledBackdropWatchers = new Map<Element, () => void>();
+let titledBackdropObserver: IntersectionObserver | null = null;
+
+function observeTitledBackdrop(el: Element, callback: () => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    callback();
+    return () => undefined;
+  }
+  if (!titledBackdropObserver) {
+    titledBackdropObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const work = titledBackdropWatchers.get(entry.target);
+          if (!work) continue;
+          titledBackdropWatchers.delete(entry.target);
+          titledBackdropObserver?.unobserve(entry.target);
+          work();
+        }
+      },
+      { rootMargin: "250px" },
+    );
+  }
+  titledBackdropWatchers.set(el, callback);
+  titledBackdropObserver.observe(el);
+  return () => {
+    if (titledBackdropWatchers.delete(el)) titledBackdropObserver?.unobserve(el);
+  };
+}
 
 function Hero(props: {
   hero: UnifiedTitle | null;
@@ -121,12 +152,32 @@ function Hero(props: {
 
 export function LandscapeCard(props: {
   item: UnifiedTitle;
+  tmdbToken: string;
   original: boolean;
   onOpen: (item: UnifiedTitle) => void;
 }) {
-  const src = () => props.item.backdropUrl || props.item.posterUrl;
+  const [cardImage, setCardImage] = createSignal<string | null>(null);
+  let cardEl!: HTMLButtonElement;
+
+  onMount(() => {
+    const fallback = props.item.backdropUrl || props.item.posterUrl;
+    const token = props.tmdbToken;
+    if (!token?.trim()) {
+      setCardImage(fallback);
+      return;
+    }
+    const stop = observeTitledBackdrop(cardEl, () => {
+      fetchTitledBackdrop({ id: props.item.id, mediaType: props.item.mediaType }, token)
+        .then((url) => setCardImage(url || fallback))
+        .catch(() => setCardImage(fallback));
+    });
+    onCleanup(stop);
+  });
+
+  const src = () => cardImage();
   return (
     <button
+      ref={cardEl}
       type="button"
       class="ch-card nav-item focusable"
       aria-label={`Abrir detalhes: ${props.item.title}`}
@@ -182,6 +233,7 @@ function Top10Card(props: {
 
 function RowSection(props: {
   section: CatalogRowSection;
+  tmdbToken: string;
   isOriginal: (item: UnifiedTitle) => boolean;
   isAddedToday: (item: UnifiedTitle) => boolean;
   onOpen: (item: UnifiedTitle) => void;
@@ -367,7 +419,7 @@ function RowSection(props: {
                             onOpen={props.onOpen}
                           />
                         ) : (
-                          <LandscapeCard item={item} original={props.isOriginal(item)} onOpen={props.onOpen} />
+                          <LandscapeCard item={item} tmdbToken={props.tmdbToken} original={props.isOriginal(item)} onOpen={props.onOpen} />
                         )}
                       </div>
                     )}
@@ -431,6 +483,7 @@ export function CatalogHomePage(props: CatalogHomeProps) {
           {(section) => (
             <RowSection
               section={section}
+              tmdbToken={props.tmdbToken}
               isOriginal={props.isOriginal}
               isAddedToday={props.isAddedToday}
               onOpen={(item) => props.onOpenItem(item)}

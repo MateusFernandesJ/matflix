@@ -576,6 +576,14 @@
   transform: scale(1.05);
 }
 
+.ch-card:hover,
+.ch-card:focus-visible,
+.ch-top10-card:hover,
+.ch-top10-card:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
 .ch-card__scrim {
   position: absolute;
   inset: 0;

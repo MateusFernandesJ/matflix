@@ -2146,6 +2146,7 @@ export function App() {
           ======================= */}
       <Show when={view() === "home"}>
         <CatalogHomePage
+          tmdbToken={settings().tmdbToken}
           hero={featured()}
           heroSlides={heroSlides()}
           loading={homeLoading() || !catalogReady()}
@@ -2184,6 +2185,7 @@ export function App() {
         <Show when={view() === "mylist"}>
           <MyListPage
             items={home().myList}
+            tmdbToken={settings().tmdbToken}
             loading={homeLoading() || !catalogReady()}
             isOriginal={isOriginalTitle}
             onOpenItem={(item) => {

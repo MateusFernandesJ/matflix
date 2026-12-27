@@ -13,6 +13,7 @@ const SKELETON_KEYS = ["s1", "s2", "s3", "s4", "s5", "s6"];
    ======================== */
 export function MyListPage(props: {
   items: UnifiedTitle[];
+  tmdbToken: string;
   loading: boolean;
   isOriginal: (item: UnifiedTitle) => boolean;
   onOpenItem: (item: UnifiedTitle) => void;
@@ -72,7 +73,7 @@ export function MyListPage(props: {
         >
           <div class="sp-grid">
             <For each={props.items}>
-              {(item) => <LandscapeCard item={item} original={props.isOriginal(item)} onOpen={props.onOpenItem} />}
+              {(item) => <LandscapeCard item={item} tmdbToken={props.tmdbToken} original={props.isOriginal(item)} onOpen={props.onOpenItem} />}
             </For>
           </div>
         </Show>
