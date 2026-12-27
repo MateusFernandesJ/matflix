@@ -29,3 +29,8 @@ web/.dev.vars
 /frontend.zip
 /frontend/
 /web/frontend.zip
+
+# Tizen build artifacts
+/web/dist-tizen/
+/build/
+/web/node_modules

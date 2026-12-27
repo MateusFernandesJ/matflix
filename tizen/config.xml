@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns:tizen="http://tizen.org/ns/widgets"
+        xmlns="http://w3.org/ns/widgets"
+        id="http://msflix.app/tv"
+        version="1.0.0"
+        viewmodes="maximized">
+
+  <access origin="*" subdomains="true"></access>
+  <tizen:allow-navigation>*</tizen:allow-navigation>
+
+  <tizen:application id="MSFLIXTV01.MsflixTv"
+                     package="MSFLIXTV01"
+                     required_version="5.5" />
+
+  <content src="index.html" />
+
+  <feature name="http://tizen.org/feature/screen.size.normal.1080.1920" />
+
+  <icon src="icon.png" />
+
+  <tizen:metadata key="http://tizen.org/metadata/app_ui_type/base_screen_resolution"
+                  value="extensive" />
+  <tizen:metadata key="http://samsung.com/tv/metadata/prelaunch.support"
+                  value="true" />
+
+  <name>MSFLIX</name>
+
+  <tizen:privilege name="http://tizen.org/privilege/internet" />
+  <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice" />
+  <tizen:privilege name="http://tizen.org/privilege/tv.window" />
+
+  <tizen:profile name="tv-samsung" />
+
+  <tizen:setting screen-orientation="landscape"
+                 context-menu="disable"
+                 background-support="disable"
+                 encryption="disable"
+                 install-location="auto"
+                 hwkey-event="enable" />
+</widget>
