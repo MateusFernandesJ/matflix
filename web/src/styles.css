@@ -7,6 +7,7 @@
 @import "./fonts.css";
 @import "./styles/catalog-home.css";
 @import "./styles/subpages.css";
+@import "./styles/detail-modal.css";
 
 .app-shell {
   min-height: 100vh;
@@ -4063,4 +4064,3 @@
   10% { opacity: 1; }
   100% { opacity: 0.3; transform: translate(10vw, 100vh); }
 }
-

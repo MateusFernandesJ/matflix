@@ -155,6 +155,7 @@
   --fs-headline-md: 22px;
   --fs-title-tv: 24px;
   --fs-title-md: 16px;
+  --fs-body-lg: 17px;
   --fs-body-tv: 22px;
   --fs-body-md: 14px;
   --fs-label-sm: 12px;
@@ -162,7 +163,27 @@
   --lh-headline-md: 28px;
   --lh-title-tv: 30px;
   --lh-title-md: 22px;
+  --lh-body-lg: 24px;
   --lh-body-tv: 30px;
   --lh-body-md: 20px;
   --lh-label-sm: 16px;
+
+  /* Detail modal tokens (design/modal_serie/code.html) */
+  --dm-max-width: 896px;
+  --dm-hero-max-height: 480px;
+  --dm-surface-btn: rgba(20, 20, 20, 0.5);
+  --dm-surface-close: rgba(20, 20, 20, 0.8);
+  --dm-surface-thumb-overlay: rgba(20, 20, 20, 0.35);
+  --dm-surface-card-btn: rgba(20, 20, 20, 0.4);
+  --dm-surface-ep-active: rgba(42, 42, 42, 0.9);
+  --dm-surface-dropdown-hover: rgba(255, 255, 255, 0.08);
+  --dm-surface-cta-hover: rgba(255, 255, 255, 0.85);
+  --dm-surface-scrim-hero-h: rgba(20, 20, 20, 0.85);
+  --dm-surface-scrim-hero-v: rgba(20, 20, 20, 0.55);
+  --dm-surface-scrim-card-top: rgba(20, 20, 20, 0.75);
+  --dm-ring-subtle: rgba(255, 255, 255, 0.4);
+  --dm-ring-card: rgba(255, 255, 255, 0.5);
+  --dm-ink-50: rgba(255, 255, 255, 0.5);
+  --dm-ink-65: rgba(255, 255, 255, 0.65);
+  --dm-ink-90: rgba(255, 255, 255, 0.9);
 }
