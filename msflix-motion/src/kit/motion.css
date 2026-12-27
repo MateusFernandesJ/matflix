@@ -1,0 +1,126 @@
+/* Regra da casa: só transform e opacity em loop. Exceção: a entrada "trace" (roda uma vez). */
+.ml { position: relative; max-width: 100%; flex: none; --sp: 1; --intro: 0s; }
+.ml-breathe, .ml-float, .ml-curtain, .ml-curtain-in, .ml-l, .ml-w, .ml-halo, .ml-ghost, .ml-shine, .ml-snow { position: absolute; inset: 0; }
+.ml-l, .ml-w, .ml-shine, .ml-snow { pointer-events: none; }
+.ml .ml-s { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ml-paused, .ml-paused * , .ml-paused *::after, .ml-paused *::before { animation-play-state: paused !important; }
+
+/* ---------- entradas ---------- */
+.ml-in-cascade .ml-l { animation: ml-cascade calc(.8s * var(--sp)) cubic-bezier(.2,1.3,.35,1) calc(var(--i) * 80ms * var(--sp)) both; }
+.ml-in-zoom .ml-l { animation: ml-zoom calc(.9s * var(--sp)) cubic-bezier(.16,1,.3,1) calc(var(--c) * 110ms * var(--sp)) both; }
+.ml-in-flip .ml-l { animation: ml-flip calc(.8s * var(--sp)) cubic-bezier(.2,.9,.25,1) calc(var(--i) * 95ms * var(--sp)) both; }
+.ml-in-assemble .ml-l { animation: ml-assemble calc(.85s * var(--sp)) cubic-bezier(.16,1,.3,1) calc(var(--i) * 75ms * var(--sp)) both; }
+.ml-in-elastic .ml-l { animation: ml-elastic calc(.95s * var(--sp)) ease-out calc(var(--i) * 80ms * var(--sp)) both; }
+.ml-in-focus .ml-curtain { animation: ml-focus calc(1.4s * var(--sp)) cubic-bezier(.3,0,.2,1) both; }
+.ml-in-focus .ml-ghost { filter: blur(10px); opacity: 0; animation: ml-ghost calc(1.4s * var(--sp)) ease-out both; }
+.ml-in-curtain .ml-curtain { overflow: hidden; animation: ml-cur calc(1.1s * var(--sp)) cubic-bezier(.7,0,.2,1) both; }
+.ml-in-curtain .ml-curtain-in { animation: ml-cur-in calc(1.1s * var(--sp)) cubic-bezier(.7,0,.2,1) both; }
+.ml-in-trace .ml-curtain { animation: ml-fade calc(.8s * var(--sp)) ease calc(1.4s * var(--sp)) both; }
+.ml .ml-trace { overflow: visible; fill: none; stroke: #ff1a1a; stroke-width: 1.4; opacity: 0; }
+.ml-trace path { stroke-dasharray: 1 1; }
+.ml-in-trace .ml-trace { animation: ml-trace-o calc(2.3s * var(--sp)) linear both; }
+.ml-in-trace .ml-trace path { animation: ml-trace calc(1.5s * var(--sp)) cubic-bezier(.45,0,.25,1) both; }
+/* o gorro sempre cai depois das letras */
+.ml:not(.ml-in-none) .ml-l.ml-hat { animation: ml-hat-drop calc(.75s * var(--sp)) cubic-bezier(.3,1.5,.45,1) calc(var(--intro) - .35s * var(--sp)) both; }
+
+@keyframes ml-cascade { from { opacity: 0; transform: translateY(-40%) scale(.92, 1.12); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes ml-zoom { from { opacity: 0; transform: scale(2.2); } 45% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes ml-flip { from { opacity: 0; transform: perspective(700px) rotateY(-95deg); } 35% { opacity: 1; } to { opacity: 1; transform: perspective(700px) rotateY(0); } }
+@keyframes ml-assemble { from { opacity: 0; transform: translateY(calc(var(--dir) * 70%)); } to { opacity: 1; transform: none; } }
+@keyframes ml-elastic { 0% { opacity: 0; transform: scale(.2); } 25% { opacity: 1; } 45% { transform: scale(1.14, .9); } 65% { transform: scale(.95, 1.05); } 82% { transform: scale(1.02, .99); } 100% { opacity: 1; transform: none; } }
+@keyframes ml-focus { from { opacity: 0; transform: scale(1.1); } 40% { opacity: 0; } to { opacity: 1; transform: none; } }
+@keyframes ml-ghost { from { opacity: 0; transform: scale(1.18); } 35% { opacity: .9; } to { opacity: 0; transform: none; } }
+@keyframes ml-cur { from { transform: translateX(-100%); } to { transform: none; } }
+@keyframes ml-cur-in { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes ml-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ml-trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes ml-trace-o { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes ml-hat-drop { from { opacity: 0; transform: translate(6%, -45%) rotate(30deg); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
+
+/* ---------- repouso ---------- */
+.ml-idle-breathe .ml-breathe { animation: ml-breathe calc(4s * var(--sp)) ease-in-out var(--intro) infinite; }
+.ml-idle-float .ml-float { animation: ml-float calc(3.6s * var(--sp)) ease-in-out var(--intro) infinite; }
+.ml-idle-wave .ml-w { animation: ml-idle-wave calc(3.4s * var(--sp)) ease-in-out calc(var(--intro) + var(--i) * 110ms * var(--sp)) infinite; }
+.ml-idle-wave .ml-hat .ml-w { animation-delay: calc(var(--intro) + 5 * 110ms * var(--sp)); }
+.ml-idle-hat .ml-hat .ml-w { animation: ml-swing calc(2.8s * var(--sp)) ease-in-out var(--intro) infinite; }
+.ml-halo { filter: blur(14px) saturate(1.4); opacity: 0; animation: ml-halo calc(3.2s * var(--sp)) ease-in-out var(--intro) infinite; }
+.ml-shine { overflow: hidden; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
+.ml-shine span { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; transform: translateX(-100%);
+  background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.55) 50%, transparent 65%);
+  animation: ml-shine calc(4s * var(--sp)) ease-in-out var(--intro) infinite; }
+.ml-snow { overflow: hidden; container-type: size; }
+.ml-snow i { position: absolute; top: -6px; width: var(--s); height: var(--s); border-radius: 50%; background: #fff; opacity: .8;
+  animation: ml-snow var(--t) linear var(--d) infinite; }
+
+@keyframes ml-breathe { 50% { transform: scale(1.035); } }
+@keyframes ml-float { 50% { transform: translateY(-4%); } }
+@keyframes ml-idle-wave { 0%, 40%, 100% { transform: none; } 15% { transform: translateY(-4.5%); } }
+@keyframes ml-swing { 0%, 55%, 100% { transform: none; } 65% { transform: rotate(8deg); } 76% { transform: rotate(-5deg); } 87% { transform: rotate(2.5deg); } }
+@keyframes ml-halo { 50% { opacity: .85; } }
+@keyframes ml-shine { 0% { transform: translateX(-100%); } 45%, 100% { transform: translateX(100%); } }
+@keyframes ml-snow { to { transform: translate(12px, calc(100cqh + 12px)); } }
+
+/* ---------- loaders ---------- */
+.mld { display: grid; place-items: center; --sp: 1; animation: ml-fade .2s linear var(--delay, 0ms) both; }
+.mld-full { position: fixed; inset: 0; z-index: 9999; background: #0b0b0d; }
+.mld-box { position: relative; max-width: 100%; }
+.mld-box > .ml { display: block; }
+
+.mld-wave .ml-l { animation: mld-wave calc(1.4s * var(--sp)) ease-in-out calc(var(--i) * 110ms * var(--sp)) infinite; }
+.mld-wave .ml-hat { --i: 5 !important; }
+@keyframes mld-wave { 0%, 60%, 100% { transform: none; opacity: .45; } 30% { transform: translateY(-6%); opacity: 1; } }
+
+.mld-dim { opacity: .18; filter: grayscale(1) brightness(1.6); }
+.mld-clip, .mld-clip-in { position: absolute; inset: 0; }
+.mld-clip { overflow: hidden; animation: mld-fill calc(2.2s * var(--sp)) cubic-bezier(.5,0,.3,1) infinite; }
+.mld-clip-in { animation: mld-fill-in calc(2.2s * var(--sp)) cubic-bezier(.5,0,.3,1) infinite; }
+@keyframes mld-fill { 0% { transform: translateY(100%); opacity: 1; } 70%, 85% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes mld-fill-in { 0% { transform: translateY(-100%); } 70%, 100% { transform: none; } }
+.mld-det .mld-clip { animation: none; transform: translateY(calc((1 - var(--p)) * 100%)); transition: transform .3s ease; }
+.mld-det .mld-clip-in { animation: none; transform: translateY(calc((var(--p) - 1) * 100%)); transition: transform .3s ease; }
+
+.mld-sweeper { position: absolute; inset: 0; overflow: hidden; animation: mld-sw calc(1.6s * var(--sp)) ease-in-out infinite; }
+.mld-sweeper-in { position: absolute; inset: 0; animation: mld-sw-in calc(1.6s * var(--sp)) ease-in-out infinite; }
+.mld-sweeper { -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent); mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent); }
+@keyframes mld-sw { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes mld-sw-in { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
+
+.mld-track { position: relative; height: 4px; margin-top: 8%; border-radius: 4px; overflow: hidden; background: rgba(128,128,128,.28); }
+.mld-track span { position: absolute; inset: 0; background: linear-gradient(90deg, #c40810, #ff2a2a); transform-origin: left; animation: mld-bar calc(1.3s * var(--sp)) ease-in-out infinite; }
+@keyframes mld-bar { from { transform: translateX(-60%) scaleX(.4); } to { transform: translateX(100%) scaleX(.6); } }
+.mld-det .mld-track span { animation: none; transform: scaleX(var(--p)); transition: transform .3s ease; }
+
+.mld-ring .mld-box { aspect-ratio: 1; display: grid; place-items: center; }
+.mld-ring .mld-box > .ml { width: 62% !important; }
+.mld-arc { position: absolute; inset: 0; border-radius: 50%; border: 3px solid rgba(229,9,20,.18); border-top-color: #ff1a1a; animation: mld-spin calc(.9s * var(--sp)) linear infinite; }
+@keyframes mld-spin { to { transform: rotate(360deg); } }
+
+.mld-pulse .ml { animation: ml-breathe calc(1.4s * var(--sp)) ease-in-out infinite; position: relative; z-index: 1; }
+.mld-wavering { position: absolute; left: 50%; top: 50%; width: 100%; aspect-ratio: 1; margin: -50% 0 0 -50%; border-radius: 50%; border: 2px solid #e50914; opacity: 0; pointer-events: none; animation: mld-ripple calc(2s * var(--sp)) ease-out infinite; }
+.mld-wavering + .mld-wavering { animation-delay: calc(1s * var(--sp)); }
+@keyframes mld-ripple { from { transform: scale(.45); opacity: .7; } to { transform: scale(1.15); opacity: 0; } }
+
+.mld-trio { display: flex; justify-content: center; gap: 10px; margin-top: 8%; }
+.mld-trio i { width: 9px; height: 9px; border-radius: 50%; background: #e50914; animation: mld-dot calc(1s * var(--sp)) ease-in-out infinite; }
+.mld-trio i:nth-child(2) { animation-delay: calc(.15s * var(--sp)); }
+.mld-trio i:nth-child(3) { animation-delay: calc(.3s * var(--sp)); }
+@keyframes mld-dot { 0%, 100% { opacity: .3; transform: scale(.8); } 40% { opacity: 1; transform: scale(1.2) translateY(-5px); } }
+
+/* ---------- esqueleto do catálogo ---------- */
+.msk { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; width: 100%; }
+.msk-poster, .msk-line { position: relative; overflow: hidden; background: rgba(128,128,128,.18); border-radius: 6px; }
+.msk-poster { aspect-ratio: 2 / 3; }
+.msk-line { height: 10px; margin-top: 8px; width: 70%; }
+.msk-poster::after, .msk-line::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.12), transparent); animation: msk 1.4s linear infinite; }
+@keyframes msk { to { transform: translateX(100%); } }
+
+/* ---------- acessibilidade: sem movimento, loaders só pulsam ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .ml *, .msk *::after, .mld * { animation: none !important; transition: none !important; }
+  .ml-trace, .ml-halo, .ml-ghost, .ml-snow, .ml-shine, .mld-wavering, .mld-sweeper { display: none; }
+  .mld-sweep .mld-dim { opacity: 1; filter: none; }
+  .mld:not(.mld-det) .mld-box { animation: ml-soft 1.8s ease-in-out infinite; }
+  .mld:not(.mld-det) .mld-clip { transform: none; }
+}
+@keyframes ml-soft { 50% { opacity: .5; } }

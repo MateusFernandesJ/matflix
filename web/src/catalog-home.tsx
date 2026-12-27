@@ -42,6 +42,9 @@ type CatalogHomeProps = {
 
 const SKELETON_KEYS = ["s1", "s2", "s3", "s4", "s5", "s6"];
 
+const heroImageUrl = (url: string | null) =>
+  url?.replace(/\/t\/p\/w(?:342|500|780)\//, "/t/p/w1280/") || null;
+
 function Hero(props: {
   hero: UnifiedTitle | null;
   loading: boolean;
@@ -53,11 +56,11 @@ function Hero(props: {
     <section class="ch-hero" aria-labelledby="ch-hero-title">
       <Show when={props.hero}>
         {(hero) => (
-          <Show when={hero().backdropUrl || hero().posterUrl}>
+          <Show when={heroImageUrl(hero().backdropUrl || hero().posterUrl)}>
             {(src) => (
               <img
                 class="ch-hero__bg"
-                src={src()}
+                src={src()!}
                 alt=""
                 width="1280"
                 height="720"

@@ -29,6 +29,8 @@ import { ChristmasShowcaseSection } from "./christmas-section";
 import { HERO_CHRISTMAS_IDS } from "./christmas";
 import { HeroSlider } from "./hero-slider";
 import { CatalogHomePage, type CatalogRowSection } from "./catalog-home";
+import { MSLogo } from "../../msflix-motion/src/kit/MSLogo";
+import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { categoryBySlug, type GenreCategory } from "./categories";
 import { CategoriesPage, HistoryPage, MyListPage } from "./subpages";
@@ -130,8 +132,8 @@ export function App() {
   const [catalogReady, setCatalogReady] = createSignal(false);
   const [splashExiting, setSplashExiting] = createSignal(false);
   const [splashFading, setSplashFading] = createSignal(false);
+  const [splashLogoIntro, setSplashLogoIntro] = createSignal(false);
   const [splashHidden, setSplashHidden] = createSignal(false);
-  let splashLogoRef: HTMLImageElement | undefined;
   let splashTimer: number | undefined;
   onCleanup(() => {
     if (splashTimer) window.clearTimeout(splashTimer);
@@ -222,6 +224,28 @@ export function App() {
   const [streamsLoading, setStreamsLoading] = createSignal(false);
   const [streamMessage, setStreamMessage] = createSignal("");
   const [activePlayer, setActivePlayer] = createSignal<Stream | null>(null);
+
+  const documentLocked = createMemo(() => Boolean(detailModal() || settingsOpen() || activePlayer()));
+
+  createEffect(() => {
+    if (!documentLocked() || typeof window === "undefined") return;
+
+    const scrollY = window.scrollY;
+    const body = document.body;
+    const html = document.documentElement;
+    html.classList.add("is-scroll-locked");
+    body.classList.add("is-scroll-locked");
+    body.style.top = `-${scrollY}px`;
+    body.style.width = "100%";
+
+    onCleanup(() => {
+      html.classList.remove("is-scroll-locked");
+      body.classList.remove("is-scroll-locked");
+      body.style.removeProperty("top");
+      body.style.removeProperty("width");
+      window.scrollTo(0, scrollY);
+    });
+  });
   const [playerStream, setPlayerStream] = createSignal<Stream | null>(null);
   const [playerItem, setPlayerItem] = createSignal<UnifiedTitle | null>(null);
   const [playbackStartMode, setPlaybackStartMode] = createSignal<PlaybackStartMode>("resume");
@@ -1441,6 +1465,7 @@ export function App() {
       setCatalogReady(false);
       setSplashExiting(false);
       setSplashFading(false);
+      setSplashLogoIntro(false);
       setSplashHidden(false);
     }
     setAuthUser(normalized);
@@ -1483,6 +1508,7 @@ export function App() {
     setCatalogReady(false);
     setSplashExiting(false);
     setSplashFading(false);
+    setSplashLogoIntro(false);
     setSplashHidden(true);
     setAuthUser(null);
     setAuthStatus("unauthenticated");
@@ -2013,28 +2039,17 @@ export function App() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
-  // Animate the splash logo into the topbar and fade the black background.
+  // Reveal the motion logo only after the first usable catalog view exists.
   createEffect(() => {
-    if (!catalogReady() || splashExiting() || splashHidden()) return;
-    setSplashExiting(true);
-    requestAnimationFrame(() => {
-      const logo = splashLogoRef;
-      const target = document.querySelector(".brand-logo") as HTMLElement | null;
-      if (logo && target) {
-        const a = logo.getBoundingClientRect();
-        const b = target.getBoundingClientRect();
-        const dx = b.left + b.width / 2 - (a.left + a.width / 2);
-        const dy = b.top + b.height / 2 - (a.top + a.height / 2);
-        const scale = a.height ? b.height / a.height : 1;
-        logo.style.setProperty("--boot-dx", `${dx}px`);
-        logo.style.setProperty("--boot-dy", `${dy}px`);
-        logo.style.setProperty("--boot-scale", `${scale}`);
-      }
-    });
+    if (!catalogReady() || splashLogoIntro() || splashHidden() || typeof window === "undefined") return;
+    setSplashLogoIntro(true);
     splashTimer = window.setTimeout(() => {
-      setSplashHidden(true);
-      splashTimer = undefined;
-    }, 650);
+      setSplashExiting(true);
+      splashTimer = window.setTimeout(() => {
+        setSplashHidden(true);
+        splashTimer = undefined;
+      }, reducedMotion() ? 0 : 850);
+    }, reducedMotion() ? 0 : 3100);
   });
 
   const profileMenu = () => (
@@ -2510,17 +2525,21 @@ export function App() {
         aria-label="Carregando catálogo"
       >
         <div class="boot-splash__bg" />
-        <img
-          src="/logo.svg"
-          alt="MSflix"
-          class="boot-splash__logo"
-          decoding="async"
-          loading="eager"
-          ref={(el) => (splashLogoRef = el)}
-        />
-        <div class="boot-splash__spinner-wrap">
-          <span class="player-spinner player-spinner--lg boot-splash__spinner" aria-hidden="true" />
-        </div>
+        <Show when={!splashLogoIntro()}>
+          <MSLoader kind="ring" variant="icon" speed={1} delay={250} label="Carregando catálogo" />
+        </Show>
+        <Show when={splashLogoIntro()}>
+          <div class="boot-splash__logo" classList={{ "is-zooming": splashExiting() }}>
+            <MSLogo
+              variant="logo"
+              intro="trace"
+              idle={[]}
+              speed={0.75}
+              width="min(80vw, 520px)"
+              label="MSFLIX"
+            />
+          </div>
+        </Show>
       </div>
     </Show>
     </>

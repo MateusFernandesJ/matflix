@@ -18,6 +18,16 @@
   overflow-x: clip;
 }
 
+html.is-scroll-locked {
+  overscroll-behavior: none;
+}
+
+body.is-scroll-locked {
+  position: fixed;
+  width: 100%;
+  overscroll-behavior: none;
+}
+
 .focusable:focus-visible {
   outline: 2px solid var(--dark-on-surface);
   outline-offset: 2px;
@@ -3111,16 +3121,18 @@
   position: fixed;
   inset: 0;
   z-index: 9999;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--cinema-black);
   pointer-events: none;
-  transition: opacity 300ms ease;
+  transition: opacity 850ms var(--ease-enter);
 }
 
 .boot-splash.is-fading {
+  opacity: 0;
+}
+
+.boot-splash.is-exiting {
   opacity: 0;
 }
 
@@ -3138,38 +3150,38 @@
 .boot-splash__logo {
   position: relative;
   z-index: 1;
-  height: 53.07px;
-  width: auto;
-  opacity: 0.9;
-  transition: transform 600ms cubic-bezier(0.2, 0, 0, 1);
-  will-change: transform;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-}
-
-.boot-splash.is-exiting .boot-splash__logo {
-  transform: translate3d(var(--boot-dx, 0px), var(--boot-dy, 0px), 0) scale(var(--boot-scale, 1));
-}
-
-.boot-splash__spinner-wrap {
-  position: relative;
-  z-index: 1;
-  transition: transform 400ms cubic-bezier(0.2, 0, 0, 1), opacity 350ms ease;
+  display: grid;
+  place-items: center;
+  width: min(80vw, 520px);
+  transform: scale(1);
+  opacity: 1;
+  transition: transform 850ms cubic-bezier(0.16, 1, 0.3, 1), opacity 850ms ease;
   will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
 }
 
-.boot-splash.is-exiting .boot-splash__spinner-wrap {
-  transform: scale(0.88);
+.boot-splash__logo.is-zooming {
+  transform: scale(7);
   opacity: 0;
 }
 
-.boot-splash__spinner {
-  display: block;
+.boot-splash > .mld {
   position: relative;
   z-index: 1;
-  will-change: transform;
-  backface-visibility: hidden;
+}
+
+.boot-splash > .mld-ring .mld-box > .ml {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash,
+  .boot-splash__logo {
+    transition: none;
+  }
+
+  .boot-splash__logo.is-zooming {
+    transform: none;
+  }
 }
 
 .login-loading {

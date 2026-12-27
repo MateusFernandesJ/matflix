@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { bytes, type Stream } from "./api";
+import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import type { TitleExtras, UnifiedEpisode, UnifiedSeason, UnifiedTitle } from "./catalog";
 import {
   CheckIcon,
@@ -11,6 +12,9 @@ import {
   VolumeOffIcon,
   VolumeUpIcon,
 } from "./icons";
+
+const modalBackdropUrl = (url: string | null) =>
+  url?.replace(/\/t\/p\/w(?:342|500|780)\//, "/t/p/w1280/") || null;
 
 export type SeasonDropdownProps = {
   seasons: UnifiedSeason[];
@@ -355,13 +359,15 @@ export function DetailModal(props: DetailModalProps) {
             onCanPlay={() => props.onVideoCanPlay()}
             onError={() => props.onVideoError()}
           />
-          <Show when={props.extras?.titledBackdrop || props.item.backdropUrl || props.item.posterUrl}>
+          <Show when={modalBackdropUrl(props.extras?.titledBackdrop || props.item.backdropUrl || props.item.posterUrl)}>
             {(src) => (
               <img
                 class="dm-hero__img"
                 classList={{ "is-hidden": props.videoReady }}
-                src={src()}
+                src={src()!}
                 alt={`Cena de ${props.item.title}`}
+                fetchpriority="high"
+                decoding="async"
               />
             )}
           </Show>
@@ -565,10 +571,8 @@ export function DetailModal(props: DetailModalProps) {
               <Show
                 when={!props.episodesLoading}
                 fallback={
-                  <div class="dm-episodes__list" role="status" aria-label="Carregando episódios">
-                    <For each={[1, 2, 3, 4]}>
-                      {() => <div class="dm-episode-skeleton skeleton" aria-hidden="true" />}
-                    </For>
+                  <div class="dm-episodes__loading" role="status" aria-label="Carregando episódios">
+                    <MSLoader kind="ring" variant="icon" speed={1} delay={250} label="Carregando episódios" />
                   </div>
                 }
               >

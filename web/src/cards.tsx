@@ -174,7 +174,7 @@ export function NetflixCard(props: NetflixCardProps) {
     const url = cardImageUrl();
     if (!url || !/\/t\/p\/[^/]+\//.test(url)) return undefined;
     const base = url.replace(/\/t\/p\/[^/]+\//, "/t/p/");
-    return `${base.replace("/t/p/", "/t/p/w185/")} 185w, ${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w`;
+    return `${base.replace("/t/p/", "/t/p/w185/")} 185w, ${base.replace("/t/p/", "/t/p/w300/")} 300w, ${base.replace("/t/p/", "/t/p/w342/")} 342w, ${base.replace("/t/p/", "/t/p/w500/")} 500w`;
   };
   const cert = () => extras()?.certification || "L";
   const progressPct = () => {

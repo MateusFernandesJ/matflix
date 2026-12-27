@@ -1,3 +1,5 @@
+/* Hallmark v2.0.0 · theme: SAMFLIX · scope: detail modal · motion: restrained cinema */
+/* Critique: keep the modal as one surface; loading is a single centered ring and media remains lazy. */
 /* Detail modal & custom season dropdown — Stitch reference:
    design/modal_serie (screen.png + code.html) and design/DESIGN.md.
    All values come from src/tokens.css. */
@@ -715,6 +717,13 @@
 .dm-episodes__list {
   display: flex;
   flex-direction: column;
+}
+
+.dm-episodes__loading {
+  min-height: 150px;
+  display: grid;
+  place-items: center;
+  border-top: 1px solid var(--dark-outline-variant);
 }
 
 .dm-episode-row {
