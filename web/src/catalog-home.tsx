@@ -21,6 +21,7 @@ export type CatalogRowSection = {
 };
 
 type CatalogHomeProps = {
+  activeNav?: () => CatalogNavId | null;
   hero: UnifiedTitle | null;
   heroSlides: UnifiedTitle[];
   tmdbToken: string;
@@ -180,6 +181,7 @@ export function LandscapeCard(props: {
       ref={cardEl}
       type="button"
       class="ch-card nav-item focusable"
+      classList={{ "ch-card--anime": props.item.isAnime }}
       aria-label={`Abrir detalhes: ${props.item.title}`}
       onClick={() => props.onOpen(props.item)}
     >
@@ -189,6 +191,9 @@ export function LandscapeCard(props: {
         )}
       </Show>
       <span class="ch-card__scrim" aria-hidden="true" />
+      <Show when={props.item.isAnime}>
+        <span class="ch-card__anime-title">{props.item.title}</span>
+      </Show>
       <Show when={props.original}>
         <span class="ch-card__badge" aria-hidden="true">
           MS
@@ -460,7 +465,7 @@ export function CatalogHomePage(props: CatalogHomeProps) {
   return (
     <>
       <CatalogNavbar
-        active={() => "home"}
+        active={() => props.activeNav?.() ?? "home"}
         profileOpen={props.profileOpen}
         profileMenu={props.profileMenu}
         onNavigate={(id) => props.onNavigate(id)}

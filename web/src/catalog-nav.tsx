@@ -1,12 +1,13 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { DropDownIcon, SearchIcon } from "./icons";
 
-export type CatalogNavId = "home" | "series" | "movies" | "news" | "mylist" | "languages";
+export type CatalogNavId = "home" | "series" | "movies" | "anime" | "news" | "mylist" | "languages";
 
 const NAV_ITEMS: Array<{ id: CatalogNavId; label: string }> = [
   { id: "home", label: "Início" },
   { id: "series", label: "Séries" },
   { id: "movies", label: "Filmes" },
+  { id: "anime", label: "Animes" },
   { id: "news", label: "Novidades" },
   { id: "mylist", label: "Minha lista" },
   // The Stitch reference links "Idiomas" to the Categories screen.

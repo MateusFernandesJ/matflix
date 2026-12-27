@@ -561,6 +561,7 @@
   color: var(--dark-on-surface);
   text-align: left;
   cursor: pointer;
+  transition: transform var(--dur-state) var(--ease-state), box-shadow var(--dur-state) var(--ease-state);
 }
 
 .ch-card__img {
@@ -582,6 +583,20 @@
 .ch-top10-card:focus-visible {
   position: relative;
   z-index: 2;
+}
+
+.ch-card:hover,
+.ch-card:focus-visible {
+  transform: translateY(-4px);
+}
+
+.ch-card--anime {
+  box-shadow: 0 8px 22px rgb(0 0 0 / 38%);
+}
+
+.ch-card--anime:hover,
+.ch-card--anime:focus-visible {
+  box-shadow: 0 14px 30px rgb(0 0 0 / 58%);
 }
 
 .ch-card__scrim {
@@ -615,6 +630,23 @@
   letter-spacing: 0.5px;
   color: var(--brand-red);
   text-shadow: 0 1px 2px var(--shadow-strong);
+  pointer-events: none;
+}
+
+.ch-card__anime-title {
+  position: absolute;
+  right: var(--gutter-sm);
+  bottom: var(--gutter-sm);
+  left: var(--gutter-sm);
+  z-index: 1;
+  overflow: hidden;
+  color: #fff;
+  font-size: var(--fs-label-sm);
+  font-weight: 700;
+  line-height: var(--lh-label-sm);
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 95%);
+  white-space: nowrap;
   pointer-events: none;
 }
 

@@ -3,7 +3,7 @@ import Autoplay from "embla-carousel-autoplay";
 import createEmblaCarousel from "embla-carousel-solid";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { UnifiedTitle } from "./catalog";
-import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon, SettingsIcon } from "./icons";
+import { ChevronLeftIcon, ChevronRightIcon, PlayIcon, SettingsIcon } from "./icons";
 
 type HeroSliderProps = {
   slides: UnifiedTitle[];
@@ -225,7 +225,6 @@ export function HeroSlider(props: HeroSliderProps) {
                             aria-label={`Mais informações sobre ${slide.title}`}
                             onClick={(event) => props.onOpenInfo(event, slide)}
                           >
-                            <InfoIcon size={20} />
                             <span>Mais informações</span>
                           </button>
                         </div>

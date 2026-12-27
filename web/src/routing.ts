@@ -13,6 +13,7 @@ import {
 
 export type AppView =
   | "home"
+  | "catalog"
   | "search"
   | "detail"
   | "admin"
@@ -23,6 +24,7 @@ export type AppView =
 
 export type ParsedRoute =
   | { view: "home"; canonicalPath: "/" }
+  | { view: "catalog"; filter: "movie" | "tv" | "anime"; canonicalPath: string }
   | { view: "search"; query: string; filter: string; genre: string; canonicalPath: string }
   | { view: "admin"; canonicalPath: "/admin" }
   | { view: "mylist"; canonicalPath: "/minha-lista" }
@@ -199,6 +201,15 @@ export function parseAppRoute(pathname: string, search = ""): ParsedRoute {
     const filter = qs.get("type") || "all";
     const genre = qs.get("genre") || "";
     return { view: "search", query, filter, genre, canonicalPath: buildSearchPath(query, filter, genre) };
+  }
+  if (cleanPath === "/filmes") {
+    return { view: "catalog", filter: "movie", canonicalPath: "/filmes" };
+  }
+  if (cleanPath === "/series") {
+    return { view: "catalog", filter: "tv", canonicalPath: "/series" };
+  }
+  if (cleanPath === "/animes") {
+    return { view: "catalog", filter: "anime", canonicalPath: "/animes" };
   }
   if (cleanPath === "/minha-lista") {
     return { view: "mylist", canonicalPath: "/minha-lista" };

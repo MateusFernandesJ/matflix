@@ -635,6 +635,7 @@ export function App() {
     closeDetailStateOnly();
     setProfileOpen(false);
     setView("home");
+    setNavFilter("all");
     setNavStack(["home"]);
     commitHistoryPush(historyPort(), { view: "home" }, "/");
     if (!home().featured) void refreshHome();
@@ -655,10 +656,23 @@ export function App() {
   const openCategories = () => openSubpage("categories", "/categorias");
   const openHistory = () => openSubpage("history", "/historico");
 
+  const openCatalogPage = (filter: Exclude<NavFilter, "all" | "mylist">) => {
+    setProfileOpen(false);
+    setActivePlayer(null);
+    closeDetailStateOnly();
+    setNavFilter(filter);
+    setView("catalog");
+    setNavStack((prev) => (prev[prev.length - 1] === "catalog" ? prev : ([...prev, "catalog"] as View[]).slice(-10)));
+    const path = filter === "movie" ? "/filmes" : filter === "tv" ? "/series" : "/animes";
+    commitHistoryPush(historyPort(), { view: "catalog" }, path);
+    scrollPageTo(0);
+  };
+
   const goHomeToSection = (anchorId: string) => {
     setProfileOpen(false);
     setActivePlayer(null);
     closeDetailStateOnly();
+    setNavFilter("all");
     const wasHome = view() === "home";
     if (!wasHome) {
       setView("home");
@@ -694,6 +708,18 @@ export function App() {
     }
     if (id === "languages") {
       openCategories();
+      return;
+    }
+    if (id === "series") {
+      openCatalogPage("tv");
+      return;
+    }
+    if (id === "movies") {
+      openCatalogPage("movie");
+      return;
+    }
+    if (id === "anime") {
+      openCatalogPage("anime");
       return;
     }
     const anchor = NAV_SECTION_ANCHORS[id];
@@ -1329,6 +1355,16 @@ export function App() {
       setActivePlayer(null);
       closeDetailStateOnly();
       setView("home");
+      setNavFilter("all");
+      return;
+    }
+    if (route.view === "catalog") {
+      setActivePlayer(null);
+      closeDetailStateOnly();
+      setProfileOpen(false);
+      setNavFilter(route.filter);
+      setView("catalog");
+      scrollPageTo(0, { immediate: true });
       return;
     }
     if (!route.implemented) {
@@ -1809,7 +1845,7 @@ export function App() {
 
   createEffect(() => {
     const tab = navFilter();
-    if (authStatus() !== "authenticated" || view() !== "home") return;
+    if (authStatus() !== "authenticated" || (view() !== "home" && view() !== "catalog")) return;
     if (tab === "mylist") {
       setInfiniteItems([]);
       return;
@@ -1818,7 +1854,7 @@ export function App() {
   });
 
   createEffect(() => {
-    if (view() !== "home" || navFilter() === "mylist" || authStatus() !== "authenticated") return;
+    if ((view() !== "home" && view() !== "catalog") || navFilter() === "mylist" || authStatus() !== "authenticated") return;
     const el = infiniteSentinelEl;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
@@ -1847,6 +1883,12 @@ export function App() {
         .filter((i) => i.backdropUrl || i.posterUrl)
         .slice(0, 5);
       if (tvList.length) return tvList;
+    }
+    if (f === "movie") {
+      const movieList = (allRows.find((r) => r.key === "trending-movies")?.items || infiniteItems())
+        .filter((i) => !i.isAnime && (i.backdropUrl || i.posterUrl))
+        .slice(0, 5);
+      if (movieList.length) return movieList;
     }
     const slides = home().heroSlides;
     if (slides.length > 0) return slides;
@@ -1960,6 +2002,14 @@ export function App() {
         loading: catalogLoading,
       },
     ];
+  });
+
+  const catalogRowsForView = createMemo<CatalogRowSection[]>(() => {
+    const filter = view() === "catalog" ? navFilter() : "all";
+    if (filter === "all") return catalogHomeRows();
+    return catalogHomeRows()
+      .map((section) => ({ ...section, items: filterByNav(section.items) }))
+      .filter((section) => section.items.length > 0 || Boolean(section.loading));
   });
 
   // Catalog items used as genre card backdrops on the Categories screen.
@@ -2144,8 +2194,9 @@ export function App() {
       {/* =======================
           VIEW 1: HOME CATALOG
           ======================= */}
-      <Show when={view() === "home"}>
+      <Show when={view() === "home" || view() === "catalog"}>
         <CatalogHomePage
+          activeNav={() => view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
           tmdbToken={settings().tmdbToken}
           hero={featured()}
           heroSlides={heroSlides()}
@@ -2153,7 +2204,7 @@ export function App() {
           heroError={homeError()}
           hasTmdb={hasTmdb()}
           onRetry={() => void refreshHome()}
-          rows={catalogHomeRows()}
+          rows={catalogRowsForView()}
           profileOpen={profileOpen()}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
           profileMenu={profileMenu}

@@ -135,6 +135,10 @@ test("slugify and slug-sqid parsing handle accents and legacy numeric IDs", () =
 });
 
 test("parseAppRoute resolves semantic detail, watch, future, legacy, and invalid routes", () => {
+  assert.deepEqual(parseAppRoute("/filmes"), { view: "catalog", filter: "movie", canonicalPath: "/filmes" });
+  assert.deepEqual(parseAppRoute("/series"), { view: "catalog", filter: "tv", canonicalPath: "/series" });
+  assert.deepEqual(parseAppRoute("/animes"), { view: "catalog", filter: "anime", canonicalPath: "/animes" });
+
   const movieSqid = encodeContentId("movie", 550);
   const seriesSqid = encodeContentId("series", 1396);
   const animeSqid = encodeContentId("anime_series", 37854);
