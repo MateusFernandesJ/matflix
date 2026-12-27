@@ -24,3 +24,8 @@ web/.dev.vars
 /web/src.zip
 /stitch_remix_of_interface_*
 /web/public/icons/
+
+# Generated frontend exports (not source)
+/frontend.zip
+/frontend/
+/web/frontend.zip

@@ -1,13 +1,14 @@
-import { For, Show, onMount } from "solid-js";
+import { For, Show, onMount, type JSX } from "solid-js";
 import type { SearchFilter, UnifiedTitle } from "./catalog";
 import { SEARCH_SHORTCUTS } from "./categories";
 import { BackspaceIcon, CloseIcon, SearchIcon, SpaceBarIcon } from "./icons";
+import { tvMode } from "./tv/mode";
 
 const KEYS = "abcdefghijklmnopqrstuvwxyz1234567890".split("");
 const SKELETONS = [1, 2, 3, 4, 5, 6, 7, 8];
 const FILTER_LABELS: Record<SearchFilter, string> = { all: "Todos", tv: "Séries", movie: "Filmes", anime: "Animes" };
 
-function ResultCard(props: { item: UnifiedTitle; top10: boolean; onOpen: (item: UnifiedTitle) => void }) {
+function ResultCard(props: { item: UnifiedTitle; top10: boolean; onOpen: (item: UnifiedTitle) => void; renderTitle?: (item: UnifiedTitle) => JSX.Element }) {
   // O backdrop não traz texto, então o título é desenhado por cima. O pôster já vem com o título.
   const image = () => props.item.backdropUrl || props.item.posterUrl;
   const showTitle = () => Boolean(props.item.backdropUrl) || !props.item.posterUrl;
@@ -31,7 +32,7 @@ function ResultCard(props: { item: UnifiedTitle; top10: boolean; onOpen: (item: 
       </Show>
       <Show when={showTitle()}>
         <span class="srch-card__title" aria-hidden="true">
-          <span>{props.item.title}</span>
+          {props.renderTitle?.(props.item) ?? <span>{props.item.title}</span>}
         </span>
       </Show>
     </button>
@@ -54,12 +55,16 @@ export function SearchPage(props: {
   onClear: () => void;
   onRetry: () => void;
   onOpenItem: (item: UnifiedTitle) => void;
+  /** Substitui o nome em texto dos cards (a versão TV usa o logo). */
+  renderTitle?: (item: UnifiedTitle) => JSX.Element;
 }) {
   let inputEl!: HTMLInputElement;
 
   onMount(() => {
     // Só foca com mouse/teclado físico: no celular isso abriria o teclado nativo sobre os resultados.
-    if (window.matchMedia?.("(pointer: fine)").matches) inputEl.focus({ preventScroll: true });
+    // Na TV o foco começa no teclado da tela, para não abrir o teclado do sistema.
+    if (tvMode()) document.querySelectorAll<HTMLElement>(".srch-key")[2]?.focus({ preventScroll: true });
+    else if (window.matchMedia?.("(pointer: fine)").matches) inputEl.focus({ preventScroll: true });
   });
 
   // Com a busca vazia, espaço e apagar não devem descartar a categoria selecionada.
@@ -188,7 +193,7 @@ export function SearchPage(props: {
         >
           <div class="srch-grid" classList={{ "is-stale": props.loading }}>
             <For each={props.results}>
-              {(item) => <ResultCard item={item} top10={props.isTop10(item)} onOpen={props.onOpenItem} />}
+              {(item) => <ResultCard item={item} top10={props.isTop10(item)} onOpen={props.onOpenItem} renderTitle={props.renderTitle} />}
             </For>
           </div>
         </Show>

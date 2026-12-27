@@ -8,6 +8,7 @@
 @import "./styles/catalog-home.css";
 @import "./styles/subpages.css";
 @import "./styles/search.css";
+@import "./tv/tv.css";
 @import "./styles/detail-modal.css";
 
 .app-shell {

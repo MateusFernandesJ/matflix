@@ -34,6 +34,11 @@ import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { searchCategoryBySlug, type GenreCategory } from "./categories";
 import { SearchPage } from "./search-page";
+import { setTvMode, tvMode } from "./tv/mode";
+import { startTvRemote } from "./tv/remote";
+import { TvBrowse, TvMyMsflix, TvNavbar, type TvNavId, type TvRow } from "./tv/screens";
+import { TvDetail } from "./tv/detail";
+import { TitleLogo } from "./tv/parts";
 import { CategoriesPage, HistoryPage, MyListPage } from "./subpages";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
 import { DetailModal } from "./detail-modal";
@@ -1667,6 +1672,7 @@ export function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (tvMode()) return;
       if (settingsOpen()) {
         if (e.key === "Escape") {
           setSettingsOpen(false);
@@ -2239,6 +2245,131 @@ export function App() {
     return Number.isFinite(year) && year >= new Date().getFullYear() - 1;
   };
 
+  const similarTo = (current: UnifiedTitle) => {
+    const g = (current.genres || []).map((x) => x.toLowerCase());
+    const flat = (home().rows || []).flatMap((r) => r.items || []);
+    const seen = new Set<number>();
+    const out: UnifiedTitle[] = [];
+    for (const t of flat) {
+      if (t.id === current.id || seen.has(t.id)) continue;
+      const tg = (t.genres || []).map((x) => x.toLowerCase());
+      if (g.length && !tg.some((x) => g.includes(x))) continue;
+      seen.add(t.id);
+      out.push(t);
+      if (out.length >= 9) break;
+    }
+    return out;
+  };
+
+  const searchScreen = () => (
+    <SearchPage
+      query={query()}
+      filter={searchFilter()}
+      genre={searchGenre()}
+      heading={searchHeading()}
+      results={searchResults()}
+      loading={searchLoading()}
+      error={searchError()}
+      isTop10={isTop10Title}
+      renderTitle={tvMode() ? (item) => <TitleLogo item={item} token={settings().tmdbToken} class="tv-search-logo" /> : undefined}
+      onQueryChange={handleSearchInput}
+      onSubmit={() => {
+        window.clearTimeout(searchTimer);
+        void runSearch();
+      }}
+      onSelectShortcut={(slug) => resetSearch("all", slug)}
+      onClearFilter={() => {
+        window.clearTimeout(searchTimer);
+        setSearchFilter("all");
+        void runSearch(query(), "all", searchGenre());
+      }}
+      onClear={() => resetSearch("all", "")}
+      onRetry={() => void runSearch()}
+      onOpenItem={(item) => {
+        void openDetail(item);
+      }}
+    />
+  );
+
+  /* ---- Versão TV ---- */
+  createEffect(() => {
+    if (!tvMode()) return;
+    const stop = startTvRemote({
+      onBack: () => {
+        if (settingsOpen()) return void setSettingsOpen(false);
+        if (activePlayer() || detailModal()) return goBack();
+        if (authStatus() !== "authenticated") return;
+        if (view() !== "home") return goHome();
+        scrollPageTo(0);
+        document.querySelector<HTMLElement>(".tv-hero__info ~ .tv-actions button, .tv-actions button")?.focus({ preventScroll: true });
+      },
+      onSearch: () => {
+        if (authStatus() === "authenticated" && !activePlayer() && !detailModal() && !settingsOpen()) openSearch();
+      },
+    });
+    onCleanup(stop);
+  });
+
+  const tvSection = () => {
+    if (view() === "search") return "search";
+    if (view() === "mylist" || view() === "history") return "mylist";
+    if (view() === "admin" || view() === "notfound") return "other";
+    return "browse";
+  };
+  const tvActiveNav = (): TvNavId | "search" | null => {
+    if (tvSection() === "search") return "search";
+    if (tvSection() === "mylist") return "mylist";
+    if (view() !== "catalog") return "home";
+    return navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime";
+  };
+  const tvRows = createMemo<CatalogRowSection[]>(() => (view() === "catalog" ? catalogRowsForView() : catalogHomeRows()));
+  const tvPicks = () => (tvRows().find((row) => row.key === "next") ?? tvRows()[0])?.items ?? [];
+  const tvHeroItems = () => {
+    if (view() === "catalog") return tvPicks();
+    return home().heroSlides.length ? home().heroSlides : home().featured ? [home().featured!] : [];
+  };
+  const tvOriginals = createMemo<TvRow>(() => {
+    const seen = new Set<string>();
+    const hero = tvHeroItems()[0];
+    const items = tvRows()
+      .flatMap((row) => row.items)
+      .filter((item) => {
+        const key = `${item.mediaType}:${item.id}`;
+        if (seen.has(key) || !isOriginalTitle(item) || (hero && sameTitle(hero, item))) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 12);
+    if (items.length >= 3) return { key: "originals", title: "Só na MSFLIX", items };
+    return { key: "originals", title: "Em alta agora", items: tvPicks().slice(1, 13) };
+  });
+  const tvShelves = createMemo<TvRow[]>(() =>
+    tvRows()
+      .filter((row) => row.key !== "next" && row.key !== "mylist" && row.items.length > 0)
+      .map((row, index) => ({ key: row.key, title: index === 0 ? "Escolhas de hoje para você" : row.title, items: row.items })),
+  );
+  const tvMyRows = createMemo<TvRow[]>(() => [
+    {
+      key: "continue",
+      title: "Continuar assistindo",
+      items: watchHistory()
+        .filter((entry) => !isCompletedMovie(entry))
+        .map((entry) => hydrateLocalEntry(entry, entry.progress, entry.episodeLabel)),
+    },
+    { key: "mylist", title: "Minha lista", items: myList().map((entry) => hydrateLocalEntry(entry)) },
+    { key: "watched", title: "Já assistidos", items: completedHistory().map((entry) => hydrateLocalEntry(entry)) },
+  ]);
+  const tvRankLabel = (item: UnifiedTitle) => {
+    const rowKey = item.mediaType === "tv" ? "trending-series" : "trending-movies";
+    const index = (home().rows.find((row) => row.key === rowKey)?.items ?? []).slice(0, 10).findIndex((entry) => sameTitle(entry, item));
+    return index < 0 ? null : `#${index + 1} em ${item.mediaType === "tv" ? "Séries" : "Filmes"}`;
+  };
+  const navigateTv = (id: TvNavId) => {
+    if (id === "home") goHome();
+    else navigateCatalogNav(id);
+    window.scrollTo(0, 0);
+  };
+
   const categoryOptions = [
     { key: "all", label: "Todas as categorias" },
     { key: "trending-movies", label: "Filmes em alta" },
@@ -2328,6 +2459,17 @@ export function App() {
         <span>Legendas em PT-BR</span>
         <input type="checkbox" checked={subtitlesPt()} onChange={(e) => setSubtitlesPt(e.currentTarget.checked)} />
       </label>
+      <label class="profile-menu__row">
+        <span>Modo TV</span>
+        <input
+          type="checkbox"
+          checked={tvMode()}
+          onChange={(e) => {
+            setProfileOpen(false);
+            setTvMode(e.currentTarget.checked);
+          }}
+        />
+      </label>
       <Show when={authUser()?.isAdmin}>
         <button type="button" class="profile-menu__action focusable" onClick={openAdmin}>
           <SettingsIcon size={16} />
@@ -2370,7 +2512,7 @@ export function App() {
         </Show>
       }
     >
-    <div class="app-shell">
+    <div class="app-shell" classList={{ "is-tv": tvMode() }}>
       {/* =======================
           VIEW -1: 404 NOT FOUND
           ======================= */}
@@ -2398,7 +2540,7 @@ export function App() {
       {/* =======================
           VIEW 1: HOME CATALOG
           ======================= */}
-      <Show when={view() === "home" || view() === "catalog" || view() === "news"}>
+      <Show when={!tvMode() && (view() === "home" || view() === "catalog" || view() === "news")}>
         <CatalogHomePage
           activeNav={() => view() === "news" ? "news" : view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
           tmdbToken={settings().tmdbToken}
@@ -2435,7 +2577,7 @@ export function App() {
       {/* =======================
           VIEW 1B: SUB-PAGES (Minha lista, Categorias, Histórico)
           ======================= */}
-      <Show when={view() === "mylist" || view() === "categories" || view() === "history"}>
+      <Show when={!tvMode() && (view() === "mylist" || view() === "categories" || view() === "history")}>
         <CatalogNavbar
           solid
           active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "categories" : null)}
@@ -2477,7 +2619,7 @@ export function App() {
       {/* =======================
           VIEW 2: SEARCH PAGE
           ======================= */}
-      <Show when={view() === "search"}>
+      <Show when={!tvMode() && view() === "search"}>
         <CatalogNavbar
           solid
           active={() => null}
@@ -2487,38 +2629,13 @@ export function App() {
           onOpenSearch={openSearch}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
         />
-        <SearchPage
-          query={query()}
-          filter={searchFilter()}
-          genre={searchGenre()}
-          heading={searchHeading()}
-          results={searchResults()}
-          loading={searchLoading()}
-          error={searchError()}
-          isTop10={isTop10Title}
-          onQueryChange={handleSearchInput}
-          onSubmit={() => {
-            window.clearTimeout(searchTimer);
-            void runSearch();
-          }}
-          onSelectShortcut={(slug) => resetSearch("all", slug)}
-          onClearFilter={() => {
-            window.clearTimeout(searchTimer);
-            setSearchFilter("all");
-            void runSearch(query(), "all", searchGenre());
-          }}
-          onClear={() => resetSearch("all", "")}
-          onRetry={() => void runSearch()}
-          onOpenItem={(item) => {
-            void openDetail(item);
-          }}
-        />
+        {searchScreen()}
       </Show>
 
       {/* =======================
           VIEW 3: DETAIL PAGE
           ======================= */}
-      <Show when={detailModal() && detail()}>
+      <Show when={!tvMode() && detailModal() && detail()}>
         {(item) => {
           const extras = () => detailExtras();
           const cert = () => extras()?.certification || "L";
@@ -2531,22 +2648,7 @@ export function App() {
               .findIndex((entry) => entry.id === current.id && entry.mediaType === current.mediaType);
             return idx >= 0 ? idx + 1 : null;
           };
-          const similarTitles = () => {
-            const current = item();
-            const g = (current.genres || []).map((x) => x.toLowerCase());
-            const flat = (home().rows || []).flatMap((r) => r.items || []);
-            const seen = new Set<number>();
-            const out: UnifiedTitle[] = [];
-            for (const t of flat) {
-              if (t.id === current.id || seen.has(t.id)) continue;
-              const tg = (t.genres || []).map((x) => x.toLowerCase());
-              if (g.length && !tg.some((x) => g.includes(x))) continue;
-              seen.add(t.id);
-              out.push(t);
-              if (out.length >= 9) break;
-            }
-            return out;
-          };
+          const similarTitles = () => similarTo(item());
           return (
             <DetailModal
               item={item()}
@@ -2609,6 +2711,67 @@ export function App() {
         }}
       </Show>
 
+      {/* =======================
+          VERSÃO TV
+          ======================= */}
+      <Show when={tvMode() && tvSection() !== "other"}>
+        <TvNavbar
+          active={tvActiveNav()}
+          initial={authUser()?.initial || "M"}
+          onNavigate={navigateTv}
+          onSearch={openSearch}
+          onSettings={() => setSettingsOpen(true)}
+        />
+        <Show when={tvSection() === "search"}>{searchScreen()}</Show>
+        <Show when={tvSection() === "mylist"}>
+          <TvMyMsflix rows={tvMyRows()} token={settings().tmdbToken} isOriginal={isOriginalTitle} onOpen={(item) => void openDetail(item)} />
+        </Show>
+        <Show when={tvSection() === "browse" && tvActiveNav()} keyed>
+          {(_section) => (
+            <TvBrowse
+              heroItems={tvHeroItems()}
+              originals={tvOriginals()}
+              picks={tvPicks()}
+              rows={tvShelves()}
+              token={settings().tmdbToken}
+              keys={apiKeys()}
+              isOriginal={isOriginalTitle}
+              rankLabel={tvRankLabel}
+              onWatch={(item) => void openDetail(item, true)}
+              onOpen={(item) => void openDetail(item)}
+            />
+          )}
+        </Show>
+      </Show>
+      <Show when={tvMode() && detailModal() && detail()}>
+        <TvDetail
+          item={detail()!}
+          extras={detailExtras()}
+          token={settings().tmdbToken}
+          inMyList={isInMyList(detail()!)}
+          streamsLoading={streamsLoading()}
+          streamMessage={streamMessage()}
+          selectedSeason={selectedSeason()}
+          episodes={seasonEpisodes()}
+          episodesLoading={episodesLoading()}
+          similar={similarTo(detail()!)}
+          isOriginal={isOriginalTitle}
+          onWatch={() => void handleWatch(detail()!)}
+          onToggleList={() => toggleMyList(detail()!)}
+          onClose={closeDetail}
+          onSelectSeason={(season) => {
+            setDetailEpisodePicked(true);
+            void loadSeason(detail()!, season);
+          }}
+          onSelectEpisode={(episode) => {
+            setDetailEpisodePicked(true);
+            setSelectedEpisode(episode);
+            void handleWatch(detail()!, { mode: "episodic", season: selectedSeason(), episode: episode.episodeNumber });
+          }}
+          onOpenSimilar={(item) => void openDetail(item)}
+        />
+      </Show>
+
       {/* Player Modal */}
       <Show when={activePlayer() && detail()}>
         <Player
@@ -2669,6 +2832,14 @@ export function App() {
           user={authUser()}
           onLogout={handleLogout}
           onClose={() => setSettingsOpen(false)}
+          onExitTv={
+            tvMode()
+              ? () => {
+                  setSettingsOpen(false);
+                  setTvMode(false);
+                }
+              : undefined
+          }
         />
       </Show>
     </div>
@@ -2702,7 +2873,7 @@ export function App() {
   );
 }
 
-function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onClose: () => void }) {
+function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onClose: () => void; onExitTv?: () => void }) {
   const [cacheCount, setCacheCount] = createSignal(getCacheStats().entries);
   const [notice, setNotice] = createSignal("");
 
@@ -2750,6 +2921,11 @@ function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onC
           >
             Limpar cache
           </button>
+          <Show when={props.onExitTv}>
+            <button type="button" class="btn btn--secondary btn--sm nav-item focusable" onClick={() => props.onExitTv?.()}>
+              Desativar modo TV
+            </button>
+          </Show>
           <button
             type="button"
             class="btn btn--red nav-item focusable"
