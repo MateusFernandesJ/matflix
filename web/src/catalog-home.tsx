@@ -484,8 +484,9 @@ export function CatalogHomePage(props: CatalogHomeProps) {
         onToggleProfile={() => props.onToggleProfile()}
       />
 
-      <HeroSlider
+          <HeroSlider
         slides={props.heroSlides.length > 0 ? props.heroSlides : props.hero ? [props.hero] : []}
+        tmdbToken={props.tmdbToken}
         homeLoading={props.loading}
         homeError={props.heroError}
         hasTmdb={props.hasTmdb}

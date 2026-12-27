@@ -2,11 +2,13 @@ import type { EmblaOptionsType, EmblaPluginType } from "embla-carousel";
 import Autoplay from "embla-carousel-autoplay";
 import createEmblaCarousel from "embla-carousel-solid";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import type { UnifiedTitle } from "./catalog";
+import { fetchTitleExtras, fetchTmdbLogo, type UnifiedTitle } from "./catalog";
+import { ageColor, ageTextColor } from "./cards";
 import { ChevronLeftIcon, ChevronRightIcon, PlayIcon, SettingsIcon } from "./icons";
 
 type HeroSliderProps = {
   slides: UnifiedTitle[];
+  tmdbToken: string;
   homeLoading: boolean;
   homeError: string;
   hasTmdb: boolean;
@@ -33,6 +35,27 @@ function slideId(slide: UnifiedTitle, index: number): string {
 export function HeroSlider(props: HeroSliderProps) {
   const slides = createMemo(() => props.slides.slice(0, MAX_SLIDES));
   const [selectedIndex, setSelectedIndex] = createSignal(0);
+  const [slideMeta, setSlideMeta] = createSignal<Record<string, { logoUrl: string | null; certification: string }>>({});
+  const requestedMeta = new Set<string>();
+
+  const keyFor = (slide: UnifiedTitle) => `${slide.mediaType}:${slide.id}`;
+
+  createEffect(() => {
+    const currentSlides = slides();
+    const token = props.tmdbToken.trim();
+    if (!token) return;
+    for (const slide of currentSlides) {
+      const key = keyFor(slide);
+      if (slideMeta()[key] || requestedMeta.has(key)) continue;
+      requestedMeta.add(key);
+      void Promise.all([
+        slide.logoUrl ? Promise.resolve(slide.logoUrl) : fetchTmdbLogo(slide.mediaType, slide.id, token),
+        fetchTitleExtras({ id: slide.id, mediaType: slide.mediaType }, token),
+      ]).then(([logoUrl, extras]) => {
+        setSlideMeta((prev) => ({ ...prev, [key]: { logoUrl, certification: extras.certification || "L" } }));
+      });
+    }
+  });
 
   const options = createMemo<EmblaOptionsType>(() => ({
     loop: slides().length > 1,
@@ -136,6 +159,9 @@ export function HeroSlider(props: HeroSliderProps) {
             <For each={slides()}>
               {(slide, index) => {
                 const isActive = () => index() === selectedIndex();
+                const meta = () => slideMeta()[keyFor(slide)];
+                const logo = () => slide.logoUrl || meta()?.logoUrl;
+                const certification = () => meta()?.certification;
                 const slideLabel = `${index() + 1} de ${slides().length}: ${slide.title}`;
                 return (
                   <article
@@ -165,11 +191,11 @@ export function HeroSlider(props: HeroSliderProps) {
 
                     <div class="hero-content">
                       <div class="hero-info">
-                        <Show when={slide.logoUrl} fallback={<h1 class="hero-title">{slide.title}</h1>}>
-                          {(logo) => (
+                        <Show when={logo()} fallback={<h1 class="hero-title">{slide.title}</h1>}>
+                          {(logoSrc) => (
                             <img
                               class="hero-logo"
-                              src={logo()}
+                              src={logoSrc()}
                               alt={slide.title}
                               loading={index() === 0 ? "eager" : "lazy"}
                               decoding="async"
@@ -177,10 +203,24 @@ export function HeroSlider(props: HeroSliderProps) {
                           )}
                         </Show>
 
-                        <Show when={slide.imdbRating || slide.voteAverage}>
-                          <span class="hero-rating-pill">
-                            ★ {slide.imdbRating || slide.voteAverage?.toFixed(1)}
-                          </span>
+                        <Show when={slide.imdbRating || slide.voteAverage || certification()}>
+                          <div class="hero-rating-pills">
+                            <Show when={slide.imdbRating || slide.voteAverage}>
+                              <span class="hero-rating-pill">
+                                ★ {slide.imdbRating || slide.voteAverage?.toFixed(1)}
+                              </span>
+                            </Show>
+                            <Show when={certification()}>
+                              {(cert) => (
+                                <span
+                                  class="hero-age-pill"
+                                  style={{ background: ageColor(cert()), color: ageTextColor(cert()) }}
+                                >
+                                  {cert()}
+                                </span>
+                              )}
+                            </Show>
+                          </div>
                         </Show>
 
                         <div class="hero-meta">

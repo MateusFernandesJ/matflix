@@ -367,8 +367,8 @@ export function DetailModal(props: DetailModalProps) {
               />
             )}
           </Show>
-          <div class="dm-hero__scrim-v" aria-hidden="true" />
-          <div class="dm-hero__scrim-h" aria-hidden="true" />
+          <div class="dm-hero__scrim-v" classList={{ "is-idle": props.modalIdle }} aria-hidden="true" />
+          <div class="dm-hero__scrim-h" classList={{ "is-idle": props.modalIdle }} aria-hidden="true" />
 
           <div class="dm-hero__top">
             <button

@@ -439,6 +439,26 @@ body.is-scroll-locked {
   line-height: 1;
 }
 
+.hero-rating-pills {
+  display: flex;
+  align-items: center;
+  gap: var(--gutter-sm);
+}
+
+.hero-age-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  font-family: var(--font-body);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
 .hero-logo {
   max-width: min(420px, 85%);
   max-height: 132px;
@@ -2967,6 +2987,7 @@ body.is-scroll-locked {
   font-weight: 800;
   border-radius: 2px;
   font-size: 9.5px;
+  font-family: var(--font-body);
   width: 18px;
   height: 18px;
   display: inline-flex;

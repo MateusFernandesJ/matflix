@@ -83,6 +83,13 @@
     var(--dm-surface-scrim-hero-v) 45%,
     transparent 100%
   );
+  opacity: 1;
+  transition: opacity var(--dur-enter) var(--ease-enter);
+}
+
+.dm-hero__scrim-v.is-idle,
+.dm-hero__scrim-h.is-idle {
+  opacity: 0;
 }
 
 .dm-hero__scrim-h {
@@ -95,6 +102,8 @@
     var(--dm-surface-scrim-hero-h) 0%,
     transparent 55%
   );
+  opacity: 1;
+  transition: opacity var(--dur-enter) var(--ease-enter);
 }
 
 .dm-hero__top {
