@@ -20,7 +20,8 @@ export type AppView =
   | "notfound"
   | "mylist"
   | "categories"
-  | "history";
+  | "history"
+  | "news";
 
 export type ParsedRoute =
   | { view: "home"; canonicalPath: "/" }
@@ -30,6 +31,7 @@ export type ParsedRoute =
   | { view: "mylist"; canonicalPath: "/minha-lista" }
   | { view: "categories"; canonicalPath: "/categorias" }
   | { view: "history"; canonicalPath: "/historico" }
+  | { view: "news"; canonicalPath: "/novidades" }
   | { view: "notfound"; reason: "not_found" | "invalid_id" | "unimplemented_type"; canonicalPath?: string }
   | {
       view: "detail";
@@ -219,6 +221,9 @@ export function parseAppRoute(pathname: string, search = ""): ParsedRoute {
   }
   if (cleanPath === "/historico") {
     return { view: "history", canonicalPath: "/historico" };
+  }
+  if (cleanPath === "/novidades") {
+    return { view: "news", canonicalPath: "/novidades" };
   }
 
   const parts = cleanPath.split("/").filter(Boolean);

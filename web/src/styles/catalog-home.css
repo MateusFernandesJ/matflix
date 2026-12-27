@@ -120,10 +120,10 @@
 
 .ch-nav__active-pill {
   position: absolute;
-  top: 0;
+  top: -6px;
   left: 0;
   z-index: 0;
-  height: 100%;
+  height: calc(100% + 12px);
   border-radius: 999px;
   background: #2e2e2e;
   pointer-events: none;
@@ -721,7 +721,7 @@
   align-items: flex-end;
   width: 100%;
   min-width: 0;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 9 / 16;
   height: auto;
   padding: 0;
   border: 0;

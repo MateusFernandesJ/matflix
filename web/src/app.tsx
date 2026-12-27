@@ -642,7 +642,7 @@ export function App() {
     scrollPageTo(0);
   };
 
-  const openSubpage = (target: "mylist" | "categories" | "history", path: string) => {
+  const openSubpage = (target: "mylist" | "categories" | "history" | "news", path: string) => {
     setProfileOpen(false);
     setActivePlayer(null);
     closeDetailStateOnly();
@@ -655,6 +655,7 @@ export function App() {
   const openMyList = () => openSubpage("mylist", "/minha-lista");
   const openCategories = () => openSubpage("categories", "/categorias");
   const openHistory = () => openSubpage("history", "/historico");
+  const openNews = () => openSubpage("news", "/novidades");
 
   const openCatalogPage = (filter: Exclude<NavFilter, "all" | "mylist">) => {
     setProfileOpen(false);
@@ -706,8 +707,12 @@ export function App() {
       openMyList();
       return;
     }
-    if (id === "languages") {
+    if (id === "categories") {
       openCategories();
+      return;
+    }
+    if (id === "news") {
+      openNews();
       return;
     }
     if (id === "series") {
@@ -1343,7 +1348,7 @@ export function App() {
       }
       return;
     }
-    if (route.view === "mylist" || route.view === "categories" || route.view === "history") {
+    if (route.view === "mylist" || route.view === "categories" || route.view === "history" || route.view === "news") {
       setActivePlayer(null);
       closeDetailStateOnly();
       setProfileOpen(false);
@@ -2143,6 +2148,33 @@ export function App() {
       .filter((section) => section.items.length > 0 || Boolean(section.loading));
   });
 
+  const newsItems = createMemo(() => {
+    const seen = new Set<string>();
+    return home().rows
+      .flatMap((section) => section.items)
+      .filter((item) => {
+        const key = `${item.mediaType}:${item.id}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return Boolean(item.posterUrl || item.backdropUrl);
+      })
+      .sort((a, b) => {
+        const yearDiff = Number(b.year || 0) - Number(a.year || 0);
+        return yearDiff || (b.voteAverage ?? 0) - (a.voteAverage ?? 0);
+      });
+  });
+
+  const newsRows = createMemo<CatalogRowSection[]>(() => {
+    const recent = newsItems();
+    const take = (predicate: (item: UnifiedTitle) => boolean) => recent.filter(predicate).slice(0, 12);
+    return [
+      { key: "news-all", title: "Lançamentos recentes", items: recent.slice(0, 18), style: "home", indicatorCount: 3 },
+      { key: "news-movies", title: "Filmes mais recentes", items: take((item) => item.mediaType === "movie" && !item.isAnime), style: "home", indicatorCount: 3 },
+      { key: "news-series", title: "Séries mais recentes", items: take((item) => item.mediaType === "tv" && !item.isAnime), style: "home", indicatorCount: 3 },
+      { key: "news-anime", title: "Animes mais recentes", items: take((item) => Boolean(item.isAnime)), style: "home", indicatorCount: 3 },
+    ];
+  });
+
   // Catalog items used as genre card backdrops on the Categories screen.
   const categoryCatalogItems = createMemo<UnifiedTitle[]>(() => {
     const h = home();
@@ -2325,24 +2357,25 @@ export function App() {
       {/* =======================
           VIEW 1: HOME CATALOG
           ======================= */}
-      <Show when={view() === "home" || view() === "catalog"}>
+      <Show when={view() === "home" || view() === "catalog" || view() === "news"}>
         <CatalogHomePage
-          activeNav={() => view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
+          activeNav={() => view() === "news" ? "news" : view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
           tmdbToken={settings().tmdbToken}
           hero={featured()}
-          heroSlides={heroSlides()}
+          heroSlides={view() === "news" ? newsItems().slice(0, 5) : heroSlides()}
           loading={homeLoading() || !catalogReady()}
           heroError={homeError()}
           hasTmdb={hasTmdb()}
           onRetry={() => void refreshHome()}
-          rows={catalogRowsForView()}
-          infiniteItems={infiniteItems()}
-          infiniteLoading={infiniteLoading()}
-          infiniteHasMore={infiniteHasMore()}
+          rows={view() === "news" ? newsRows() : catalogRowsForView()}
+          infiniteItems={view() === "news" ? [] : infiniteItems()}
+          infiniteLoading={view() === "news" ? false : infiniteLoading()}
+          infiniteHasMore={view() === "news" ? false : infiniteHasMore()}
           infiniteSentinelRef={(el) => {
             infiniteSentinelEl = el;
           }}
-          infiniteTitle={infiniteSectionTitle()}
+          infiniteTitle={view() === "news" ? "Mais títulos recentes" : infiniteSectionTitle()}
+          showInfinite={view() !== "news"}
           profileOpen={profileOpen()}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
           profileMenu={profileMenu}
@@ -2364,7 +2397,7 @@ export function App() {
       <Show when={view() === "mylist" || view() === "categories" || view() === "history"}>
         <CatalogNavbar
           solid
-          active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "languages" : null)}
+          active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "categories" : null)}
           profileOpen={profileOpen()}
           profileMenu={profileMenu}
           onNavigate={navigateCatalogNav}

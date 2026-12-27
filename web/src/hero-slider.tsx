@@ -107,10 +107,6 @@ export function HeroSlider(props: HeroSliderProps) {
           <div class="hero-scrim-h" />
           <div class="hero-content">
             <div class="hero-info">
-              <div class="hero-badge">
-                <img src="/icon.svg" alt="" width="16" height="16" />
-                <span>MSflix</span>
-              </div>
               <h1 class="hero-title">{props.homeLoading ? "Carregando catálogo..." : "Seu catálogo pessoal."}</h1>
               <p class="hero-overview">
                 {props.homeError || "Conectado a TMDB, Fanart.tv, OMDb e TVMaze com cache local e player sem perda."}
@@ -169,14 +165,6 @@ export function HeroSlider(props: HeroSliderProps) {
 
                     <div class="hero-content">
                       <div class="hero-info">
-                        <div class="hero-badge">
-                          <img src="/icon.svg" alt="" width="16" height="16" />
-                          <span>{slide.mediaType === "tv" ? "Série em destaque" : "Filme em destaque"}</span>
-                          <Show when={slide.imdbRating}>
-                            <span class="hero-badge__rating">★ {slide.imdbRating}</span>
-                          </Show>
-                        </div>
-
                         <Show when={slide.logoUrl} fallback={<h1 class="hero-title">{slide.title}</h1>}>
                           {(logo) => (
                             <img
@@ -189,9 +177,13 @@ export function HeroSlider(props: HeroSliderProps) {
                           )}
                         </Show>
 
+                        <Show when={slide.imdbRating || slide.voteAverage}>
+                          <span class="hero-rating-pill">
+                            ★ {slide.imdbRating || slide.voteAverage?.toFixed(1)}
+                          </span>
+                        </Show>
+
                         <div class="hero-meta">
-                          <span>{slide.mediaType === "tv" ? "Série" : "Filme"}</span>
-                          <span class="hero-meta__sep">•</span>
                           <Show when={(slide.genres || []).length > 0}>
                             <span>{(slide.genres || []).slice(0, 2).join(" • ")}</span>
                             <span class="hero-meta__sep">•</span>

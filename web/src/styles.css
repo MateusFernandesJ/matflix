@@ -427,26 +427,16 @@ body.is-scroll-locked {
   max-width: 560px;
 }
 
-.hero-badge {
-  display: flex;
-  align-items: center;
-  gap: var(--gutter-sm);
-}
-
-.hero-badge img {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-}
-
-.hero-badge span {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-muted-85);
-}
-
-.hero-badge .hero-badge__rating {
+.hero-rating-pill {
+  align-self: flex-start;
+  padding: 5px 9px;
+  border: 1px solid rgb(255 255 255 / 34%);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 55%);
   color: var(--dark-on-surface);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .hero-logo {

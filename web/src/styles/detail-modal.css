@@ -351,20 +351,6 @@
   padding: 3px 6px;
 }
 
-.dm-cert-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--gutter-sm);
-}
-
-.dm-cert-text {
-  font-family: var(--font-body);
-  font-size: var(--fs-body-md);
-  line-height: var(--lh-body-md);
-  color: var(--dark-on-surface);
-}
-
 .dm-top10-row {
   display: flex;
   align-items: center;

@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { DropDownIcon, SearchIcon } from "./icons";
 
-export type CatalogNavId = "home" | "series" | "movies" | "anime" | "news" | "mylist" | "languages";
+export type CatalogNavId = "home" | "series" | "movies" | "anime" | "news" | "mylist" | "categories";
 
 const NAV_ITEMS: Array<{ id: CatalogNavId; label: string }> = [
   { id: "home", label: "Início" },
@@ -9,9 +9,8 @@ const NAV_ITEMS: Array<{ id: CatalogNavId; label: string }> = [
   { id: "movies", label: "Filmes" },
   { id: "anime", label: "Animes" },
   { id: "news", label: "Novidades" },
+  { id: "categories", label: "Categorias" },
   { id: "mylist", label: "Minha lista" },
-  // The Stitch reference links "Idiomas" to the Categories screen.
-  { id: "languages", label: "Idiomas" },
 ];
 
 function NavLinks(props: { active: () => CatalogNavId | null; onNavigate: (id: CatalogNavId) => void }) {
@@ -43,8 +42,8 @@ function NavLinks(props: { active: () => CatalogNavId | null; onNavigate: (id: C
         class="ch-nav__active-pill"
         aria-hidden="true"
         style={{
-          transform: `translateX(${pill().x}px)`,
-          width: `${pill().width}px`,
+          transform: `translateX(${pill().x - 10}px)`,
+          width: `${pill().width + 20}px`,
           opacity: pill().visible ? 1 : 0,
         }}
       />

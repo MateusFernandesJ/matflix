@@ -138,6 +138,7 @@ test("parseAppRoute resolves semantic detail, watch, future, legacy, and invalid
   assert.deepEqual(parseAppRoute("/filmes"), { view: "catalog", filter: "movie", canonicalPath: "/filmes" });
   assert.deepEqual(parseAppRoute("/series"), { view: "catalog", filter: "tv", canonicalPath: "/series" });
   assert.deepEqual(parseAppRoute("/animes"), { view: "catalog", filter: "anime", canonicalPath: "/animes" });
+  assert.deepEqual(parseAppRoute("/novidades"), { view: "news", canonicalPath: "/novidades" });
 
   const movieSqid = encodeContentId("movie", 550);
   const seriesSqid = encodeContentId("series", 1396);

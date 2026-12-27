@@ -462,16 +462,12 @@ export function DetailModal(props: DetailModalProps) {
                   {(year) => <span class="dm-fact">{year()}</span>}
                 </Show>
                 <span class="dm-pill dm-pill--compact">{qualityBadge()}</span>
-              </div>
-
-              <div class="dm-cert-row">
                 <span
-                  class="dm-pill dm-pill--rating"
+                  class="dm-pill dm-pill--rating dm-pill--compact"
                   style={{ background: ageColor(cert()), color: ageTextColor(cert()), "border-color": ageColor(cert()) }}
                 >
                   {certPill()}
                 </span>
-                <span class="dm-cert-text">{certDesc()}</span>
               </div>
 
               <Show when={props.topRank}>

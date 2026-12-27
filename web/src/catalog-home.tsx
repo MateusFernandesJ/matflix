@@ -46,6 +46,7 @@ type CatalogHomeProps = {
   infiniteHasMore: boolean;
   infiniteSentinelRef: (el: HTMLDivElement) => void;
   infiniteTitle: string;
+  showInfinite?: boolean;
 };
 
 const SKELETON_KEYS = ["s1", "s2", "s3", "s4", "s5", "s6"];
@@ -506,6 +507,7 @@ export function CatalogHomePage(props: CatalogHomeProps) {
           )}
         </For>
 
+        <Show when={props.showInfinite !== false}>
         <section class="ch-row ch-row--infinite" aria-labelledby="ch-infinite-title">
           <div class="ch-row__head">
             <h2 id="ch-infinite-title" class="ch-row__title">{props.infiniteTitle}</h2>
@@ -526,6 +528,7 @@ export function CatalogHomePage(props: CatalogHomeProps) {
             <div ref={props.infiniteSentinelRef} class="infinite-sentinel" aria-hidden="true" />
           </Show>
         </section>
+        </Show>
       </main>
     </>
   );
