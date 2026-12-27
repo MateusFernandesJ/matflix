@@ -3,7 +3,7 @@ import EmblaCarousel, { type EmblaCarouselType } from "embla-carousel";
 import { fetchTitledBackdrop, type UnifiedTitle } from "./catalog";
 import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { HeroSlider } from "./hero-slider";
-import { NetflixCard } from "./cards";
+import { NetflixCard, ViewportCard } from "./cards";
 import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, PlayIcon } from "./icons";
 
 export type CatalogRowSection = {
@@ -41,6 +41,11 @@ type CatalogHomeProps = {
   onNavigate: (id: CatalogNavId) => void;
   onOpenSearch: () => void;
   onToggleProfile: () => void;
+  infiniteItems: UnifiedTitle[];
+  infiniteLoading: boolean;
+  infiniteHasMore: boolean;
+  infiniteSentinelRef: (el: HTMLDivElement) => void;
+  infiniteTitle: string;
 };
 
 const SKELETON_KEYS = ["s1", "s2", "s3", "s4", "s5", "s6"];
@@ -500,6 +505,27 @@ export function CatalogHomePage(props: CatalogHomeProps) {
             />
           )}
         </For>
+
+        <section class="ch-row ch-row--infinite" aria-labelledby="ch-infinite-title">
+          <div class="ch-row__head">
+            <h2 id="ch-infinite-title" class="ch-row__title">{props.infiniteTitle}</h2>
+          </div>
+          <div class="viewport-card-grid">
+            <For each={props.infiniteItems}>
+              {(item) => (
+                <ViewportCard>
+                  <NetflixCard item={item} tmdbToken={props.tmdbToken} onOpen={() => props.onOpenItem(item)} />
+                </ViewportCard>
+              )}
+            </For>
+          </div>
+          <Show when={props.infiniteLoading}>
+            <div class="ch-row__loading" role="status">Carregando mais títulos…</div>
+          </Show>
+          <Show when={props.infiniteHasMore}>
+            <div ref={props.infiniteSentinelRef} class="infinite-sentinel" aria-hidden="true" />
+          </Show>
+        </section>
       </main>
     </>
   );

@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount }
 import { bytes, type Stream } from "./api";
 import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import type { TitleExtras, UnifiedEpisode, UnifiedSeason, UnifiedTitle } from "./catalog";
+import { ageColor, ageTextColor } from "./cards";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -238,7 +239,7 @@ export type DetailModalProps = {
 function formatCertificationPill(rawCert: string): string {
   const clean = rawCert.trim();
   if (!clean || clean.toUpperCase() === "L") return "L";
-  return /^\d+$/.test(clean) ? `${clean}+` : clean;
+  return clean;
 }
 
 function formatCertificationDesc(rawCert: string): string {
@@ -464,7 +465,12 @@ export function DetailModal(props: DetailModalProps) {
               </div>
 
               <div class="dm-cert-row">
-                <span class="dm-pill dm-pill--rating">{certPill()}</span>
+                <span
+                  class="dm-pill dm-pill--rating"
+                  style={{ background: ageColor(cert()), color: ageTextColor(cert()), "border-color": ageColor(cert()) }}
+                >
+                  {certPill()}
+                </span>
                 <span class="dm-cert-text">{certDesc()}</span>
               </div>
 
@@ -778,7 +784,12 @@ export function DetailModal(props: DetailModalProps) {
               </p>
               <div class="dm-about__cert">
                 <span class="dm-about__label">Classificação etária:</span>
-                <span class="dm-about__cert-pill">{certPill()}</span>
+                <span
+                  class="dm-about__cert-pill"
+                  style={{ background: ageColor(cert()), color: ageTextColor(cert()), "border-color": ageColor(cert()) }}
+                >
+                  {certPill()}
+                </span>
                 <span class="dm-about__line">{certDesc()}</span>
               </div>
             </div>

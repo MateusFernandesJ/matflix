@@ -1943,6 +1943,13 @@ export function App() {
       .filter((item) => typeof item.voteAverage === "number")
       .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
       .slice(0, 6);
+    const animeItems = [...row("anime-series"), ...row("anime-movies")];
+    const recentAnime = [...animeItems]
+      .sort((a, b) => Number(b.year || 0) - Number(a.year || 0))
+      .slice(0, ROW_CARD_LIMIT);
+    const actionAnime = animeItems
+      .filter((item) => item.genres.some((genre) => /ação|action|aventura|adventure|fantasia|fantasy/i.test(genre)))
+      .slice(0, ROW_CARD_LIMIT);
 
     return [
       {
@@ -2013,6 +2020,30 @@ export function App() {
         key: "anime-movies",
         title: "Filmes de anime",
         items: row("anime-movies").slice(0, ROW_CARD_LIMIT),
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
+        key: "anime-popular",
+        title: "Animes populares",
+        items: animeItems.slice(0, ROW_CARD_LIMIT),
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
+        key: "anime-recent",
+        title: "Animes adicionados recentemente",
+        items: recentAnime,
+        style: "home",
+        indicatorCount: 3,
+        loading: catalogLoading,
+      },
+      {
+        key: "anime-action",
+        title: "Animes de ação e aventura",
+        items: actionAnime,
         style: "home",
         indicatorCount: 3,
         loading: catalogLoading,
@@ -2261,6 +2292,13 @@ export function App() {
           hasTmdb={hasTmdb()}
           onRetry={() => void refreshHome()}
           rows={catalogRowsForView()}
+          infiniteItems={infiniteItems()}
+          infiniteLoading={infiniteLoading()}
+          infiniteHasMore={infiniteHasMore()}
+          infiniteSentinelRef={(el) => {
+            infiniteSentinelEl = el;
+          }}
+          infiniteTitle={infiniteSectionTitle()}
           profileOpen={profileOpen()}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
           profileMenu={profileMenu}

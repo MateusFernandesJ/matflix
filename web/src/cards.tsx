@@ -85,6 +85,8 @@ import { CheckIcon, DropDownIcon, PlayIcon, PlusIcon, ThumbsUpIcon } from "./ico
 // One shared IntersectionObserver for every card: 200+ observers are expensive on first paint.
 const backdropWatchers = new Map<Element, () => void>();
 let sharedBackdropObserver: IntersectionObserver | null = null;
+const viewportWatchers = new Map<Element, () => void>();
+let sharedViewportObserver: IntersectionObserver | null = null;
 
 function observeBackdrop(el: Element, cb: () => void): () => void {
   if (typeof IntersectionObserver === "undefined") {
@@ -111,6 +113,51 @@ function observeBackdrop(el: Element, cb: () => void): () => void {
   return () => {
     if (backdropWatchers.delete(el)) sharedBackdropObserver?.unobserve(el);
   };
+}
+
+function observeViewport(el: Element, cb: () => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    cb();
+    return () => undefined;
+  }
+  if (!sharedViewportObserver) {
+    sharedViewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const work = viewportWatchers.get(entry.target);
+          if (!work) continue;
+          viewportWatchers.delete(entry.target);
+          sharedViewportObserver?.unobserve(entry.target);
+          work();
+        }
+      },
+      { rootMargin: "480px 0px" },
+    );
+  }
+  viewportWatchers.set(el, cb);
+  sharedViewportObserver.observe(el);
+  return () => {
+    if (viewportWatchers.delete(el)) sharedViewportObserver?.unobserve(el);
+  };
+}
+
+export function ViewportCard(props: { children: JSX.Element }) {
+  const [visible, setVisible] = createSignal(false);
+  let el!: HTMLDivElement;
+
+  onMount(() => {
+    const stop = observeViewport(el, () => setVisible(true));
+    onCleanup(stop);
+  });
+
+  return (
+    <div ref={el} class="viewport-card">
+      <Show when={visible()} fallback={<div class="viewport-card__placeholder" aria-hidden="true" />}>
+        {props.children}
+      </Show>
+    </div>
+  );
 }
 
 const AGE_COLORS: Record<string, string> = {
