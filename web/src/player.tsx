@@ -17,6 +17,8 @@ import "./styles/player-v2.css";
 import { stopWatchLoading, watchLoadingPhase } from "./watch-loader";
 import PlayerPanel from "./player-panels";
 import {
+  appendMediaFragmentStart,
+  effectiveCacheLookupTimeoutMs,
   planStreamTransition,
   playbackUnitKey,
   sanitizeResumeSeconds,
@@ -99,8 +101,9 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 const BRAND_INTRO_SRC = "/msflix-intro.mp4";
 const BRAND_INTRO_LOAD_TIMEOUT_MS = 3500;
 const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
+const BRAND_INTRO_HANDOFF_TIMEOUT_MS = 150;
 
-type BrandIntroPhase = "idle" | "loading" | "playing" | "done";
+type BrandIntroPhase = "idle" | "loading" | "playing" | "handoff" | "done";
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
 type SubtitleBackground = "rgba(0, 0, 0, 0.3)" | "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
@@ -248,16 +251,27 @@ export function Player(props: Props) {
   let introRunSeq = 0;
   let introLoadTimer: number | undefined;
   let introSafetyTimer: number | undefined;
+  let introHandoffTimer: number | undefined;
   let introPlayStarted = false;
   let introReady = false;
   const [introPhase, setIntroPhase] = createSignal<BrandIntroPhase>("idle");
   const isIntroActive = () => introPhase() === "loading" || introPhase() === "playing";
+  const showIntroOverlay = () => isIntroActive() || introPhase() === "handoff";
 
   const clearIntroTimers = () => {
     window.clearTimeout(introLoadTimer);
     window.clearTimeout(introSafetyTimer);
+    window.clearTimeout(introHandoffTimer);
     introLoadTimer = undefined;
     introSafetyTimer = undefined;
+    introHandoffTimer = undefined;
+  };
+
+  const completeIntroHandoff = () => {
+    if (introPhase() !== "handoff") return;
+    window.clearTimeout(introHandoffTimer);
+    introHandoffTimer = undefined;
+    setIntroPhase("done");
   };
 
   const releaseIntroVideo = () => {
@@ -279,10 +293,22 @@ export function Player(props: Props) {
     introRunSeq += 1;
     introPlayStarted = false;
     introReady = false;
-    setIntroPhase("done");
     releaseIntroVideo();
+    if (reason === "abort" || isClosing) {
+      setIntroPhase("done");
+      stopWatchLoading();
+      return;
+    }
+    const contentReady = Boolean(video && video.readyState >= 3);
+    if (contentReady && video && !userPaused && !errorMsg()) {
+      // Libera o decodificador da intro e mantém apenas um fundo preto leve por até 150 ms
+      // até o vídeo principal pintar o primeiro frame (sem flash preto nem tela congelada).
+      setIntroPhase("handoff");
+      introHandoffTimer = window.setTimeout(completeIntroHandoff, BRAND_INTRO_HANDOFF_TIMEOUT_MS);
+    } else {
+      setIntroPhase("done");
+    }
     stopWatchLoading();
-    if (reason === "abort" || isClosing) return;
     if (video && !userPaused) {
       video.volume = volume();
       video.muted = muted();
@@ -293,7 +319,11 @@ export function Player(props: Props) {
       }
       if (video.currentSrc || video.src || hlsInstance) {
         playVideo();
+      } else if (introPhase() === "handoff") {
+        completeIntroHandoff();
       }
+    } else if (introPhase() === "handoff") {
+      completeIntroHandoff();
     }
   };
 
@@ -437,12 +467,23 @@ export function Player(props: Props) {
     seekTo(op.endTime);
   };
 
+  const skipTimesFetchKey = createMemo(() => {
+    const phase = introPhase();
+    if (phase === "idle" || phase === "loading") return "";
+    const malId = props.malId;
+    const epNum = props.currentEpisodeNumber;
+    return malId && epNum && malId > 0 && epNum > 0 ? `${malId}:${epNum}` : "";
+  });
+
   createEffect(
     on(
-      () => [props.malId, props.currentEpisodeNumber] as const,
-      ([malId, epNum]) => {
+      skipTimesFetchKey,
+      (key) => {
         setSkipOp(null);
-        if (!malId || !epNum || malId <= 0 || epNum <= 0) return;
+        if (!key) return;
+        const [malIdStr, epNumStr] = key.split(":");
+        const malId = Number(malIdStr);
+        const epNum = Number(epNumStr);
         let cancelled = false;
         api<{ found: boolean; op?: { startTime: number; endTime: number } | null }>(
           props.settings,
@@ -703,6 +744,7 @@ export function Player(props: Props) {
     if (errorMsg()) {
       stopWatchLoading();
       if (isIntroActive()) finishIntro("abort");
+      else if (introPhase() === "handoff") completeIntroHandoff();
     }
   });
   onCleanup(() => {
@@ -945,7 +987,19 @@ export function Player(props: Props) {
         const { default: Hls } = await import("hls.js");
         if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing || !video) return;
         if (Hls.isSupported()) {
-          const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+          const initialStartPosition =
+            pendingResume !== null && Number.isFinite(pendingResume) && pendingResume > 5
+              ? Math.floor(pendingResume)
+              : -1;
+          const hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            startPosition: initialStartPosition,
+            startFragPrefetch: true,
+            maxBufferLength: 15,
+            maxMaxBufferLength: 30,
+            backBufferLength: 15,
+          });
           hlsInstance = hls;
           hls.loadSource(source);
           hls.attachMedia(video);
@@ -976,7 +1030,7 @@ export function Player(props: Props) {
       }
       if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing || !video) return;
     }
-    video.src = source;
+    video.src = appendMediaFragmentStart(source, pendingResume);
     video.load();
     if (!isIntroActive()) {
       playVideo();
@@ -1026,7 +1080,8 @@ export function Player(props: Props) {
     setCacheStatus("checking");
     const controller = new AbortController();
     cacheLookupAbort = controller;
-    const timer = window.setTimeout(() => controller.abort(), CACHE_LOOKUP_TIMEOUT_MS);
+    const lookupTimeoutMs = effectiveCacheLookupTimeoutMs(CACHE_LOOKUP_TIMEOUT_MS, isIntroActive());
+    const timer = window.setTimeout(() => controller.abort(), lookupTimeoutMs);
     void fetchCacheAvailability(props.settings, stream, { signal: controller.signal }).then((avail) => {
       window.clearTimeout(timer);
       if (cacheLookupAbort !== controller || seq !== playbackSeq || isClosing) return;
@@ -1048,15 +1103,26 @@ export function Player(props: Props) {
     scheduleHide();
   };
 
-  // Load Wyzie external subtitles asynchronously. Failures never block playback.
+  // Load Wyzie external subtitles asynchronously. Defer while the intro is idle/loading
+  // so it does not compete with intro fetch and initial video metadata/manifest requests.
+  const subsFetchKey = createMemo(() => {
+    const phase = introPhase();
+    if (phase === "idle" || phase === "loading") return "";
+    const url = props.stream.subtitles_url || "";
+    return url ? `${props.stream.token}\n${url}` : "";
+  });
+
   createEffect(
     on(
-      () => [props.stream.token, props.stream.subtitles_url] as const,
-      ([, url]) => {
+      subsFetchKey,
+      (key) => {
         subsController?.abort();
         setWyzieSubs([]);
         setWyzieStatus("");
         setSubIndex(-1);
+        if (!key) return;
+        const sep = key.indexOf("\n");
+        const url = sep >= 0 ? key.slice(sep + 1) : "";
         if (!url) return;
         const controller = new AbortController();
         subsController = controller;
@@ -1450,6 +1516,9 @@ export function Player(props: Props) {
             setPlaying(false);
             return;
           }
+          if (introPhase() === "handoff") {
+            completeIntroHandoff();
+          }
           stopWatchLoading();
           if (userPaused) {
             video.pause();
@@ -1561,39 +1630,41 @@ export function Player(props: Props) {
       </video>
 
       {/* Cinema Scrims */}
-      <Show when={isIntroActive()}>
+      <Show when={showIntroOverlay()}>
         <div class="player-intro" role="presentation" aria-label="Introdução MSFLIX">
-          <video
-            ref={(el) => {
-              introVideo = el;
-            }}
-            class="player-intro__video"
-            src={BRAND_INTRO_SRC}
-            preload="auto"
-            playsinline
-            disableremoteplayback
-            onLoadedData={() => {
-              if (!isIntroActive() || isClosing) return;
-              introReady = true;
-              stopWatchLoading();
-              tryStartIntroPlayback();
-            }}
-            onCanPlay={() => {
-              if (!isIntroActive() || isClosing) return;
-              introReady = true;
-              stopWatchLoading();
-              tryStartIntroPlayback();
-            }}
-            onPlaying={() => {
-              if (!isIntroActive() || isClosing) return;
-              stopWatchLoading();
-              window.clearTimeout(introLoadTimer);
-              introLoadTimer = undefined;
-              setIntroPhase("playing");
-            }}
-            onEnded={() => finishIntro("ended")}
-            onError={() => finishIntro("error")}
-          />
+          <Show when={isIntroActive()}>
+            <video
+              ref={(el) => {
+                introVideo = el;
+              }}
+              class="player-intro__video"
+              src={BRAND_INTRO_SRC}
+              preload="auto"
+              playsinline
+              disableremoteplayback
+              onLoadedData={() => {
+                if (!isIntroActive() || isClosing) return;
+                introReady = true;
+                stopWatchLoading();
+                tryStartIntroPlayback();
+              }}
+              onCanPlay={() => {
+                if (!isIntroActive() || isClosing) return;
+                introReady = true;
+                stopWatchLoading();
+                tryStartIntroPlayback();
+              }}
+              onPlaying={() => {
+                if (!isIntroActive() || isClosing) return;
+                stopWatchLoading();
+                window.clearTimeout(introLoadTimer);
+                introLoadTimer = undefined;
+                setIntroPhase("playing");
+              }}
+              onEnded={() => finishIntro("ended")}
+              onError={() => finishIntro("error")}
+            />
+          </Show>
         </div>
       </Show>
 

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  appendMediaFragmentStart,
+  effectiveCacheLookupTimeoutMs,
   planStreamTransition,
   playbackUnitKey,
   samePlaybackUnit,
@@ -149,4 +151,18 @@ test("shouldPlayBrandIntro plays once per unit and skips quality or audio switch
     }),
     false,
   );
+});
+
+test("effectiveCacheLookupTimeoutMs caps slow cache checks during active intro", () => {
+  assert.equal(effectiveCacheLookupTimeoutMs(1500, true), 600);
+  assert.equal(effectiveCacheLookupTimeoutMs(400, true), 400);
+  assert.equal(effectiveCacheLookupTimeoutMs(1500, false), 1500);
+});
+
+test("appendMediaFragmentStart targets progressive resume offsets safely", () => {
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", 125.7), "/api/fenix/stream/tok1#t=125");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", 3), "/api/fenix/stream/tok1");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", null), "/api/fenix/stream/tok1");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1#t=10", 120), "/api/fenix/stream/tok1#t=10");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/hls/tok1/master.m3u8", 120), "/api/fenix/stream/hls/tok1/master.m3u8");
 });
