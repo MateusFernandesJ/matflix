@@ -1,0 +1,42 @@
+.m-page{position:relative;isolation:isolate;min-height:100dvh;overflow-x:clip;background:#0d0908;color:#fff;font-family:var(--font-body);padding:env(safe-area-inset-top) 0 calc(96px + env(safe-area-inset-bottom))}
+.m-page button{font:inherit;color:inherit;background:none;border:0;padding:0;-webkit-tap-highlight-color:transparent}
+.m-page svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.m-glow{position:absolute;z-index:-1;top:0;left:0;width:100%;height:640px;object-fit:cover;filter:blur(60px) saturate(1.8);opacity:.65;transform:scale(1.2);-webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent);pointer-events:none}
+.m-head{display:flex;align-items:center;gap:12px;padding:12px 16px}
+.m-head h1{flex:1;margin:0;font-size:22px}
+.m-page .m-icon{width:44px;height:44px;display:grid;place-items:center;flex:none}
+.m-chips,.m-rail{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:0 16px}
+.m-page .m-chip{flex:none;min-height:46px;padding:0 16px;border:1px solid #ffffff26;border-radius:12px;background:#ffffff14;font-size:14px;font-weight:600;color:#ffffffcc}
+.m-page .m-chip[aria-pressed="true"]{background:#fff;color:#111}
+.m-hero{position:relative;margin:16px 20px 24px;aspect-ratio:2/3;max-height:75dvh;width:calc(100% - 40px);border-radius:14px;overflow:hidden;border:1px solid #ffffff55;background:#1c1615;box-shadow:0 20px 50px #0009}
+.m-hero--empty{display:grid;place-items:center}
+.m-page .m-hero__art{position:absolute;inset:0;width:100%;height:100%}
+.m-hero__art img{width:100%;height:100%;object-fit:cover}
+.m-hero__info{position:absolute;inset:auto 0 0;display:flex;flex-direction:column;align-items:center;gap:12px;padding:72px 16px 16px;background:linear-gradient(transparent,#000c);pointer-events:none}
+.m-logo{display:flex;justify-content:center;width:75%;text-align:center;font-size:28px;font-weight:800}
+.m-logo img{max-width:100%;max-height:110px;object-fit:contain}
+.m-rank{display:flex;align-items:center;gap:8px;margin:0;font-weight:700;font-size:15px}
+.m-top10{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:26px;height:26px;flex:none;border-radius:3px;background:var(--brand-red);color:#fff;font-size:8px;font-weight:800;line-height:8px}
+.m-top10 b{font-size:13px;line-height:12px}
+.m-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;width:100%;pointer-events:auto}
+.m-page .m-btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border-radius:5px;background:#6d6d6e80;font-weight:700}
+.m-page .m-btn--play{background:#fff;color:#000}
+.m-row h2,.m-heading{margin:0 16px 10px;font-size:18px}
+.m-row{margin-bottom:22px}
+.m-page .m-card{position:relative;flex:0 0 30%;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:#231e1d;font-size:12px}
+.m-card img,.m-thumb img{width:100%;height:100%;object-fit:cover}
+.m-card .m-top10,.m-thumb .m-top10{position:absolute;top:0;left:4px}
+.m-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:0 16px}
+.m-search{display:flex;gap:6px;padding:10px 12px}
+.m-search input{flex:1;min-width:0;height:44px;padding:0 14px;border:0;border-radius:6px;background:#2a2a2a;color:#fff;font-size:16px}
+.m-list{list-style:none;margin:0;padding:0 12px}
+.m-list li{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.m-page .m-item{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;font-weight:600;font-size:15px}
+.m-thumb{position:relative;flex:0 0 128px;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:#231e1d}
+.m-page .m-play{width:36px;height:36px;flex:none;border:1px solid #fff;border-radius:50%;display:grid;place-items:center}
+.m-play svg{width:16px;height:16px}
+.m-note{margin:24px 16px;color:#b3b3b3}
+.m-page .m-retry{display:block;margin:0 auto 20px}
+.m-tabs{position:fixed;z-index:var(--z-header);left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));display:flex;padding:5px;border-radius:40px;border:1px solid #ffffff1f;background:#2b2b2bf2}
+.m-page .m-tab{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 0;border-radius:30px;font-size:11px;font-weight:600;color:#ffffffa6}
+.m-page .m-tab[aria-current]{background:#ffffff1a;color:#fff}

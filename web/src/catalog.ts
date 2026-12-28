@@ -1455,3 +1455,15 @@ export async function fetchTitleExtras(
     return EMPTY_EXTRAS;
   }
 }
+
+/** Pôster sem texto do TMDB (usado no destaque mobile, com o logo por cima). */
+export async function fetchTextlessPoster(mediaType: MediaType, tmdbId: number, token: string): Promise<string | null> {
+  if (!token.trim()) return null;
+  try {
+    const data = await tmdbFetch<{ posters?: { file_path?: string }[] }>(`/${mediaType}/${tmdbId}/images`, { include_image_language: "null" }, token);
+    const path = data.posters?.[0]?.file_path;
+    return path ? `https://image.tmdb.org/t/p/w780${path}` : null;
+  } catch {
+    return null;
+  }
+}

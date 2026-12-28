@@ -1,4 +1,4 @@
-import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import Lenis from "lenis";
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
@@ -35,6 +35,7 @@ import { CatalogNavbar, type CatalogNavId } from "./catalog-nav";
 import { searchCategoryBySlug, type GenreCategory } from "./categories";
 import { SearchPage } from "./search-page";
 import { setTvMode, tvMode } from "./tv/mode";
+import { mobileMode } from "./mobile/mode";
 import { startTvRemote } from "./tv/remote";
 import { TvBrowse, TvMyMsflix, TvNavbar, type TvNavId, type TvRow } from "./tv/screens";
 import { TvDetail } from "./tv/detail";
@@ -129,6 +130,10 @@ const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
   const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
   return dubbed || streams[0];
 };
+
+// Carregadas só no celular: o desktop e a TV não baixam esse código.
+const MobileHome = lazy(() => import("./mobile/home"));
+const MobileSearch = lazy(() => import("./mobile/search"));
 
 export function App() {
   const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
@@ -1905,9 +1910,12 @@ export function App() {
     void loadNextCatalogPage(true);
   });
 
+  // O mobile é carregado sob demanda: o sinal refaz o observer quando o sentinela aparece.
+  const [lateSentinel, setLateSentinel] = createSignal<HTMLDivElement>();
+
   createEffect(() => {
     if ((view() !== "home" && view() !== "catalog") || navFilter() === "mylist" || authStatus() !== "authenticated") return;
-    const el = infiniteSentinelEl;
+    const el = mobileMode() ? lateSentinel() : infiniteSentinelEl;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -2262,6 +2270,26 @@ export function App() {
   };
 
   const searchScreen = () => (
+    <Show when={!mobileMode()} fallback={
+      <MobileSearch
+        query={query()}
+        heading={searchHeading()}
+        results={searchResults()}
+        loading={searchLoading()}
+        error={searchError()}
+        isTop10={isTop10Title}
+        onQueryChange={handleSearchInput}
+        onSubmit={() => {
+          window.clearTimeout(searchTimer);
+          void runSearch();
+        }}
+        onRetry={() => void runSearch()}
+        onOpenItem={(item) => void openDetail(item)}
+        onPlay={(event, item) => activateTitle(event, item, true)}
+        onBack={goHome}
+        onMine={() => navigateCatalogNav("mylist")}
+      />
+    }>
     <SearchPage
       query={query()}
       filter={searchFilter()}
@@ -2289,6 +2317,7 @@ export function App() {
         void openDetail(item);
       }}
     />
+    </Show>
   );
 
   /* ---- Versão TV ---- */
@@ -2540,7 +2569,30 @@ export function App() {
       {/* =======================
           VIEW 1: HOME CATALOG
           ======================= */}
-      <Show when={!tvMode() && (view() === "home" || view() === "catalog" || view() === "news")}>
+      <Show when={mobileMode() && (view() === "home" || view() === "catalog" || view() === "news")}>
+        <MobileHome
+          title={view() === "news" ? "Novidades" : view() === "catalog" ? (navFilter() === "tv" ? "Séries" : navFilter() === "movie" ? "Filmes" : "Animes") : "Início"}
+          active={view() === "news" ? "news" : view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
+          hero={(view() === "news" ? newsItems()[0] : featured()) ?? null}
+          rank={(() => { const item = view() === "news" ? newsItems()[0] : featured(); return item ? tvRankLabel(item) : null; })()}
+          inList={isInMyList((view() === "news" ? newsItems()[0] : featured()) ?? null)}
+          rows={view() === "news" ? newsRows() : catalogRowsForView()}
+          grid={view() === "news" ? [] : infiniteItems()}
+          sentinel={setLateSentinel}
+          token={settings().tmdbToken}
+          loading={homeLoading() || !catalogReady()}
+          error={homeError()}
+          isTop10={isTop10Title}
+          onRetry={() => void refreshHome()}
+          onPlay={(event, item) => activateTitle(event, item, true)}
+          onToggleList={toggleMyList}
+          onOpenItem={(item) => void openDetail(item)}
+          onNavigate={navigateCatalogNav}
+          onSearch={openSearch}
+        />
+      </Show>
+
+      <Show when={!tvMode() && !mobileMode() && (view() === "home" || view() === "catalog" || view() === "news")}>
         <CatalogHomePage
           activeNav={() => view() === "news" ? "news" : view() === "catalog" ? (navFilter() === "tv" ? "series" : navFilter() === "movie" ? "movies" : "anime") : "home"}
           tmdbToken={settings().tmdbToken}
@@ -2620,6 +2672,7 @@ export function App() {
           VIEW 2: SEARCH PAGE
           ======================= */}
       <Show when={!tvMode() && view() === "search"}>
+        <Show when={!mobileMode()}>
         <CatalogNavbar
           solid
           active={() => null}
@@ -2629,6 +2682,7 @@ export function App() {
           onOpenSearch={openSearch}
           onToggleProfile={() => setProfileOpen(!profileOpen())}
         />
+        </Show>
         {searchScreen()}
       </Show>
 
