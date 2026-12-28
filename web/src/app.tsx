@@ -36,6 +36,7 @@ import { searchCategoryBySlug, type GenreCategory } from "./categories";
 import { SearchPage } from "./search-page";
 import { setTvMode, tvMode } from "./tv/mode";
 import { mobileMode } from "./mobile/mode";
+import "./mobile/pwa";
 import { startTvRemote } from "./tv/remote";
 import { TvBrowse, TvMyMsflix, TvNavbar, type TvNavId, type TvRow } from "./tv/screens";
 import { TvDetail } from "./tv/detail";
@@ -135,8 +136,13 @@ const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
 const MobileHome = lazy(() => import("./mobile/home"));
 const MobileSearch = lazy(() => import("./mobile/search"));
 const MobileMine = lazy(() => import("./mobile/mine"));
+const MobileDetail = lazy(() => import("./mobile/detail"));
 
 export function App() {
+  // Baixa os detalhes antes do primeiro toque, para o vídeo de prévia já ter onde tocar.
+  createEffect(() => {
+    if (mobileMode()) void MobileDetail.preload();
+  });
   const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
   const [catalogReady, setCatalogReady] = createSignal(false);
@@ -2730,6 +2736,45 @@ export function App() {
           };
           const similarTitles = () => similarTo(item());
           return (
+            <Show when={!mobileMode()} fallback={
+              <MobileDetail
+                item={item()}
+                extras={detailExtras()}
+                topRank={topRank()}
+                inList={isInMyList(item())}
+                liked={likedTitle()}
+                muted={modalMuted()}
+                videoReady={videoReady()}
+                setVideoEl={(el) => {
+                  modalVideoEl = el;
+                }}
+                onVideoReady={() => setVideoReady(true)}
+                onVideoError={() => setVideoReady(false)}
+                onClose={closeDetail}
+                onWatch={() => void handleWatch(item())}
+                onToggleList={() => toggleMyList(item())}
+                onToggleLike={() => setLikedTitle(!likedTitle())}
+                onToggleMute={toggleModalMute}
+                streamsLoading={streamsLoading()}
+                streamMessage={streamMessage()}
+                streams={streams()}
+                onOpenStream={(stream) => openPlayer(stream)}
+                selectedSeason={selectedSeason()}
+                episodes={seasonEpisodes()}
+                episodesLoading={episodesLoading()}
+                onSelectSeason={(season) => {
+                  setDetailEpisodePicked(true);
+                  void loadSeason(item(), season);
+                }}
+                onSelectEpisode={(ep) => {
+                  setDetailEpisodePicked(true);
+                  setSelectedEpisode(ep);
+                  void handleWatch(item(), { mode: "episodic", season: selectedSeason(), episode: ep.episodeNumber });
+                }}
+                similar={similarTitles()}
+                onOpenSimilar={(similar) => void openDetail(similar)}
+              />
+            }>
             <DetailModal
               item={item()}
               extras={detailExtras()}
@@ -2787,6 +2832,7 @@ export function App() {
               onOpenSimilar={(similar) => void openDetail(similar)}
               onToggleSimilarList={(similar) => toggleMyList(similar)}
             />
+            </Show>
           );
         }}
       </Show>

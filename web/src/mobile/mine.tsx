@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onMount, type JSX } from "solid-js";
 import type { UnifiedTitle } from "../catalog";
 import { TabBar } from "./nav";
+import { installApp, isInstalled } from "./pwa";
 
 type Vote = "no" | "like" | "love";
 const VOTES: [Vote, string, string][] = [
@@ -12,7 +13,7 @@ const VOTES: [Vote, string, string][] = [
 const Icon = (props: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={props.d} /></svg>;
 
 /** Folha inferior com <dialog> nativo: foco preso e Esc sem código extra. */
-function Sheet(props: { label: string; onClose: () => void; children: JSX.Element }) {
+export function Sheet(props: { label: string; onClose: () => void; children: JSX.Element }) {
   let el!: HTMLDialogElement;
   onMount(() => el.showModal());
   return (
@@ -49,6 +50,7 @@ export default function MobileMine(props: {
   const [menu, setMenu] = createSignal(false);
   const [picked, setPicked] = createSignal<UnifiedTitle | null>(null);
   const [all, setAll] = createSignal(false);
+  const [help, setHelp] = createSignal("");
 
   // Avaliações ficam só neste aparelho: o backend ainda não as recebe.
   const storageKey = () => `msflix:votes:${props.userKey}`;
@@ -147,6 +149,10 @@ export default function MobileMine(props: {
           {action("Histórico", "M12 3a9 9 0 100 18 9 9 0 000-18zM12 7v5l4 2", () => { setMenu(false); props.onHistory(); })}
           <Show when={props.isAdmin}>
             {action("Painel Admin", "M4 7h16M4 17h16M9 4v6M15 14v6", () => { setMenu(false); props.onAdmin(); })}
+          </Show>
+          <Show when={!isInstalled()}>
+            {action("Instalar app no celular", "M12 3v12M7 10l5 5 5-5M5 21h14", () => void installApp().then(setHelp))}
+            <Show when={help()}><p class="m-note" role="status">{help()}</p></Show>
           </Show>
           {action("Sair", "M10 4H4v16h6M9 12h11M16 8l4 4-4 4", () => props.onLogout())}
           <p class="m-note">Versão 0.1.0</p>
