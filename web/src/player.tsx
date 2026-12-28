@@ -196,6 +196,15 @@ export function Player(props: Props) {
   const [brightness, setBrightness] = createSignal(1);
   const touch = window.matchMedia("(pointer: coarse)").matches;
   let lastTap = { time: 0, side: 0 };
+  const [unlockVisible, setUnlockVisible] = createSignal(false);
+  const [flash, setFlash] = createSignal<{ delta: number } | null>(null);
+  let unlockTimer: number | undefined;
+  const peekUnlock = () => {
+    window.clearTimeout(unlockTimer);
+    setUnlockVisible(true);
+    unlockTimer = window.setTimeout(() => setUnlockVisible(false), 1500);
+  };
+  onCleanup(() => window.clearTimeout(unlockTimer));
   const [openPopover, setOpenPopover] = createSignal<PopoverId>(null);
   const [errorMsg, setErrorMsg] = createSignal("");
   const [audioTracksList, setAudioTracksList] = createSignal<string[]>([]);
@@ -591,6 +600,7 @@ export function Player(props: Props) {
     if (!video) return;
     const base = Number.isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : current();
     seekTo(base + delta);
+    setFlash({ delta });
   };
 
   const seekToClientX = (clientX: number) => {
@@ -1021,6 +1031,7 @@ export function Player(props: Props) {
       return Math.hypot(dx, dy);
     };
     const onTouchStart = (e: TouchEvent) => {
+      if (locked()) return;
       if (e.touches.length === 1) {
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
@@ -1033,6 +1044,7 @@ export function Player(props: Props) {
       }
     };
     const onTouchMove = (e: TouchEvent) => {
+      if (locked()) return;
       if (e.touches.length === 1) {
         const dx = e.touches[0].clientX - touchStartX;
         const dy = e.touches[0].clientY - touchStartY;
@@ -1047,6 +1059,7 @@ export function Player(props: Props) {
       }
     };
     const onTouchEnd = (e: TouchEvent) => {
+      if (locked()) return;
       const wasTap =
         !touchMoved &&
         Date.now() - touchStartTime < 300 &&
@@ -1054,9 +1067,15 @@ export function Player(props: Props) {
         (e.changedTouches?.length ?? 0) <= 1;
       if (wasTap) {
         const target = e.target as HTMLElement | null;
-        if (!target?.closest(".player-popover, .player-bar, .player-top, .center-play, .player-error, .skip-intro-btn")) {
+        if (!target?.closest("button, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
+          const x = e.changedTouches[0].clientX;
+          const side = x < window.innerWidth / 3 ? -1 : x > (window.innerWidth * 2) / 3 ? 1 : 0;
+          const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
+          lastTap = { time: e.timeStamp, side };
           if (openPopover() !== null) {
             setOpenPopover(null);
+          } else if (double) {
+            seekBy(side * 10);
           } else if (!controlsVisible()) {
             setControlsVisible(true);
             scheduleHide();
@@ -1082,6 +1101,7 @@ export function Player(props: Props) {
     document.addEventListener("webkitfullscreenchange", onFsChange);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (locked() && e.key !== "Escape") return;
       scheduleHide();
       if (e.key === "Escape") {
         if (openPopover() !== null) {
@@ -1208,10 +1228,11 @@ export function Player(props: Props) {
     <div
       ref={rootEl}
       class="cinema-player"
-      classList={{ "cinema-player--v2": !tvMode(), "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
+      classList={{ "cinema-player--v2": !tvMode(), "cinema-player--locked": locked(), "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
       role="region"
       aria-label={`Player: ${props.title}`}
       onMouseMove={scheduleHide}
+      data-lenis-prevent
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
       onClick={(e) => {
@@ -1221,16 +1242,7 @@ export function Player(props: Props) {
           setOpenPopover(null);
           return;
         }
-        if (touch) {
-          // Como nos players nativos: um toque mostra/esconde, dois toques nas laterais pulam 10s.
-          const side = e.clientX < window.innerWidth / 3 ? -1 : e.clientX > (window.innerWidth * 2) / 3 ? 1 : 0;
-          const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
-          lastTap = { time: e.timeStamp, side };
-          if (double) seekBy(side * 10);
-          setControlsVisible(double || !controlsVisible());
-          scheduleHide();
-          return;
-        }
+        if (touch || locked()) return;
         if (!controlsVisible()) {
           setControlsVisible(true);
           scheduleHide();
@@ -1446,7 +1458,7 @@ export function Player(props: Props) {
             <span class="player-badge player-badge--mono">{qualityBadge()}</span>
           </Show>
           <Show when={!tvMode()}>
-            <button type="button" class="pv-icon" aria-label="Bloquear tela" onClick={() => setLocked(true)}>
+            <button type="button" class="pv-icon" aria-label="Bloquear tela" onClick={() => { setOpenPopover(null); setLocked(true); peekUnlock(); }}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 018 0v4" /></svg>
             </button>
             <button type="button" class="pv-icon" aria-label="Tela cheia" onClick={() => void toggleFullscreen()}>
@@ -1537,9 +1549,24 @@ export function Player(props: Props) {
         </div>
       </Show>
       <Show when={locked()}>
-        <div class="pv-lock" onClick={(e) => e.stopPropagation()}>
-          <button type="button" onClick={() => setLocked(false)}>Desbloquear tela</button>
+        <div class="pv-lock" onClick={(e) => { e.stopPropagation(); peekUnlock(); }}>
+          <Show when={unlockVisible()}>
+            <button type="button" onClick={(e) => { e.stopPropagation(); setLocked(false); scheduleHide(); }}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 017.5-2" /></svg>
+              Destravar
+            </button>
+          </Show>
         </div>
+      </Show>
+      <Show when={flash()} keyed>
+        {(f) => (
+          <div class="pv-flash" classList={{ "is-right": f.delta > 0 }} aria-hidden="true" onAnimationEnd={() => setFlash(null)}>
+            {f.delta > 0 ? "+" : "−"}{Math.abs(f.delta)}s
+          </div>
+        )}
+      </Show>
+      <Show when={!tvMode() && openPopover() !== null}>
+        <button type="button" class="pv-close" aria-label="Fechar painel" onClick={() => setOpenPopover(null)}>×</button>
       </Show>
 
       {/* Bottom Controls Dock */}
@@ -1678,37 +1705,12 @@ export function Player(props: Props) {
                     data-label="Próximo ep."
                     aria-label="Próximo episódio"
                     aria-expanded={openPopover() === "next"}
-                    onClick={() => togglePopover("next")}
+                    onClick={() => { setOpenPopover(null); requestEpisodeSwitch(next()); }}
                   >
                     <SkipNextIcon size={24} />
                   </button>
 
-                  <Show when={openPopover() === "next"}>
-                    <div class="player-popover player-popover--wide" role="dialog" aria-label="Próximo episódio">
-                      <span class="player-popover__title">Próximo episódio</span>
-                      <button
-                        type="button"
-                        class="next-ep-card nav-item focusable"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          requestEpisodeSwitch(next());
-                        }}
-                      >
-                        <Show
-                          when={next().thumbnailUrl || props.posterUrl}
-                          fallback={<div class="next-ep-card__thumb next-ep-card__thumb--empty">{next().episodeNumber}</div>}
-                        >
-                          {(src) => (
-                            <img class="next-ep-card__thumb" src={src()} alt={next().name} width="320" height="180" decoding="async" />
-                          )}
-                        </Show>
-                        <div class="next-ep-card__meta">
-                          <strong>{next().episodeNumber} - {next().name}</strong>
-                          <span>{next().overview}</span>
-                        </div>
-                      </button>
-                    </div>
-                  </Show>
+                  
                 </div>
               )}
             </Show>
@@ -1759,6 +1761,7 @@ export function Player(props: Props) {
                 <button
                   type="button"
                   class="player-ctrl nav-item focusable"
+                  data-label="Fontes"
                   aria-label="Selecionar fonte do arquivo"
                   aria-expanded={openPopover() === "quality"}
                   onClick={() => togglePopover("quality")}
@@ -2005,18 +2008,14 @@ export function Player(props: Props) {
               </button>
 
               <Show when={openPopover() === "speed"}>
-                <div class="player-popover player-popover--wide" role="dialog" aria-label="Velocidade de reprodução">
+                <div class="player-popover pv-speed" role="dialog" aria-label="Velocidade de reprodução">
                   <span class="player-popover__title">Velocidade</span>
-                  <div class="speed-stepper">
+                  <div class="pv-stops">
                     <For each={SPEEDS}>
                       {(rate) => (
-                        <button
-                          type="button"
-                          class="speed-btn nav-item focusable"
-                          classList={{ "is-active": speed() === rate }}
-                          onClick={() => applySpeed(rate)}
-                        >
-                          {rate}x
+                        <button type="button" class="nav-item focusable" aria-pressed={speed() === rate} onClick={() => applySpeed(rate)}>
+                          <i />
+                          {rate === 1 ? "1x Normal" : `${rate}x`}
                         </button>
                       )}
                     </For>

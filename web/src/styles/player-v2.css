@@ -49,3 +49,24 @@
   .cinema-player.cinema-player--v2 .player-ctrl[data-label]::after{font-size:11px}
   .cinema-player.cinema-player--v2 .player-top__badges .player-badge{display:none}
 }
+.pv-stops{display:grid;grid-template-columns:repeat(5,1fr)}
+.pv-stops button{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;padding:4px 0;border:0;background:none;color:#aaa;font-size:13px;white-space:nowrap;cursor:pointer}
+.pv-stops button::before{content:"";position:absolute;top:15px;left:0;right:0;height:4px;background:#555}
+.pv-stops button:first-child::before{left:50%}.pv-stops button:last-child::before{right:50%}
+.pv-stops i{position:relative;width:14px;height:14px;margin:6px 0;border-radius:20px;background:#999;transition:width .15s,background .15s}
+.pv-stops button[aria-pressed="true"]{color:#fff;font-weight:700}
+.pv-stops button[aria-pressed="true"] i{width:34px;height:18px;margin:4px 0;background:#fff}
+.cinema-player.cinema-player--v2 .player-bar{z-index:40}
+.cinema-player.cinema-player--v2 .player-bar:not(.is-hidden){transform:none;backdrop-filter:none;filter:none}
+.cinema-player.cinema-player--v2 .player-popover{position:fixed;z-index:50;inset:auto 0 0;margin:0 auto;width:min(640px,100%);max-width:100%;max-height:78dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;border-radius:14px 14px 0 0;padding:16px max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));animation:pv-up .18s ease-out}
+.cinema-player.cinema-player--v2 .player-popover__list{max-height:none}
+.cinema-player.cinema-player--v2 .player-popover.pv-speed{width:100%}
+.pv-close{position:fixed;z-index:60;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));width:40px;height:40px;border:0;border-radius:50%;background:#000c;color:#fff;font-size:26px}
+.cinema-player.cinema-player--locked :is(.player-top,.player-bar,.pv-center,.pv-bright,.skip-intro-btn){visibility:hidden}
+.cinema-player .pv-lock button{display:flex;align-items:center;gap:8px;color:#fff;animation:pv-up .18s ease-out}
+.pv-lock svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2}
+.pv-flash{position:absolute;z-index:35;left:14%;top:50%;width:88px;height:88px;margin-top:-44px;display:grid;place-items:center;border-radius:50%;background:#fff3;color:#fff;font-weight:700;pointer-events:none;animation:pv-flash .55s ease-out forwards}
+.pv-flash.is-right{left:auto;right:14%}
+.pv-skip:active svg{transform:rotate(-30deg)}.pv-skip[aria-label^="Avançar"]:active svg{transform:rotate(30deg)}
+@keyframes pv-flash{0%{opacity:0;transform:scale(.6)}30%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1.25)}}
+@keyframes pv-up{from{opacity:0;translate:0 16px}}
