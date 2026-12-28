@@ -60,7 +60,7 @@ export default function MobileHome(props: {
     <main class="m-page">
       <Show when={glow()}>{(src) => <img class="m-glow" src={src()} alt="" aria-hidden="true" />}</Show>
       <header class="m-head">
-        <img src="/icon.svg" alt="MS" width="36" height="36" />
+        <img src="/favicon.svg" alt="MS" width="36" height="36" />
         <h1>{props.title}</h1>
         <button type="button" class="m-icon" aria-label="Buscar" onClick={() => props.onSearch()}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L21 21" /></svg>

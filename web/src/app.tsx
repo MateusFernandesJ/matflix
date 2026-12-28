@@ -134,6 +134,7 @@ const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
 // Carregadas só no celular: o desktop e a TV não baixam esse código.
 const MobileHome = lazy(() => import("./mobile/home"));
 const MobileSearch = lazy(() => import("./mobile/search"));
+const MobileMine = lazy(() => import("./mobile/mine"));
 
 export function App() {
   const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
@@ -2629,7 +2630,32 @@ export function App() {
       {/* =======================
           VIEW 1B: SUB-PAGES (Minha lista, Categorias, Histórico)
           ======================= */}
-      <Show when={!tvMode() && (view() === "mylist" || view() === "categories" || view() === "history")}>
+      <Show when={mobileMode() && view() === "mylist"}>
+        <MobileMine
+          name={authUser()?.name || "Conta"}
+          userKey={authUser()?.user || ""}
+          isAdmin={Boolean(authUser()?.isAdmin)}
+          continuing={tvMyRows()[0].items}
+          list={tvMyRows()[1].items}
+          isInList={isInMyList}
+          onToggleList={toggleMyList}
+          onRemove={(item) => {
+            const entry = watchHistory().find((e) => sameTitle(e, item));
+            if (entry) removeHistoryEntry(entry);
+          }}
+          onPlay={(event, item) => activateTitle(event, item, true)}
+          onOpenItem={(item) => void openDetail(item)}
+          onHome={goHome}
+          onSearch={openSearch}
+          onNews={openNews}
+          onAccount={() => setSettingsOpen(true)}
+          onHistory={openHistory}
+          onAdmin={openAdmin}
+          onLogout={() => void handleLogout()}
+        />
+      </Show>
+
+      <Show when={!tvMode() && !(mobileMode() && view() === "mylist") && (view() === "mylist" || view() === "categories" || view() === "history")}>
         <CatalogNavbar
           solid
           active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "categories" : null)}
