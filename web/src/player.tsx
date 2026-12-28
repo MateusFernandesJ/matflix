@@ -10,11 +10,12 @@ import {
   type SubtitleTrack,
   type SubtitlesResponse,
 } from "./api";
-import type { UnifiedEpisode } from "./catalog";
+import type { UnifiedEpisode, UnifiedSeason } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
 import { tvMode } from "./tv/mode";
 import "./styles/player-v2.css";
 import { stopWatchLoading } from "./watch-loader";
+import PlayerPanel from "./player-panels";
 import {
   planStreamTransition,
   sanitizeResumeSeconds,
@@ -67,6 +68,8 @@ type Props = {
   subtitle?: string;
   posterUrl?: string | null;
   episodes?: UnifiedEpisode[];
+  seasons?: UnifiedSeason[];
+  loadEpisodes?: (season: number) => Promise<UnifiedEpisode[]>;
   currentEpisodeNumber?: number;
   seasonNumber?: number;
   malId?: number | null;
@@ -93,8 +96,8 @@ type Props = {
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
-type SubtitleBackground = "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
-type SubtitleStyle = { size: number; height: number; color: string; background: SubtitleBackground; shadow: boolean };
+type SubtitleBackground = "rgba(0, 0, 0, 0.3)" | "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
+type SubtitleStyle = { size: number; height: number; color: string; background: SubtitleBackground; shadow: boolean; font?: string; bold?: boolean };
 const DEFAULT_SUB_STYLE: SubtitleStyle = {
   size: 100,
   height: 28,
@@ -107,22 +110,26 @@ const SUB_COLORS = [
   { value: "#ffeb3b", name: "Amarelo" },
   { value: "#7dd3fc", name: "Azul claro" },
   { value: "#86efac", name: "Verde claro" },
+  { value: "#f9a8d4", name: "Rosa" },
+  { value: "#d4d4d4", name: "Cinza" },
 ];
 const loadSubStyle = (): SubtitleStyle => {
   try {
     const raw = localStorage.getItem(SUB_STYLE_KEY);
     if (!raw) return DEFAULT_SUB_STYLE;
     const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
-    const backgrounds: SubtitleBackground[] = ["transparent", "rgba(0, 0, 0, 0.55)", "rgba(0, 0, 0, 0.9)"];
+    const backgrounds: SubtitleBackground[] = ["transparent", "rgba(0, 0, 0, 0.3)", "rgba(0, 0, 0, 0.55)", "rgba(0, 0, 0, 0.9)"];
     const height = Number(parsed.height);
     return {
-      size: [85, 100, 130].includes(Number(parsed.size)) ? Number(parsed.size) : DEFAULT_SUB_STYLE.size,
+      size: [70, 85, 100, 130, 160].includes(Number(parsed.size)) ? Number(parsed.size) : DEFAULT_SUB_STYLE.size,
       height: Number.isFinite(height) ? Math.min(120, Math.max(0, height)) : DEFAULT_SUB_STYLE.height,
       color: /^#[0-9a-f]{6}$/i.test(String(parsed.color || "")) ? String(parsed.color) : DEFAULT_SUB_STYLE.color,
       background: backgrounds.includes(parsed.background as SubtitleBackground)
         ? (parsed.background as SubtitleBackground)
         : DEFAULT_SUB_STYLE.background,
       shadow: typeof parsed.shadow === "boolean" ? parsed.shadow : DEFAULT_SUB_STYLE.shadow,
+      font: ["sans-serif", "serif", "monospace", "cursive"].includes(String(parsed.font)) ? parsed.font : "sans-serif",
+      bold: parsed.bold === true,
     };
   } catch {
     return DEFAULT_SUB_STYLE;
@@ -288,7 +295,7 @@ export function Player(props: Props) {
     const shadow = s.shadow
       ? "0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)"
       : "none";
-    return `video.cinema-player__video::cue { color: ${s.color} !important; background: ${s.background} !important; background-color: ${s.background} !important; font-size: ${s.size}% !important; text-shadow: ${shadow} !important; }\nvideo.cinema-player__video::-webkit-media-text-track-display { overflow: visible !important; transform: translateY(-${s.height}px) !important; }`;
+    return `video.cinema-player__video::cue { color: ${s.color} !important; background: ${s.background} !important; background-color: ${s.background} !important; font-size: ${s.size}% !important; text-shadow: ${shadow} !important; font-family: ${s.font || "sans-serif"} !important; font-weight: ${s.bold ? 700 : 400} !important; }\nvideo.cinema-player__video::-webkit-media-text-track-display { overflow: visible !important; transform: translateY(-${s.height}px) !important; }`;
   });
 
   createEffect(() => {
@@ -547,6 +554,30 @@ export function Player(props: Props) {
     userPaused = false;
     playIntent += 1;
   };
+
+  // Abrir um painel pausa o filme; fechar retoma, se ele estava tocando.
+  const panelKind = createMemo(() => {
+    const p = openPopover();
+    return p === "episodes" || p === "subtitles" || p === "speed" || p === "quality" ? p : null;
+  });
+  let resumeAfterPanel = false;
+  createEffect(
+    on(
+      () => panelKind() !== null,
+      (open) => {
+        if (tvMode() || !video) return;
+        if (open) {
+          resumeAfterPanel = !video.paused;
+          if (resumeAfterPanel) pauseVideo();
+        } else if (resumeAfterPanel) {
+          resumeAfterPanel = false;
+          resetPlaybackIntent();
+          playVideo();
+        }
+      },
+      { defer: true },
+    ),
+  );
 
   const dragBrightness = (e: PointerEvent & { currentTarget: HTMLElement }) => {
     const box = e.currentTarget.querySelector("span")!.getBoundingClientRect();
@@ -1067,7 +1098,7 @@ export function Player(props: Props) {
         (e.changedTouches?.length ?? 0) <= 1;
       if (wasTap) {
         const target = e.target as HTMLElement | null;
-        if (!target?.closest("button, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
+        if (!target?.closest("button, .pv-panel, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
           const x = e.changedTouches[0].clientX;
           const side = x < window.innerWidth / 3 ? -1 : x > (window.innerWidth * 2) / 3 ? 1 : 0;
           const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
@@ -1565,8 +1596,34 @@ export function Player(props: Props) {
           </div>
         )}
       </Show>
-      <Show when={!tvMode() && openPopover() !== null}>
-        <button type="button" class="pv-close" aria-label="Fechar painel" onClick={() => setOpenPopover(null)}>×</button>
+      <Show when={!tvMode() && panelKind()} keyed>
+        {(kind) => (
+          <PlayerPanel
+            kind={kind}
+            onClose={() => setOpenPopover(null)}
+            seasons={props.seasons ?? []}
+            season={props.seasonNumber ?? 1}
+            episode={props.currentEpisodeNumber}
+            episodes={props.episodes ?? []}
+            loadEpisodes={props.loadEpisodes}
+            onEpisode={(ep) => { setOpenPopover(null); requestEpisodeSwitch(ep); }}
+            poster={props.posterUrl}
+            subs={[
+              { label: "Desativadas", active: subIndex() === -1, pick: () => selectSubtitle(-1) },
+              ...subtitleItems().map((item, i) => ({ label: item.label, active: subIndex() === i, pick: () => selectSubtitle(i) })),
+            ]}
+            subsNote={wyzieStatus() || "Nenhuma legenda disponível"}
+            audios={animeAudioStreams().length
+              ? animeAudioStreams().map((st) => ({ label: st.kind === "dub" ? "Dublado PT-BR" : "Legendado Original", active: st.file_name === props.stream.file_name, pick: () => { setOpenPopover(null); props.onSelectStream?.(st); } }))
+              : audioTracksList().map((name, i) => ({ label: name, active: audioIndex() === i, pick: () => selectAudio(i) }))}
+            speeds={SPEEDS.map((rate) => ({ label: rate === 1 ? "1x Normal" : `${rate}x`, active: speed() === rate, pick: () => applySpeed(rate) }))}
+            sources={(props.streams ?? []).map((st) => ({ label: st.quality || "Original", hint: st.file_name, active: st.file_name === props.stream.file_name, pick: () => { setOpenPopover(null); props.onSelectStream?.(st); } }))}
+            look={subStyle()}
+            colors={SUB_COLORS}
+            onLook={(look) => setSubStyle({ ...subStyle(), ...look } as SubtitleStyle)}
+            onResetLook={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
+          />
+        )}
       </Show>
 
       {/* Bottom Controls Dock */}

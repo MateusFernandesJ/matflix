@@ -1335,7 +1335,7 @@ export function App() {
     const kind = contentKindFromMedia(item.mediaType, item.isAnime);
     const unit: PlaybackUnit = {
       mode: "episodic",
-      season: selectedSeason(),
+      season: ep.seasonNumber || selectedSeason(),
       episode: ep.episodeNumber,
     };
     const epLabel = `T${unit.season}:E${unit.episode}`;
@@ -1343,10 +1343,16 @@ export function App() {
     const currentSt = window.history.state as HistoryState | null;
     try {
       const found = await fetchContentStreams(item, unit);
+      // Episódio de outra temporada: carrega a lista dela para o "Próximo ep." continuar certo.
+      const otherSeason = ep.seasonNumber && ep.seasonNumber !== selectedSeason() ? await getSeasonEpisodes(item, ep.seasonNumber, apiKeys()) : null;
       if (reqId !== episodeSwitchSeq || !activePlayer() || detail()?.id !== item.id) return;
       if (found.length) {
         const chosenStream = pickPreferredStream(found);
         batch(() => {
+          if (otherSeason) {
+            setSelectedSeason(ep.seasonNumber);
+            setSeasonEpisodes(otherSeason);
+          }
           setSelectedEpisode(ep);
           setDetailEpisodePicked(false);
           setStreams(found);
@@ -2935,6 +2941,8 @@ export function App() {
           }
           posterUrl={selectedEpisode()?.thumbnailUrl || currentPlayerItem()!.backdropUrl || currentPlayerItem()!.posterUrl}
           episodes={currentPlayerItem()!.mediaType === "tv" ? seasonEpisodes() : []}
+          seasons={currentPlayerItem()!.seasons}
+          loadEpisodes={(season) => getSeasonEpisodes(currentPlayerItem()!, season, apiKeys())}
           currentEpisodeNumber={selectedEpisode()?.episodeNumber ?? (currentPlayerItem()!.mediaType === "tv" ? 1 : undefined)}
           seasonNumber={selectedSeason()}
           malId={currentPlayerItem()!.isAnime ? animeMalId() : null}
