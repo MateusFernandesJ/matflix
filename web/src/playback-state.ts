@@ -31,6 +31,19 @@ export function samePlaybackUnit(
   );
 }
 
+export function playbackUnitKey(unit: PlaybackUnitIdentity): string {
+  return `${unit.mediaType}:${unit.id}:${unit.season}:${unit.episode}`;
+}
+
+export function shouldPlayBrandIntro(params: {
+  planKind: StreamTransitionKind;
+  unit: PlaybackUnitIdentity;
+  lastIntroUnitKey: string;
+}): boolean {
+  if (params.planKind === "quality_switch") return false;
+  return playbackUnitKey(params.unit) !== params.lastIntroUnitKey;
+}
+
 export function sanitizeResumeSeconds(
   savedSeconds: number | null | undefined,
   durationSeconds?: number | null,

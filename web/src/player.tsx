@@ -14,11 +14,13 @@ import type { UnifiedEpisode, UnifiedSeason } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
 import { tvMode } from "./tv/mode";
 import "./styles/player-v2.css";
-import { stopWatchLoading } from "./watch-loader";
+import { stopWatchLoading, watchLoadingPhase } from "./watch-loader";
 import PlayerPanel from "./player-panels";
 import {
   planStreamTransition,
+  playbackUnitKey,
   sanitizeResumeSeconds,
+  shouldPlayBrandIntro,
   type PlaybackStartMode,
   type PlaybackUnitIdentity,
 } from "./playback-state";
@@ -94,6 +96,11 @@ type Props = {
 };
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
+const BRAND_INTRO_SRC = "/msflix-intro.mp4";
+const BRAND_INTRO_LOAD_TIMEOUT_MS = 3500;
+const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
+
+type BrandIntroPhase = "idle" | "loading" | "playing" | "done";
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
 type SubtitleBackground = "rgba(0, 0, 0, 0.3)" | "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
@@ -166,6 +173,7 @@ export function Player(props: Props) {
   let rootEl!: HTMLDivElement;
   let cueStyleEl!: HTMLStyleElement;
   let video!: HTMLVideoElement;
+  let introVideo: HTMLVideoElement | undefined;
   let trackEl!: HTMLDivElement;
   let volTrackEl!: HTMLDivElement;
   let barPlayBtn!: HTMLButtonElement;
@@ -236,6 +244,112 @@ export function Player(props: Props) {
   let userPaused = false;
   let playIntent = 0;
   let isClosing = false;
+  let introPlayedForUnit = "";
+  let introRunSeq = 0;
+  let introLoadTimer: number | undefined;
+  let introSafetyTimer: number | undefined;
+  let introPlayStarted = false;
+  let introReady = false;
+  const [introPhase, setIntroPhase] = createSignal<BrandIntroPhase>("idle");
+  const isIntroActive = () => introPhase() === "loading" || introPhase() === "playing";
+
+  const clearIntroTimers = () => {
+    window.clearTimeout(introLoadTimer);
+    window.clearTimeout(introSafetyTimer);
+    introLoadTimer = undefined;
+    introSafetyTimer = undefined;
+  };
+
+  const releaseIntroVideo = () => {
+    clearIntroTimers();
+    const el = introVideo;
+    introVideo = undefined;
+    if (!el) return;
+    try {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    } catch {
+      // ignore
+    }
+  };
+
+  const finishIntro = (reason: "ended" | "error" | "timeout" | "abort") => {
+    if (!isIntroActive()) return;
+    introRunSeq += 1;
+    introPlayStarted = false;
+    introReady = false;
+    setIntroPhase("done");
+    releaseIntroVideo();
+    stopWatchLoading();
+    if (reason === "abort" || isClosing) return;
+    if (video && !userPaused) {
+      video.volume = volume();
+      video.muted = muted();
+      video.playbackRate = speed();
+      video.defaultPlaybackRate = speed();
+      if (video.readyState < 3 && !errorMsg()) {
+        setBuffering(true);
+      }
+      if (video.currentSrc || video.src || hlsInstance) {
+        playVideo();
+      }
+    }
+  };
+
+  const tryStartIntroPlayback = () => {
+    if (!isIntroActive() || !introReady || introPlayStarted || isClosing || !introVideo) return;
+    if (watchLoadingPhase() !== "off") return;
+    const el = introVideo;
+    const runSeq = introRunSeq;
+    introPlayStarted = true;
+    window.clearTimeout(introLoadTimer);
+    introLoadTimer = undefined;
+    setIntroPhase("playing");
+    introSafetyTimer = window.setTimeout(() => {
+      if (runSeq === introRunSeq) finishIntro("timeout");
+    }, BRAND_INTRO_SAFETY_TIMEOUT_MS);
+    el.muted = muted();
+    el.volume = volume();
+    try {
+      el.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    el.play().catch((err: unknown) => {
+      if (runSeq !== introRunSeq || !isIntroActive() || isClosing) return;
+      const name = err && typeof err === "object" && "name" in err ? String(err.name) : "";
+      if (name === "NotAllowedError" && !el.muted) {
+        el.muted = true;
+        el.play().catch(() => {
+          if (runSeq === introRunSeq && isIntroActive() && !isClosing) {
+            finishIntro("error");
+          }
+        });
+        return;
+      }
+      finishIntro("error");
+    });
+  };
+
+  const startBrandIntro = (unitKey: string) => {
+    introPlayedForUnit = unitKey;
+    introRunSeq += 1;
+    const runSeq = introRunSeq;
+    introPlayStarted = false;
+    introReady = false;
+    clearIntroTimers();
+    setIntroPhase("loading");
+    introLoadTimer = window.setTimeout(() => {
+      if (runSeq === introRunSeq) finishIntro("timeout");
+    }, BRAND_INTRO_LOAD_TIMEOUT_MS);
+  };
+
+  createEffect(() => {
+    if (watchLoadingPhase() === "off" && introPhase() === "loading" && introReady) {
+      tryStartIntroPlayback();
+    }
+  });
 
   const alignHistoryTarget = () => {
     if (!rootEl) return;
@@ -402,7 +516,7 @@ export function Player(props: Props) {
     });
 
   const saveLocalPosition = () => {
-    if (!video || !Number.isFinite(video.currentTime) || isSourceResetting || video.ended) return;
+    if (!video || !Number.isFinite(video.currentTime) || isSourceResetting || video.ended || isIntroActive()) return;
     const stream = loadedStreamRef ?? props.stream;
     const unit = loadedUnit ?? currentUnitIdentity();
     const t = video.currentTime;
@@ -423,6 +537,7 @@ export function Player(props: Props) {
   };
 
   const triggerExitSaveAndFill = (sendCacheFill: boolean) => {
+    if (isIntroActive()) return;
     const stream = loadedStreamRef ?? props.stream;
     const unit = loadedUnit ?? currentUnitIdentity();
     const pos = isSourceResetting
@@ -533,7 +648,7 @@ export function Player(props: Props) {
   };
 
   const playVideo = () => {
-    if (!video || userPaused) return;
+    if (!video || userPaused || isIntroActive()) return;
     const intent = ++playIntent;
     video.play().catch(() => {
       if (intent !== playIntent || userPaused) return;
@@ -585,15 +700,19 @@ export function Player(props: Props) {
     scheduleHide();
   };
   createEffect(() => {
-    if (errorMsg()) stopWatchLoading();
+    if (errorMsg()) {
+      stopWatchLoading();
+      if (isIntroActive()) finishIntro("abort");
+    }
   });
   onCleanup(() => {
+    releaseIntroVideo();
     stopWatchLoading();
     if (document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => undefined);
   });
 
   const togglePlay = () => {
-    if (!video) return;
+    if (!video || isIntroActive()) return;
     console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] play/pause clicked", {
       paused: video.paused,
       ended: video.ended,
@@ -610,7 +729,7 @@ export function Player(props: Props) {
   };
 
   const seekTo = (targetSec: number) => {
-    if (!video) return;
+    if (!video || isIntroActive()) return;
     const d = maxDuration();
     if (!d || !Number.isFinite(d)) return;
     const clamped = Math.max(0, Math.min(d, targetSec));
@@ -835,7 +954,9 @@ export function Player(props: Props) {
           // ready, leaving anime playback stuck on the player screen.
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing) return;
-            playVideo();
+            if (!isIntroActive()) {
+              playVideo();
+            }
           });
           hls.on(Hls.Events.ERROR, (_event, data) => {
             if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing) return;
@@ -857,7 +978,9 @@ export function Player(props: Props) {
     }
     video.src = source;
     video.load();
-    playVideo();
+    if (!isIntroActive()) {
+      playVideo();
+    }
   };
 
   const retryPlayback = (manual = false) => {
@@ -1048,6 +1171,16 @@ export function Player(props: Props) {
           isSourceResetting = false;
         }
 
+        if (
+          shouldPlayBrandIntro({
+            planKind: plan.kind,
+            unit: nextUnit,
+            lastIntroUnitKey: introPlayedForUnit,
+          })
+        ) {
+          startBrandIntro(playbackUnitKey(nextUnit));
+        }
+
         beginPlaybackForStream(props.stream, seq);
       },
     ),
@@ -1147,6 +1280,8 @@ export function Player(props: Props) {
         return;
       }
 
+      if (isIntroActive()) return;
+
       if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         toggleFullscreen();
@@ -1213,6 +1348,7 @@ export function Player(props: Props) {
     onCleanup(() => {
       isClosing = true;
       triggerExitSaveAndFill(true);
+      releaseIntroVideo();
       subsController?.abort();
       // Queue the final R2 fill before releasing the lookup state. The old
       // order aborted the fill and cleared its availability first, so leaving
@@ -1309,6 +1445,11 @@ export function Player(props: Props) {
           setPlaying(true);
         }}
         onPlaying={() => {
+          if (isIntroActive()) {
+            video.pause();
+            setPlaying(false);
+            return;
+          }
           stopWatchLoading();
           if (userPaused) {
             video.pause();
@@ -1358,7 +1499,7 @@ export function Player(props: Props) {
           }
         }}
         onTimeUpdate={() => {
-          if (isClosing || isSourceResetting) return;
+          if (isClosing || isSourceResetting || isIntroActive()) return;
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
@@ -1420,6 +1561,42 @@ export function Player(props: Props) {
       </video>
 
       {/* Cinema Scrims */}
+      <Show when={isIntroActive()}>
+        <div class="player-intro" role="presentation" aria-label="Introdução MSFLIX">
+          <video
+            ref={(el) => {
+              introVideo = el;
+            }}
+            class="player-intro__video"
+            src={BRAND_INTRO_SRC}
+            preload="auto"
+            playsinline
+            disableremoteplayback
+            onLoadedData={() => {
+              if (!isIntroActive() || isClosing) return;
+              introReady = true;
+              stopWatchLoading();
+              tryStartIntroPlayback();
+            }}
+            onCanPlay={() => {
+              if (!isIntroActive() || isClosing) return;
+              introReady = true;
+              stopWatchLoading();
+              tryStartIntroPlayback();
+            }}
+            onPlaying={() => {
+              if (!isIntroActive() || isClosing) return;
+              stopWatchLoading();
+              window.clearTimeout(introLoadTimer);
+              introLoadTimer = undefined;
+              setIntroPhase("playing");
+            }}
+            onEnded={() => finishIntro("ended")}
+            onError={() => finishIntro("error")}
+          />
+        </div>
+      </Show>
+
       <div class="pv-dim" style={{ opacity: 1 - brightness() }} aria-hidden="true" />
       <div class="cinema-player__scrim-top" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
       <div class="cinema-player__scrim-bottom" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
