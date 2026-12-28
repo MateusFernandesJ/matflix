@@ -2360,3 +2360,305 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ---------------- Profile management & per-profile data ----------------
+
+fn profile_user(headers: &HeaderMap) -> String {
+    headers
+        .get("x-fenix-user")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn profile_owned(state: &AppState, headers: &HeaderMap, profile_id: &str) -> Result<(), AppError> {
+    let user = profile_user(headers);
+    if user.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+    if state.db.get_profile(&user, profile_id)?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileCreateBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfilePatchBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileWatchBody {
+    #[serde(rename = "type", default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    poster_url: Option<String>,
+    #[serde(default)]
+    backdrop_url: Option<String>,
+    #[serde(default)]
+    logo_url: Option<String>,
+    #[serde(default)]
+    year: Option<String>,
+    #[serde(default)]
+    progress: Option<f64>,
+    #[serde(default)]
+    position_seconds: Option<i64>,
+    #[serde(default)]
+    duration_seconds: Option<i64>,
+    #[serde(default)]
+    season: Option<i32>,
+    #[serde(default)]
+    episode: Option<i32>,
+    #[serde(default)]
+    episode_label: Option<String>,
+    #[serde(default)]
+    stream_id: Option<String>,
+    #[serde(default)]
+    is_anime: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileListBody {
+    #[serde(rename = "type", default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    poster_url: Option<String>,
+    #[serde(default)]
+    backdrop_url: Option<String>,
+    #[serde(default)]
+    logo_url: Option<String>,
+    #[serde(default)]
+    year: Option<String>,
+    #[serde(default)]
+    is_anime: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileRatingBody {
+    #[serde(rename = "type", default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+    #[serde(default)]
+    rating: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileDownloadBody {
+    #[serde(rename = "type", default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    season: Option<i32>,
+    #[serde(default)]
+    episode: Option<i32>,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    size_bytes: Option<u64>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+pub async fn profiles_list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    let user = profile_user(&headers);
+    if user.is_empty() { return Err(AppError::Unauthorized); }
+    let items = state.db.list_profiles(&user)?;
+    let json_items: Vec<_> = items.into_iter().map(|p| json!({
+        "id": p.id, "name": p.name, "avatar": p.avatar,
+        "created_at": p.created_at, "updated_at": p.updated_at,
+    })).collect();
+    Ok(Json(json!({ "profiles": json_items })))
+}
+
+pub async fn profiles_create(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ProfileCreateBody>) -> Result<Json<serde_json::Value>, AppError> {
+    let user = profile_user(&headers);
+    if user.is_empty() { return Err(AppError::Unauthorized); }
+    let name = body.name.unwrap_or_else(|| "Perfil".to_string());
+    let name = name.trim();
+    if name.is_empty() { return Err(AppError::BadRequest("name required".into())); }
+    let avatar = body.avatar.as_deref();
+    let p = state.db.create_profile(&user, name, avatar)?;
+    Ok(Json(json!({ "profile": { "id": p.id, "name": p.name, "avatar": p.avatar } })))
+}
+
+pub async fn profiles_get(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    let user = profile_user(&headers);
+    if user.is_empty() { return Err(AppError::Unauthorized); }
+    let p = state.db.get_profile(&user, &id)?.ok_or(AppError::NotFound)?;
+    Ok(Json(json!({ "profile": { "id": p.id, "name": p.name, "avatar": p.avatar, "created_at": p.created_at, "updated_at": p.updated_at } })))
+}
+
+pub async fn profiles_patch(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<ProfilePatchBody>) -> Result<Json<serde_json::Value>, AppError> {
+    let user = profile_user(&headers);
+    if user.is_empty() { return Err(AppError::Unauthorized); }
+    let ok = state.db.update_profile(&user, &id, body.name.as_deref(), body.avatar.as_deref())?;
+    if !ok { return Err(AppError::NotFound); }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profiles_delete(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    let user = profile_user(&headers);
+    if user.is_empty() { return Err(AppError::Unauthorized); }
+    let n = state.db.delete_profile(&user, &id)?;
+    if n == 0 { return Err(AppError::NotFound); }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_history_get(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let items = state.db.profile_history_list(&id, 50)?;
+    let json_items: Vec<_> = items.into_iter().map(|e| json!({
+        "media_type": e.media_type, "tmdb_id": e.tmdb_id, "title": e.title,
+        "poster_url": e.poster_url, "backdrop_url": e.backdrop_url, "logo_url": e.logo_url,
+        "year": e.year, "progress": e.progress, "position_seconds": e.position_seconds,
+        "duration_seconds": e.duration_seconds, "season": e.season, "episode": e.episode,
+        "episode_label": e.episode_label, "stream_id": e.stream_id, "is_anime": e.is_anime,
+        "watched_at": e.watched_at,
+    })).collect();
+    Ok(Json(json!({ "items": json_items })))
+}
+
+pub async fn profile_history_post(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<ProfileWatchBody>) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let mt = body.media_type.unwrap_or_else(|| "movie".to_string());
+    let tmdb_id = body.tmdb_id.unwrap_or(0);
+    if tmdb_id <= 0 { return Err(AppError::BadRequest("tmdb_id required".into())); }
+    let entry = crate::db::ProfileWatchEntry {
+        media_type: mt,
+        tmdb_id,
+        title: body.title.unwrap_or_default(),
+        poster_url: body.poster_url,
+        backdrop_url: body.backdrop_url,
+        logo_url: body.logo_url,
+        year: body.year,
+        progress: body.progress.unwrap_or(0.0),
+        position_seconds: body.position_seconds,
+        duration_seconds: body.duration_seconds,
+        season: body.season,
+        episode: body.episode,
+        episode_label: body.episode_label,
+        stream_id: body.stream_id,
+        is_anime: body.is_anime.unwrap_or(false),
+        watched_at: 0,
+    };
+    state.db.profile_history_upsert(&id, &entry)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_history_delete(State(state): State<AppState>, Path((id, media_type, tmdb_id)): Path<(String, String, i64)>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    state.db.profile_history_remove(&id, &media_type, tmdb_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_list_get(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let items = state.db.profile_list_all(&id)?;
+    let json_items: Vec<_> = items.into_iter().map(|e| json!({
+        "media_type": e.media_type, "tmdb_id": e.tmdb_id, "title": e.title,
+        "poster_url": e.poster_url, "backdrop_url": e.backdrop_url, "logo_url": e.logo_url,
+        "year": e.year, "is_anime": e.is_anime, "added_at": e.added_at,
+    })).collect();
+    Ok(Json(json!({ "items": json_items })))
+}
+
+pub async fn profile_list_post(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<ProfileListBody>) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let mt = body.media_type.unwrap_or_else(|| "movie".to_string());
+    let tmdb_id = body.tmdb_id.unwrap_or(0);
+    if tmdb_id <= 0 { return Err(AppError::BadRequest("tmdb_id required".into())); }
+    let entry = crate::db::ProfileListEntry {
+        media_type: mt,
+        tmdb_id,
+        title: body.title.unwrap_or_default(),
+        poster_url: body.poster_url,
+        backdrop_url: body.backdrop_url,
+        logo_url: body.logo_url,
+        year: body.year,
+        is_anime: body.is_anime.unwrap_or(false),
+        added_at: 0,
+    };
+    state.db.profile_list_add(&id, &entry)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_list_delete(State(state): State<AppState>, Path((id, media_type, tmdb_id)): Path<(String, String, i64)>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    state.db.profile_list_remove(&id, &media_type, tmdb_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_rating_post(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<ProfileRatingBody>) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let mt = body.media_type.unwrap_or_else(|| "movie".to_string());
+    let tmdb_id = body.tmdb_id.unwrap_or(0);
+    if tmdb_id <= 0 { return Err(AppError::BadRequest("tmdb_id required".into())); }
+    let rating = body.rating.unwrap_or_default();
+    if rating.is_empty() { return Err(AppError::BadRequest("rating required".into())); }
+    state.db.profile_rating_set(&id, &mt, tmdb_id, &rating)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn profile_rating_get(State(state): State<AppState>, Path((id, media_type, tmdb_id)): Path<(String, String, i64)>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let r = state.db.profile_rating_get(&id, &media_type, tmdb_id)?;
+    Ok(Json(json!({ "rating": r })))
+}
+
+pub async fn profile_downloads_get(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let items = state.db.profile_downloads_list(&id, 100)?;
+    let json_items: Vec<_> = items.into_iter().map(|d| json!({
+        "id": d.id, "media_type": d.media_type, "tmdb_id": d.tmdb_id, "title": d.title,
+        "season": d.season, "episode": d.episode, "file_name": d.file_name,
+        "size_bytes": d.size_bytes, "status": d.status, "created_at": d.created_at,
+        "completed_at": d.completed_at,
+    })).collect();
+    Ok(Json(json!({ "downloads": json_items })))
+}
+
+pub async fn profile_downloads_post(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<ProfileDownloadBody>) -> Result<Json<serde_json::Value>, AppError> {
+    profile_owned(&state, &headers, &id)?;
+    let mt = body.media_type.unwrap_or_else(|| "movie".to_string());
+    let tmdb_id = body.tmdb_id.unwrap_or(0);
+    if tmdb_id <= 0 { return Err(AppError::BadRequest("tmdb_id required".into())); }
+    let download = crate::db::ProfileDownload {
+        id: format!("dl_{}", hex::encode(rand::random::<[u8; 8]>())),
+        profile_id: id.clone(),
+        media_type: mt,
+        tmdb_id,
+        title: body.title.unwrap_or_default(),
+        season: body.season,
+        episode: body.episode,
+        file_name: body.file_name,
+        size_bytes: body.size_bytes.unwrap_or(0),
+        status: body.status.unwrap_or_else(|| "requested".to_string()),
+        created_at: 0,
+        completed_at: None,
+    };
+    state.db.profile_download_log(&download)?;
+    Ok(Json(json!({ "ok": true, "id": download.id })))
+}

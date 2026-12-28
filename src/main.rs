@@ -22,7 +22,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, patch};
 use axum::Router;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -276,7 +276,17 @@ async fn serve() -> anyhow::Result<()> {
         .route("/my-list/{type}", get(api::my_list_get_by_type))
         .route("/my-list/add", post(api::my_list_add))
         .route("/my-list/remove", post(api::my_list_remove))
-        .route("/my-list/check", get(api::my_list_check))
+        // /my-list/check removed (not implemented)
+        // Profiles
+        .route("/profiles", get(api::profiles_list).post(api::profiles_create))
+        .route("/profiles/{id}", get(api::profiles_get).patch(api::profiles_patch).delete(api::profiles_delete))
+        .route("/profiles/{id}/history", get(api::profile_history_get).post(api::profile_history_post))
+        .route("/profiles/{id}/history/{media_type}/{tmdb_id}", delete(api::profile_history_delete))
+        .route("/profiles/{id}/list", get(api::profile_list_get).post(api::profile_list_post))
+        .route("/profiles/{id}/list/{media_type}/{tmdb_id}", delete(api::profile_list_delete))
+        .route("/profiles/{id}/rating", post(api::profile_rating_post))
+        .route("/profiles/{id}/rating/{media_type}/{tmdb_id}", get(api::profile_rating_get))
+        .route("/profiles/{id}/downloads", get(api::profile_downloads_get).post(api::profile_downloads_post))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

@@ -1,6 +1,6 @@
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import Lenis from "lenis";
-import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
+import { api, bytes, streamUrl, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
   clearCatalogCache,
   fetchTitleExtras,
@@ -133,6 +133,8 @@ const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
 export function App() {
   const [authStatus, setAuthStatus] = createSignal<"checking" | "unauthenticated" | "authenticated">("checking");
   const [authUser, setAuthUser] = createSignal<AuthUser | null>(null);
+  const [profiles, setProfiles] = createSignal<{ id: string; name: string; avatar?: string | null }[]>([]);
+  const [activeProfileId, setActiveProfileId] = createSignal<string | null>(null);
   const [catalogReady, setCatalogReady] = createSignal(false);
   const [splashExiting, setSplashExiting] = createSignal(false);
   const [splashFading, setSplashFading] = createSignal(false);
@@ -147,6 +149,7 @@ export function App() {
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
   const [profileOpen, setProfileOpen] = createSignal(false);
+  const [profileSwitcherOpen, setProfileSwitcherOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [lenisInstance, setLenisInstance] = createSignal<Lenis | null>(null);
   const [reducedMotion, setReducedMotion] = createSignal(
@@ -310,6 +313,31 @@ export function App() {
     setMyList(next);
     const listKey = myListStorageKey(authUser()?.user);
     localStorage.setItem(listKey, JSON.stringify(next));
+    const pid = activeProfileId();
+    if (pid) {
+      if (exists) {
+        void fetch(`/api/fenix/profiles/${pid}/list/${item.mediaType === "tv" ? "series" : "movie"}/${item.id}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+      } else {
+        void fetch(`/api/fenix/profiles/${pid}/list`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: item.mediaType === "tv" ? "series" : "movie",
+            tmdb_id: item.id,
+            title: item.title,
+            poster_url: item.posterUrl,
+            backdrop_url: item.backdropUrl,
+            logo_url: item.logoUrl,
+            year: item.year,
+            is_anime: item.isAnime,
+          }),
+        });
+      }
+    }
     // Sync Home view row immediately
     setHome((prev) => ({
       ...prev,
@@ -376,6 +404,31 @@ export function App() {
       localStorage.setItem(continueStorageKey(currentUser), JSON.stringify(next));
     } catch {
       // Ignore storage quota errors
+    }
+    const pid = activeProfileId();
+    if (pid) {
+      void fetch(`/api/fenix/profiles/${pid}/history`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: item.mediaType === "tv" ? "series" : "movie",
+          tmdb_id: item.id,
+          title: item.title,
+          poster_url: item.posterUrl,
+          backdrop_url: item.backdropUrl,
+          logo_url: item.logoUrl,
+          year: item.year,
+          progress: opts?.progress ?? 0,
+          position_seconds: opts?.positionSeconds,
+          duration_seconds: opts?.durationSeconds,
+          season: opts?.season,
+          episode: opts?.episode,
+          episode_label: opts?.episodeLabel,
+          stream_id: opts?.stream ? streamKeyFor(opts.stream) : undefined,
+          is_anime: item.isAnime,
+        }),
+      });
     }
     setHome((prev) => ({
       ...prev,
@@ -1565,15 +1618,78 @@ export function App() {
     } catch {
       // Ignore unavailable storage.
     }
-    setWatchHistory(readStorage<WatchEntry[]>(continueStorageKey(normalized.user), []));
-    setMyList(readStorage<ListEntry[]>(myListStorageKey(normalized.user), []));
     const route = parseAppRoute(window.location.pathname, window.location.search);
-    void refreshHome();
-    if (route.view !== "home") {
-      void openRouteTarget(route);
-    } else if (window.location.pathname === "/index.html") {
-      historyPort().replaceState({ view: "home" }, "/");
-    }
+    void (async () => {
+      try {
+        const data = await api<{ profiles: { id: string; name: string; avatar?: string | null }[] }>(
+          settings(),
+          "/profiles",
+        );
+        let list = data.profiles || [];
+        if (list.length === 0) {
+          const res = await fetch("/api/fenix/profiles", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ name: "Perfil 1" }),
+          });
+          const created = (await res.json()) as { profile: { id: string; name: string; avatar?: string | null } };
+          list = [created.profile];
+        }
+        setProfiles(list);
+        const saved = localStorage.getItem(`samflix:activeProfile:${normalized.user}`);
+        const chosen = list.find((p) => p.id === saved) || list[0];
+        setActiveProfileId(chosen.id);
+        localStorage.setItem(`samflix:activeProfile:${normalized.user}`, chosen.id);
+        // load per-profile data
+        const hist = await api<{ items: any[] }>(settings(), `/profiles/${chosen.id}/history`);
+        const listData = await api<{ items: any[] }>(settings(), `/profiles/${chosen.id}/list`);
+        setWatchHistory(
+          (hist.items || []).map((e: any) => ({
+            id: e.tmdb_id,
+            mediaType: e.media_type === "series" ? "tv" : e.media_type,
+            title: e.title,
+            posterUrl: e.poster_url,
+            backdropUrl: e.backdrop_url,
+            logoUrl: e.logo_url,
+            year: e.year,
+            progress: e.progress,
+            positionSeconds: e.position_seconds,
+            durationSeconds: e.duration_seconds,
+            season: e.season,
+            episode: e.episode,
+            episodeLabel: e.episode_label,
+            streamId: e.stream_id,
+            user: normalized.user,
+            isAnime: e.is_anime,
+            at: e.watched_at ? e.watched_at * 1000 : Date.now(),
+          })),
+        );
+        setMyList(
+          (listData.items || []).map((e: any) => ({
+            id: e.tmdb_id,
+            mediaType: e.media_type === "series" ? "tv" : e.media_type,
+            title: e.title,
+            posterUrl: e.poster_url,
+            backdropUrl: e.backdrop_url,
+            logoUrl: e.logo_url,
+            year: e.year,
+            isAnime: e.is_anime,
+            at: e.added_at ? e.added_at * 1000 : Date.now(),
+          })),
+        );
+      } catch {
+        // fallback to localStorage
+        setWatchHistory(readStorage<WatchEntry[]>(continueStorageKey(normalized.user), []));
+        setMyList(readStorage<ListEntry[]>(myListStorageKey(normalized.user), []));
+      }
+      void refreshHome();
+      if (route.view !== "home") {
+        void openRouteTarget(route);
+      } else if (window.location.pathname === "/index.html") {
+        historyPort().replaceState({ view: "home" }, "/");
+      }
+    })();
   };
 
   const clearSessionState = () => {
@@ -2493,6 +2609,16 @@ export function App() {
       </button>
       <button
         type="button"
+        class="profile-menu__action focusable"
+        onClick={() => {
+          setProfileOpen(false);
+          setProfileSwitcherOpen(true);
+        }}
+      >
+        <span>Perfis</span>
+      </button>
+      <button
+        type="button"
         class="profile-menu__action profile-menu__action--danger focusable"
         onClick={handleLogout}
       >
@@ -2691,6 +2817,35 @@ export function App() {
               onToggleMute={toggleModalMute}
               onOpenSettings={() => setSettingsOpen(true)}
               onOpenStream={(stream) => openPlayer(stream)}
+              onDownloadStream={(stream) => {
+                const item = detail();
+                if (!item) return;
+                const pid = activeProfileId();
+                if (pid) {
+                  void fetch(`/api/fenix/profiles/${pid}/downloads`, {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      type: item.mediaType === "tv" ? "series" : "movie",
+                      tmdb_id: item.id,
+                      title: item.title,
+                      file_name: stream.file_name,
+                      size_bytes: stream.size_bytes,
+                      status: "requested",
+                    }),
+                  });
+                }
+                // trigger browser download via stream URL
+                const url = streamUrl(settings(), stream, false);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = stream.file_name || "video";
+                a.target = "_blank";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+              }}
               onSelectSeason={(seasonNumber) => {
                 setDetailEpisodePicked(true);
                 void loadSeason(item(), seasonNumber);
@@ -2855,6 +3010,94 @@ export function App() {
               : undefined
           }
         />
+      </Show>
+      <Show when={profileSwitcherOpen()}>
+        <div class="modal-backdrop" onClick={() => setProfileSwitcherOpen(false)}>
+          <div class="modal-panel" onClick={(e) => e.stopPropagation()} style={{ "max-width": "420px" }}>
+            <h2>Perfis</h2>
+            <div style={{ display: "grid", gap: "8px", margin: "12px 0" }}>
+              <For each={profiles()}>
+                {(p) => (
+                  <button
+                    type="button"
+                    class="profile-menu__action focusable"
+                    onClick={() => {
+                      setActiveProfileId(p.id);
+                      localStorage.setItem(`samflix:activeProfile:${authUser()?.user}`, p.id);
+                      setProfileSwitcherOpen(false);
+                      // reload data
+                      void (async () => {
+                        const hist = await api<{ items: any[] }>(settings(), `/profiles/${p.id}/history`);
+                        const listData = await api<{ items: any[] }>(settings(), `/profiles/${p.id}/list`);
+                        setWatchHistory(
+                          (hist.items || []).map((e: any) => ({
+                            id: e.tmdb_id,
+                            mediaType: e.media_type === "series" ? "tv" : e.media_type,
+                            title: e.title,
+                            posterUrl: e.poster_url,
+                            backdropUrl: e.backdrop_url,
+                            logoUrl: e.logo_url,
+                            year: e.year,
+                            progress: e.progress,
+                            positionSeconds: e.position_seconds,
+                            durationSeconds: e.duration_seconds,
+                            season: e.season,
+                            episode: e.episode,
+                            episodeLabel: e.episode_label,
+                            streamId: e.stream_id,
+                            user: authUser()?.user || "anon",
+                            isAnime: e.is_anime,
+                            at: e.watched_at ? e.watched_at * 1000 : Date.now(),
+                          })),
+                        );
+                        setMyList(
+                          (listData.items || []).map((e: any) => ({
+                            id: e.tmdb_id,
+                            mediaType: e.media_type === "series" ? "tv" : e.media_type,
+                            title: e.title,
+                            posterUrl: e.poster_url,
+                            backdropUrl: e.backdrop_url,
+                            logoUrl: e.logo_url,
+                            year: e.year,
+                            isAnime: e.is_anime,
+                            at: e.added_at ? e.added_at * 1000 : Date.now(),
+                          })),
+                        );
+                        void refreshHome();
+                      })();
+                    }}
+                  >
+                    <span>{p.name}</span>
+                    <Show when={activeProfileId() === p.id}>
+                      <span> (ativo)</span>
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+            <button
+              type="button"
+              class="btn btn--red focusable"
+              onClick={async () => {
+                const name = window.prompt("Nome do novo perfil:");
+                if (!name) return;
+                const res = await fetch("/api/fenix/profiles", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ name }),
+                });
+                const created = (await res.json()) as { profile: { id: string; name: string; avatar?: string | null } };
+                setProfiles((prev) => [...prev, created.profile]);
+              }}
+            >
+              Criar perfil
+            </button>
+            <button type="button" class="btn btn--secondary btn--sm focusable" onClick={() => setProfileSwitcherOpen(false)}>
+              Fechar
+            </button>
+          </div>
+        </div>
       </Show>
     </div>
     </Show>
