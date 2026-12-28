@@ -1,0 +1,15 @@
+.msi { position: absolute; inset: 0; z-index: 90; overflow: hidden; background: #000; contain: strict; animation: msi-out calc(.45s * var(--t)) ease-in calc(2.35s * var(--t)) forwards; }
+.msi-logo { position: absolute; left: 50%; top: 50%; width: min(52vw, 340px); translate: -50% -50%; animation: msi-zoom calc(1.25s * var(--t)) cubic-bezier(.7, 0, .84, 0) calc(1.4s * var(--t)) forwards; }
+.msi-beams i { position: absolute; top: -10%; left: 50%; width: 1.4vw; height: 120%; opacity: 0; animation: msi-beam calc(1.1s * var(--t)) cubic-bezier(.5, 0, .75, 0) calc((1.45s + var(--i) * 45ms) * var(--t)) forwards; }
+@keyframes msi-zoom { to { transform: scale(7); opacity: 0; } }
+@keyframes msi-beam {
+  from { opacity: 0; transform: translateX(calc(var(--x) * .2)) scaleX(.3); }
+  35% { opacity: .9; }
+  to { opacity: 0; transform: translateX(calc(var(--x) * 1.8)) scaleX(3); }
+}
+@keyframes msi-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .msi { animation-delay: calc(.8s * var(--t)); }
+  .msi-beams { display: none; }
+  .msi-logo, .msi-logo .ml-l { animation: none !important; }
+}

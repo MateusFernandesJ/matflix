@@ -20,15 +20,17 @@ export function startWatchLoading() {
   shownAt = Date.now();
   setPhase("on");
   // Segurança: nunca prende a pessoa no carregamento.
-  timer = window.setTimeout(stopWatchLoading, 25000);
+  timer = window.setTimeout(() => stopWatchLoading(), 25000);
 }
 
-export function stopWatchLoading() {
-  if (phase() !== "on") return;
+/** `then` roda quando o loader começa a sair, para a próxima cena cruzar com ele. */
+export function stopWatchLoading(then?: () => void) {
+  if (phase() !== "on") return then?.();
   window.clearTimeout(timer);
   // Tempo mínimo na tela, para não piscar quando o vídeo vem do cache.
   timer = window.setTimeout(() => {
     setPhase("leaving");
+    then?.();
     timer = window.setTimeout(() => setPhase("off"), 350);
   }, Math.max(0, 600 - (Date.now() - shownAt)));
 }

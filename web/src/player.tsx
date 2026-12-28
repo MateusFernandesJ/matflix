@@ -16,6 +16,7 @@ import { tvMode } from "./tv/mode";
 import "./styles/player-v2.css";
 import { stopWatchLoading } from "./watch-loader";
 import PlayerPanel from "./player-panels";
+import { MSIntro } from "../../msflix-motion/src/kit/MSIntro";
 import {
   planStreamTransition,
   sanitizeResumeSeconds,
@@ -200,6 +201,9 @@ export function Player(props: Props) {
   const [controlsVisible, setControlsVisible] = createSignal(true);
   const [coverMode, setCoverMode] = createSignal(!tvMode());
   const [locked, setLocked] = createSignal(false);
+  // Abertura: toca uma vez por sessão do player; depois o filme entra sem botões.
+  const [intro, setIntro] = createSignal<"waiting" | "playing" | "done">("waiting");
+  const [quiet, setQuiet] = createSignal(false);
   const [brightness, setBrightness] = createSignal(1);
   const touch = window.matchMedia("(pointer: coarse)").matches;
   let lastTap = { time: 0, side: 0 };
@@ -373,7 +377,7 @@ export function Player(props: Props) {
   });
 
   const showChrome = createMemo(
-    () => controlsVisible() || !playing() || Boolean(errorMsg()) || openPopover() !== null,
+    () => Boolean(errorMsg()) || (!quiet() && (controlsVisible() || !playing() || openPopover() !== null)),
   );
 
   const scheduleHide = () => {
@@ -1098,7 +1102,7 @@ export function Player(props: Props) {
         (e.changedTouches?.length ?? 0) <= 1;
       if (wasTap) {
         const target = e.target as HTMLElement | null;
-        if (!target?.closest("button, .pv-panel, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
+        if (!target?.closest("button, .msi, .pv-panel, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
           const x = e.changedTouches[0].clientX;
           const side = x < window.innerWidth / 3 ? -1 : x > (window.innerWidth * 2) / 3 ? 1 : 0;
           const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
@@ -1264,6 +1268,8 @@ export function Player(props: Props) {
       aria-label={`Player: ${props.title}`}
       onMouseMove={scheduleHide}
       data-lenis-prevent
+      onPointerDown={() => intro() === "done" && setQuiet(false)}
+      onKeyDown={() => setQuiet(false)}
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
       onClick={(e) => {
@@ -1309,7 +1315,15 @@ export function Player(props: Props) {
           setPlaying(true);
         }}
         onPlaying={() => {
-          stopWatchLoading();
+          if (intro() !== "done") {
+            // Segura o filme no primeiro quadro enquanto a abertura toca.
+            video.pause();
+            if (intro() === "waiting") {
+              setQuiet(true);
+              stopWatchLoading(() => setIntro("playing"));
+            }
+            return;
+          }
           if (userPaused) {
             video.pause();
             setPlaying(false);
@@ -1318,7 +1332,8 @@ export function Player(props: Props) {
           setPlaying(true);
           setBuffering(false);
           setErrorMsg("");
-          scheduleHide();
+          if (quiet()) setControlsVisible(false);
+          else scheduleHide();
         }}
         onPause={() => {
           setPlaying(false);
@@ -1624,6 +1639,17 @@ export function Player(props: Props) {
             onResetLook={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
           />
         )}
+      </Show>
+
+      <Show when={intro() === "playing"}>
+        <MSIntro
+          onDone={() => {
+            setIntro("done");
+            setControlsVisible(false);
+            resetPlaybackIntent();
+            playVideo();
+          }}
+        />
       </Show>
 
       {/* Bottom Controls Dock */}
