@@ -1207,23 +1207,9 @@ async fn proxy_subtitles(
     sort_subtitles(out)
 }
 
-/// Convert SRT text to WebVTT; already-VTT payloads are returned unchanged
-/// (without a UTF-8 BOM).
+/// Convert SRT text to WebVTT and normalize cue timestamps using the shared converter.
 pub fn normalize_vtt(body: &str) -> String {
-    let trimmed = body.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with("WEBVTT") {
-        return trimmed.to_string();
-    }
-    let mut out = String::from("WEBVTT\n\n");
-    for line in trimmed.lines() {
-        if line.contains("-->") {
-            out.push_str(&line.replace(',', "."));
-        } else {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
+    crate::subtitles::normalize_to_webvtt(body).unwrap_or_else(|| "WEBVTT\n\n".to_string())
 }
 
 // ---- HiAnime provider ------------------------------------------------------

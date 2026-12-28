@@ -1204,6 +1204,11 @@ export function Player(props: Props) {
       subsFetchKey,
       (key) => {
         subsController?.abort();
+        if (video?.textTracks) {
+          for (let i = 0; i < video.textTracks.length; i += 1) {
+            video.textTracks[i].mode = "disabled";
+          }
+        }
         setWyzieSubs([]);
         setWyzieStatus("");
         setSubIndex(-1);
