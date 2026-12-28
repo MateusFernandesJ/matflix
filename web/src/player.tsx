@@ -14,7 +14,7 @@ import type { UnifiedEpisode, UnifiedSeason } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
 import { tvMode } from "./tv/mode";
 import "./styles/player-v2.css";
-import { stopWatchLoading, watchLoadingPhase } from "./watch-loader";
+import { startWatchLoading, stopWatchLoading, watchLoadingPhase } from "./watch-loader";
 import PlayerPanel from "./player-panels";
 import {
   appendMediaFragmentStart,
@@ -102,6 +102,8 @@ const BRAND_INTRO_SRC = "/msflix-intro.mp4";
 const BRAND_INTRO_LOAD_TIMEOUT_MS = 3500;
 const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
 const BRAND_INTRO_HANDOFF_TIMEOUT_MS = 150;
+const CONTENT_WAIT_FOR_INTRO_TIMEOUT_MS = 12000;
+const CONTENT_LOADED_DATA_GRACE_MS = 1500;
 
 type BrandIntroPhase = "idle" | "loading" | "playing" | "handoff" | "done";
 
@@ -252,8 +254,11 @@ export function Player(props: Props) {
   let introLoadTimer: number | undefined;
   let introSafetyTimer: number | undefined;
   let introHandoffTimer: number | undefined;
+  let contentWaitTimer: number | undefined;
+  let contentGraceTimer: number | undefined;
   let introPlayStarted = false;
   let introReady = false;
+  let contentReadyForIntro = false;
   const [introPhase, setIntroPhase] = createSignal<BrandIntroPhase>("idle");
   const isIntroActive = () => introPhase() === "loading" || introPhase() === "playing";
   const showIntroOverlay = () => isIntroActive() || introPhase() === "handoff";
@@ -262,9 +267,13 @@ export function Player(props: Props) {
     window.clearTimeout(introLoadTimer);
     window.clearTimeout(introSafetyTimer);
     window.clearTimeout(introHandoffTimer);
+    window.clearTimeout(contentWaitTimer);
+    window.clearTimeout(contentGraceTimer);
     introLoadTimer = undefined;
     introSafetyTimer = undefined;
     introHandoffTimer = undefined;
+    contentWaitTimer = undefined;
+    contentGraceTimer = undefined;
   };
 
   const completeIntroHandoff = () => {
@@ -293,6 +302,7 @@ export function Player(props: Props) {
     introRunSeq += 1;
     introPlayStarted = false;
     introReady = false;
+    contentReadyForIntro = false;
     releaseIntroVideo();
     if (reason === "abort" || isClosing) {
       setIntroPhase("done");
@@ -328,7 +338,7 @@ export function Player(props: Props) {
   };
 
   const tryStartIntroPlayback = () => {
-    if (!isIntroActive() || !introReady || introPlayStarted || isClosing || !introVideo) return;
+    if (!isIntroActive() || !introReady || !contentReadyForIntro || introPlayStarted || isClosing || !introVideo) return;
     if (watchLoadingPhase() !== "off") return;
     const el = introVideo;
     const runSeq = introRunSeq;
@@ -362,21 +372,76 @@ export function Player(props: Props) {
     });
   };
 
+  const tryReleaseWatchLoader = () => {
+    if (introPhase() !== "loading" || isClosing) return;
+    if (!contentReadyForIntro) return;
+    // Se o filme já está pronto mas a intro ainda não terminou de baixar,
+    // inicia o limite curto da intro para nunca prender o usuário no loading.
+    if (!introReady) {
+      if (introLoadTimer === undefined) {
+        const runSeq = introRunSeq;
+        introLoadTimer = window.setTimeout(() => {
+          if (runSeq === introRunSeq) finishIntro("timeout");
+        }, BRAND_INTRO_LOAD_TIMEOUT_MS);
+      }
+      return;
+    }
+    stopWatchLoading();
+    if (watchLoadingPhase() === "off") {
+      tryStartIntroPlayback();
+    }
+  };
+
+  const markContentReadyForIntro = () => {
+    if (introPhase() !== "loading" || contentReadyForIntro || isClosing) return;
+    contentReadyForIntro = true;
+    window.clearTimeout(contentWaitTimer);
+    window.clearTimeout(contentGraceTimer);
+    contentWaitTimer = undefined;
+    contentGraceTimer = undefined;
+    tryReleaseWatchLoader();
+  };
+
+  const checkContentReadyForIntro = () => {
+    if (introPhase() !== "loading" || contentReadyForIntro || isClosing || !video) return;
+    if (isSourceResetting || pendingResume !== null || video.seeking) return;
+    if (video.readyState >= 3) {
+      markContentReadyForIntro();
+      return;
+    }
+    // Em alguns WebViews/iOS o vídeo pausado estaciona em readyState=2 mesmo com buffer inicial;
+    // após uma pequena carência, libera o loading para não travar a reprodução.
+    if (video.readyState === 2 && contentGraceTimer === undefined) {
+      const runSeq = introRunSeq;
+      contentGraceTimer = window.setTimeout(() => {
+        contentGraceTimer = undefined;
+        if (runSeq === introRunSeq && introPhase() === "loading" && !isClosing) {
+          markContentReadyForIntro();
+        }
+      }, CONTENT_LOADED_DATA_GRACE_MS);
+    }
+  };
+
   const startBrandIntro = (unitKey: string) => {
     introPlayedForUnit = unitKey;
     introRunSeq += 1;
     const runSeq = introRunSeq;
     introPlayStarted = false;
     introReady = false;
+    contentReadyForIntro = false;
     clearIntroTimers();
+    startWatchLoading();
     setIntroPhase("loading");
-    introLoadTimer = window.setTimeout(() => {
-      if (runSeq === introRunSeq) finishIntro("timeout");
-    }, BRAND_INTRO_LOAD_TIMEOUT_MS);
+    contentWaitTimer = window.setTimeout(() => {
+      contentWaitTimer = undefined;
+      if (runSeq === introRunSeq && introPhase() === "loading" && !isClosing) {
+        markContentReadyForIntro();
+      }
+    }, CONTENT_WAIT_FOR_INTRO_TIMEOUT_MS);
   };
 
   createEffect(() => {
-    if (watchLoadingPhase() === "off" && introPhase() === "loading" && introReady) {
+    if (watchLoadingPhase() === "off" && introPhase() === "loading" && introReady && contentReadyForIntro) {
       tryStartIntroPlayback();
     }
   });
@@ -1500,8 +1565,19 @@ export function Player(props: Props) {
         onSeeked={() => {
           setBuffering(false);
           updateBuffer();
+          checkContentReadyForIntro();
         }}
-        onCanPlay={() => setBuffering(false)}
+        onLoadedData={() => {
+          checkContentReadyForIntro();
+        }}
+        onCanPlay={() => {
+          setBuffering(false);
+          checkContentReadyForIntro();
+        }}
+        onCanPlayThrough={() => {
+          setBuffering(false);
+          checkContentReadyForIntro();
+        }}
         onPlay={() => {
           if (userPaused) {
             video.pause();
@@ -1645,18 +1721,15 @@ export function Player(props: Props) {
               onLoadedData={() => {
                 if (!isIntroActive() || isClosing) return;
                 introReady = true;
-                stopWatchLoading();
-                tryStartIntroPlayback();
+                tryReleaseWatchLoader();
               }}
               onCanPlay={() => {
                 if (!isIntroActive() || isClosing) return;
                 introReady = true;
-                stopWatchLoading();
-                tryStartIntroPlayback();
+                tryReleaseWatchLoader();
               }}
               onPlaying={() => {
                 if (!isIntroActive() || isClosing) return;
-                stopWatchLoading();
                 window.clearTimeout(introLoadTimer);
                 introLoadTimer = undefined;
                 setIntroPhase("playing");
