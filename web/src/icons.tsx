@@ -118,6 +118,15 @@ export function LayersIcon(p: IconProps) {
   );
 }
 
+export function AspectRatioIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="5" width="19" height="14" rx="2" />
+      <path d="M7 11.5V9h2.5M17 12.5V15h-2.5" />
+    </svg>
+  );
+}
+
 export function FullscreenIcon(p: IconProps) {
   return (
     <svg {...base(p.size ?? 24)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

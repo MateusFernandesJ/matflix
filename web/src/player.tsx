@@ -44,6 +44,7 @@ import {
 } from "./cache-client";
 import {
   ArrowBackIcon,
+  AspectRatioIcon,
   CheckIcon,
   EpisodesIcon,
   Forward10Icon,
@@ -2437,7 +2438,7 @@ export function Player(props: Props) {
               aria-pressed={coverMode()}
               onClick={() => setCoverMode((v) => !v)}
             >
-              <LayersIcon size={22} />
+              <AspectRatioIcon size={22} />
             </button>
 
             <button
