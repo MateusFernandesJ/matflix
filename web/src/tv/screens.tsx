@@ -16,7 +16,7 @@ const NAV: Array<{ id: TvNavId; label: string }> = [
 ];
 
 const HERO_ROTATION_MS = 12_000;
-const brandLogo = () => (new Date().getMonth() === 11 ? "/icons/logo_natal.svg" : "/logo.svg");
+const brandLogo = () => "/logo.svg";
 
 export function TvNavbar(props: {
   active: TvNavId | "search" | null;
@@ -58,7 +58,7 @@ export function TvNavbar(props: {
           )}
         </For>
       </nav>
-      <img class="tvn__brand" src={brandLogo()} alt="MSFLIX" />
+      <img class="tvn__brand" src={brandLogo()} alt="MSFLIX" width="500" height="199" />
     </header>
   );
 }
