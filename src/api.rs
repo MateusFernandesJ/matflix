@@ -865,6 +865,93 @@ pub async fn series_next(
     Ok(Json(json!({ "series_id": series_id, "results": list })))
 }
 
+/// Optional download mode for the stream proxies: `?download=1&name=arquivo.mp4`.
+/// Adds a `Content-Disposition: attachment` header with a sanitized file name so
+/// browsers and native clients save the movie instead of playing it inline.
+#[derive(Deserialize, Default)]
+pub struct DownloadQuery {
+    #[serde(default)]
+    download: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl DownloadQuery {
+    fn enabled(&self) -> bool {
+        matches!(
+            self.download.as_deref(),
+            Some("1") | Some("true") | Some("yes") | Some("")
+        )
+    }
+}
+
+fn sanitize_download_name(raw: &str, fallback: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mut out: String = base
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '"' | ';' | ':' | '*' | '?' | '<' | '>' | '|' | '\\' | '/')
+        })
+        .collect();
+    out = out.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    if out.is_empty() {
+        out = fallback.to_string();
+    }
+    // Keep the extension when truncating long names.
+    let ext = out
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_string())
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    const MAX_CHARS: usize = 120;
+    if out.chars().count() > MAX_CHARS {
+        let ext_len = ext.as_ref().map(|e| e.len() + 1).unwrap_or(0);
+        let stem: String = out.chars().take(MAX_CHARS.saturating_sub(ext_len)).collect();
+        out = match ext {
+            Some(e) => format!("{}.{}", stem.trim_end_matches(['.', ' ']), e),
+            None => stem,
+        };
+    }
+    if !out.contains('.') {
+        out.push_str(".mp4");
+    }
+    out
+}
+
+fn ascii_download_fallback(name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if fallback.trim().is_empty() {
+        "video.mp4".to_string()
+    } else {
+        fallback
+    }
+}
+
+fn content_disposition(dl: &DownloadQuery, default_name: &str) -> Option<String> {
+    if !dl.enabled() {
+        return None;
+    }
+    let name = sanitize_download_name(dl.name.as_deref().unwrap_or(""), default_name);
+    Some(format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii_download_fallback(&name),
+        url_encode(&name)
+    ))
+}
+
 /// Stream proxy endpoint. The unguessable token stored in SQLite is the capability.
 /// Supports GET and HEAD, single Range requests, no transcoding.
 pub async fn stream_proxy(
@@ -872,6 +959,7 @@ pub async fn stream_proxy(
     Path(token): Path<String>,
     method: Method,
     headers: HeaderMap,
+    Query(dl): Query<DownloadQuery>,
 ) -> Result<Response, AppError> {
     if token.len() < 16 || token.len() > 128 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
@@ -938,6 +1026,9 @@ pub async fn stream_proxy(
     if let Some(cr) = content_range {
         builder = builder.header(header::CONTENT_RANGE, cr);
     }
+    if let Some(cd) = content_disposition(&dl, &file.file_name) {
+        builder = builder.header(header::CONTENT_DISPOSITION, cd);
+    }
 
     if method == Method::HEAD {
         return Ok(builder.body(Body::empty()).unwrap());
@@ -975,6 +1066,7 @@ pub async fn ext_stream_proxy(
     Path(token): Path<String>,
     method: Method,
     headers: HeaderMap,
+    Query(dl): Query<DownloadQuery>,
 ) -> Result<Response, AppError> {
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
@@ -1023,6 +1115,9 @@ pub async fn ext_stream_proxy(
             builder = builder.header(h, val);
         }
     }
+    if let Some(cd) = content_disposition(&dl, "video.mp4") {
+        builder = builder.header(header::CONTENT_DISPOSITION, cd);
+    }
     if method == Method::HEAD {
         return Ok(builder.body(Body::empty()).unwrap());
     }
@@ -1040,6 +1135,8 @@ pub struct HlsQuery {
     u: Option<String>,
     #[serde(default)]
     s: Option<String>,
+    #[serde(default)]
+    download: Option<String>,
 }
 
 pub async fn hls_stream_proxy(
@@ -1051,6 +1148,16 @@ pub async fn hls_stream_proxy(
 ) -> Result<Response, AppError> {
     if token.len() < 16 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::NotFound);
+    }
+    if (DownloadQuery {
+        download: q.download.clone(),
+        ..Default::default()
+    })
+    .enabled()
+    {
+        return Err(AppError::BadRequest(
+            "download não é suportado para fontes HLS".into(),
+        ));
     }
     let user = UserScope::from_headers(&headers);
     let ext = state
@@ -2081,6 +2188,7 @@ mod tests {
             .route("/api/cache/segment/{token}", get(cache_segment).head(cache_segment))
             .route("/api/cache/fill/{token}", post(cache_fill))
             .route("/stream/hls/{token}", get(hls_stream_proxy))
+            .route("/stream/ext/{token}", get(ext_stream_proxy).head(ext_stream_proxy))
             .with_state(state);
         let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_addr = api_listener.local_addr().unwrap();
@@ -2181,6 +2289,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hls_bob.headers().get("X-Cache-Status").unwrap(), "MISS");
+
+        // 3. Download mode adds Content-Disposition and keeps inline playback untouched.
+        let mut dl_url = reqwest::Url::parse(&format!("http://{api_addr}/stream/ext/{mp4_token}")).unwrap();
+        dl_url
+            .query_pairs_mut()
+            .append_pair("download", "1")
+            .append_pair("name", "Meu Filme.mp4");
+        let dl_resp = http.get(dl_url).send().await.unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        assert_eq!(
+            dl_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "attachment; filename=\"Meu Filme.mp4\"; filename*=UTF-8''Meu%20Filme.mp4"
+        );
+        assert_eq!(dl_resp.bytes().await.unwrap().len(), payload.len());
+
+        let inline_resp = http
+            .get(format!("http://{api_addr}/stream/ext/{mp4_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inline_resp.status(), StatusCode::OK);
+        assert!(inline_resp.headers().get(header::CONTENT_DISPOSITION).is_none());
+
+        let hls_dl = http
+            .get(format!("http://{api_addr}/stream/hls/{hls_token}?download=1"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hls_dl.status(), StatusCode::BAD_REQUEST);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2358,5 +2501,38 @@ mod tests {
         assert_eq!(legacy_mismatch.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_name_is_sanitized_and_keeps_extension() {
+        assert_eq!(
+            sanitize_download_name("../../Filme 2024 é.mp4", "fallback.mp4"),
+            "Filme 2024 é.mp4"
+        );
+        assert_eq!(sanitize_download_name("", "fallback.mp4"), "fallback.mp4");
+        assert_eq!(
+            sanitize_download_name("sem_extensao", "x.mp4"),
+            "sem_extensao.mp4"
+        );
+        let long = format!("{}.mp4", "a".repeat(300));
+        let clean = sanitize_download_name(&long, "x.mp4");
+        assert!(clean.chars().count() <= 120 && clean.ends_with(".mp4"));
+    }
+
+    #[test]
+    fn content_disposition_only_when_download_requested() {
+        let none = DownloadQuery::default();
+        assert!(content_disposition(&none, "a.mp4").is_none());
+        let dl = DownloadQuery {
+            download: Some("1".into()),
+            name: Some("Meu Filme.mp4".into()),
+        };
+        let cd = content_disposition(&dl, "a.mp4").unwrap();
+        assert!(
+            cd.starts_with(
+                "attachment; filename=\"Meu Filme.mp4\"; filename*=UTF-8''Meu%20Filme.mp4"
+            ),
+            "unexpected header: {cd}"
+        );
     }
 }

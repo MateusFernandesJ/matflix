@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import type { UnifiedTitle } from "../catalog";
-import { TabBar, Top10 } from "./nav";
+import { DownloadBubble, TabBar, Top10 } from "./nav";
 
 export default function MobileSearch(props: {
   query: string;
@@ -16,6 +16,7 @@ export default function MobileSearch(props: {
   onPlay: (event: MouseEvent, item: UnifiedTitle) => void;
   onBack: () => void;
   onMine: () => void;
+  onDownloads: () => void;
 }) {
   return (
     <main class="m-page">
@@ -24,6 +25,7 @@ export default function MobileSearch(props: {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
         </button>
         <input type="search" value={props.query} placeholder="Buscar séries e filmes..." aria-label="Buscar no catálogo" enterkeyhint="search" autocomplete="off" onInput={(e) => props.onQueryChange(e.currentTarget.value)} />
+        <DownloadBubble onOpen={() => props.onDownloads()} />
       </form>
       <h1 class="m-heading">{props.query.trim() ? props.heading : "Séries e filmes recomendados"}</h1>
       <Show when={props.error}>

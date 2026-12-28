@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MSflix</string>
+    <string name="title_activity_main">MSflix</string>
+    <string name="package_name">digital.ascenda.msflix</string>
+    <string name="custom_url_scheme">digital.ascenda.msflix</string>
+</resources>

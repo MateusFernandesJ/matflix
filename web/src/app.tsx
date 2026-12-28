@@ -62,6 +62,8 @@ import {
 } from "./icons";
 import { AdminDashboard } from "./admin";
 import { continueStorageKey, myListStorageKey, streamKeyFor } from "./cache-client";
+import { pickDownloadStream, startMovieDownload } from "./download";
+import { refreshNativeDownloads, startDownloadWatcher } from "./download-store";
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
 import { Player } from "./player";
@@ -138,6 +140,9 @@ const MobileHome = lazy(() => import("./mobile/home"));
 const MobileSearch = lazy(() => import("./mobile/search"));
 const MobileMine = lazy(() => import("./mobile/mine"));
 const MobileDetail = lazy(() => import("./mobile/detail"));
+const MobileHistory = lazy(() => import("./mobile/history"));
+const MobileCategories = lazy(() => import("./mobile/categories"));
+const MobileLogin = lazy(() => import("./mobile/login"));
 
 export function App() {
   // Baixa os detalhes antes do primeiro toque, para o vídeo de prévia já ter onde tocar.
@@ -1257,6 +1262,24 @@ export function App() {
     return data.streams;
   };
 
+  const downloadMovie = async (target?: UnifiedTitle): Promise<string> => {
+    const item = target || detail();
+    if (!item) return "";
+    if (item.mediaType !== "movie") return "Download disponível apenas para filmes.";
+    try {
+      const kind = contentKindFromMedia(item.mediaType, item.isAnime);
+      const unit = currentUnitForItem(item, kind);
+      const found = await fetchContentStreams(item, unit);
+      const stream = pickDownloadStream(found);
+      if (!stream) return "As fontes disponíveis deste filme não permitem download.";
+      const result = await startMovieDownload(settings(), stream, item.title);
+      if (result.mode === "app") void refreshNativeDownloads();
+      return result.message;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Não foi possível iniciar o download.";
+    }
+  };
+
   const handleWatch = async (
     target?: UnifiedTitle,
     explicitUnit?: PlaybackUnit,
@@ -1637,6 +1660,17 @@ export function App() {
     clearSessionState();
   };
 
+  const goToDownloads = () => {
+    if (view() !== "mylist") {
+      openMyList();
+      return;
+    }
+    document.getElementById("m-downloads")?.scrollIntoView({
+      behavior: reducedMotion() ? "auto" : "smooth",
+      block: "start",
+    });
+  };
+
   // Spatial D-pad / Arrow navigation across .nav-item elements (TV-first)
   onMount(() => {
     const initialRoute = parseAppRoute(window.location.pathname, window.location.search);
@@ -1853,6 +1887,81 @@ export function App() {
     const onUnauthorized = () => clearSessionState();
     window.addEventListener("samflix:unauthorized", onUnauthorized);
 
+    // Botão voltar do Android (MainActivity): fecha diálogos/player/detalhe ou volta uma tela; nunca sai do app.
+    const onHardwareBack = () => {
+      if (settingsOpen()) {
+        setSettingsOpen(false);
+        return;
+      }
+      const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+      if (dialog) {
+        dialog.close();
+        return;
+      }
+      if (activePlayer()) {
+        closePlayer();
+        return;
+      }
+      if (detailModal()) {
+        closeDetail();
+        return;
+      }
+      if (view() !== "home") goBack();
+    };
+    window.addEventListener("msflix:hardware-back", onHardwareBack);
+
+    // Deslize lateral nas abas raiz (Início, Buscar, Minha MSFLIX).
+    const swipeTab = (): "home" | "search" | "mylist" | null => {
+      const current = view();
+      if (current === "home" || current === "catalog" || current === "news") return "home";
+      if (current === "search") return "search";
+      if (current === "mylist") return "mylist";
+      return null;
+    };
+    const SWIPE_IGNORE =
+      ".m-rail,.m-chips,.m-sheet,.m-detail,.m-search,input,textarea,select,.m-tabs,.m-video,.cinema-player,dialog";
+    let swipeStart: { x: number; y: number; t: number; id: number } | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      swipeStart = null;
+      if (!mobileMode() || e.touches.length !== 1) return;
+      if (activePlayer() || detailModal() || settingsOpen()) return;
+      if (document.querySelector("dialog[open]")) return;
+      if (!swipeTab()) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest(SWIPE_IGNORE)) return;
+      const touch = e.touches[0];
+      swipeStart = { x: touch.clientX, y: touch.clientY, t: performance.now(), id: touch.identifier };
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const start = swipeStart;
+      swipeStart = null;
+      if (!start) return;
+      const touch = e.changedTouches[0];
+      if (!touch || touch.identifier !== start.id) return;
+      if (performance.now() - start.t > 700) return;
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      const order = ["home", "search", "mylist"] as const;
+      const current = swipeTab();
+      if (!current) return;
+      const index = order.indexOf(current);
+      const next = dx < 0 ? index + 1 : index - 1;
+      if (next < 0 || next >= order.length) return;
+      const target = order[next];
+      if (target === "search") openSearch();
+      else if (target === "mylist") openMyList();
+      else goHome();
+    };
+    const onTouchCancel = () => {
+      swipeStart = null;
+    };
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchCancel, { passive: true });
+
+    const stopDownloadWatcher = startDownloadWatcher();
+
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("click", onClickOutside);
@@ -1861,7 +1970,12 @@ export function App() {
       stopLenis();
       pauseLenisRaf = () => {};
       resumeLenisRaf = () => {};
+      stopDownloadWatcher();
       window.removeEventListener("samflix:unauthorized", onUnauthorized);
+      window.removeEventListener("msflix:hardware-back", onHardwareBack);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchCancel);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("click", onClickOutside);
@@ -2307,6 +2421,7 @@ export function App() {
         onPlay={(event, item) => activateTitle(event, item, true)}
         onBack={goHome}
         onMine={() => navigateCatalogNav("mylist")}
+        onDownloads={goToDownloads}
       />
     }>
     <SearchPage
@@ -2556,7 +2671,9 @@ export function App() {
       when={authStatus() === "authenticated"}
       fallback={
         <Show when={authStatus() === "unauthenticated"}>
-          <LoginScreen onSuccess={handleAuthSuccess} />
+          <Show when={mobileMode()} fallback={<LoginScreen onSuccess={handleAuthSuccess} />}>
+            <MobileLogin onSuccess={handleAuthSuccess} />
+          </Show>
         </Show>
       }
     >
@@ -2609,6 +2726,7 @@ export function App() {
           onOpenItem={(item) => void openDetail(item)}
           onNavigate={navigateCatalogNav}
           onSearch={openSearch}
+          onDownloads={goToDownloads}
         />
       </Show>
 
@@ -2670,11 +2788,41 @@ export function App() {
           onAccount={() => setSettingsOpen(true)}
           onHistory={openHistory}
           onAdmin={openAdmin}
+          onDownloads={goToDownloads}
           onLogout={() => void handleLogout()}
         />
       </Show>
 
-      <Show when={!tvMode() && !(mobileMode() && view() === "mylist") && (view() === "mylist" || view() === "categories" || view() === "history")}>
+      <Show when={mobileMode() && view() === "history"}>
+        <MobileHistory
+          entries={watchHistory()}
+          onOpen={(entry) => {
+            const item = hydrateLocalEntry(entry, entry.progress, entry.episodeLabel);
+            void openDetail(item, true);
+          }}
+          onRemove={removeHistoryEntry}
+          onClear={clearWatchHistory}
+          onBack={goBack}
+          onHome={goHome}
+          onSearch={openSearch}
+          onMine={openMyList}
+          onDownloads={goToDownloads}
+        />
+      </Show>
+
+      <Show when={mobileMode() && view() === "categories"}>
+        <MobileCategories
+          items={categoryCatalogItems()}
+          onSelectCategory={openGenreSearch}
+          onBack={goBack}
+          onHome={goHome}
+          onSearch={openSearch}
+          onMine={openMyList}
+          onDownloads={goToDownloads}
+        />
+      </Show>
+
+      <Show when={!tvMode() && !mobileMode() && (view() === "mylist" || view() === "categories" || view() === "history")}>
         <CatalogNavbar
           solid
           active={() => (view() === "mylist" ? "mylist" : view() === "categories" ? "categories" : null)}
@@ -2765,6 +2913,7 @@ export function App() {
                 onVideoError={() => setVideoReady(false)}
                 onClose={closeDetail}
                 onWatch={() => void handleWatch(item())}
+                onDownload={() => downloadMovie(item())}
                 onToggleList={() => toggleMyList(item())}
                 onToggleLike={() => setLikedTitle(!likedTitle())}
                 onToggleMute={toggleModalMute}
@@ -2824,6 +2973,7 @@ export function App() {
               onVideoError={() => setVideoReady(false)}
               onClose={closeDetail}
               onWatch={() => void handleWatch(item())}
+              onDownload={() => downloadMovie(item())}
               onToggleList={() => toggleMyList(item())}
               onToggleLike={() => setLikedTitle(!likedTitle())}
               onToggleMute={toggleModalMute}

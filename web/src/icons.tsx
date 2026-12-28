@@ -270,6 +270,15 @@ export function CheckIcon(p: IconProps) {
   );
 }
 
+export function DownloadIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 22)} class={p.class} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12M7.5 10.5 12 15l4.5-4.5" />
+      <path d="M4 20h16" />
+    </svg>
+  );
+}
+
 export function ThumbsUpIcon(p: IconProps) {
   return (
     <svg {...base(p.size ?? 22)} class={p.class} fill="currentColor">

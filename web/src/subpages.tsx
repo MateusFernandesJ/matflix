@@ -1,6 +1,7 @@
 import { For, Show, createMemo } from "solid-js";
 import type { UnifiedTitle, WatchEntry } from "./catalog";
-import { GENRE_CATEGORIES, type GenreCategory } from "./categories";
+import { GENRE_CATEGORIES, categoryImageMap, type GenreCategory } from "./categories";
+import { historyDateLabel, historyEntryTitle, historyProgress } from "./history-format";
 import { LandscapeCard } from "./catalog-home";
 import { contentKindFromMedia } from "./content";
 import { ArrowForwardIcon, CloseIcon, ExploreIcon, TrendingUpIcon } from "./icons";
@@ -89,19 +90,7 @@ export function CategoriesPage(props: {
   items: UnifiedTitle[];
   onSelectCategory: (category: GenreCategory) => void;
 }) {
-  const categoryImages = createMemo(() => {
-    const images = new Map<string, string>();
-    const withImage = props.items.filter((item) => Boolean(item.backdropUrl || item.posterUrl));
-    const fallback = withImage.find((item) => item.backdropUrl) || withImage[0];
-    for (const category of GENRE_CATEGORIES) {
-      const match = withImage.find((item) =>
-        (item.genres || []).some((genre) => category.imageGenres.includes(genre)),
-      );
-      const picked = match || fallback;
-      images.set(category.slug, picked ? picked.backdropUrl || picked.posterUrl || "" : "");
-    }
-    return images;
-  });
+  const categoryImages = createMemo(() => categoryImageMap(props.items));
 
   return (
     <main class="sp-main" aria-labelledby="categories-title">
@@ -144,43 +133,7 @@ export function CategoriesPage(props: {
 /* ========================
    Histórico de reprodução
    ======================== */
-export function historyEntryTitle(entry: WatchEntry): string {
-  const unit =
-    entry.season != null && entry.episode != null && entry.mediaType === "tv"
-      ? `T${entry.season}:E${entry.episode}`
-      : "";
-  if (entry.episodeLabel && entry.episodeLabel !== unit) {
-    return `${entry.title} · ${entry.episodeLabel}`;
-  }
-  return unit ? `${entry.title} · ${unit}` : entry.title;
-}
-
-export function historyDateLabel(timestamp: number, now = Date.now()): string {
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return "Assistido recentemente";
-  const current = new Date(now);
-  const then = new Date(timestamp);
-  const startOfToday = new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime();
-  const startOfThen = new Date(then.getFullYear(), then.getMonth(), then.getDate()).getTime();
-  const days = Math.max(0, Math.round((startOfToday - startOfThen) / 86_400_000));
-  if (days === 0) return "Assistido hoje";
-  if (days === 1) return "Assistido ontem";
-  if (days < 7) return `Assistido há ${days} dias`;
-  if (days < 14) return "Assistido na semana passada";
-  if (days < 30) {
-    const weeks = Math.floor(days / 7);
-    return `Assistido há ${weeks} semanas`;
-  }
-  return `Assistido em ${then.toLocaleDateString("pt-BR")}`;
-}
-
-function historyProgress(entry: WatchEntry): number {
-  const stored = typeof entry.progress === "number" && Number.isFinite(entry.progress) ? entry.progress : 0;
-  if (stored > 0) return Math.max(0, Math.min(1, stored));
-  if (entry.durationSeconds && entry.durationSeconds > 0) {
-    return Math.max(0, Math.min(1, (entry.positionSeconds ?? 0) / entry.durationSeconds));
-  }
-  return 0;
-}
+export { historyDateLabel, historyEntryTitle };
 
 function historyHref(entry: WatchEntry): string {
   const kind = contentKindFromMedia(entry.mediaType, Boolean(entry.isAnime));

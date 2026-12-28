@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
+  DownloadIcon,
   PlayIcon,
   PlusIcon,
   ThumbsUpIcon,
@@ -225,6 +226,7 @@ export type DetailModalProps = {
   onVideoError: () => void;
   onClose: () => void;
   onWatch: () => void;
+  onDownload: () => Promise<string>;
   onToggleList: () => void;
   onToggleLike: () => void;
   onToggleMute: () => void;
@@ -256,13 +258,29 @@ function formatCertificationDesc(rawCert: string): string {
  */
 export function DetailModal(props: DetailModalProps) {
   const [showAllSimilar, setShowAllSimilar] = createSignal(false);
+  const [downloadMsg, setDownloadMsg] = createSignal("");
+  const [downloading, setDownloading] = createSignal(false);
 
   createEffect(() => {
     // Reset expanded state when switching to a different title inside the modal.
     void props.item.id;
     void props.item.mediaType;
     setShowAllSimilar(false);
+    setDownloadMsg("");
   });
+
+  const handleDownload = async () => {
+    if (downloading()) return;
+    setDownloading(true);
+    setDownloadMsg("");
+    try {
+      setDownloadMsg(await props.onDownload());
+    } catch (error) {
+      setDownloadMsg(error instanceof Error ? error.message : "Não foi possível iniciar o download.");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const cert = () => props.extras?.certification || "L";
   const certPill = () => formatCertificationPill(cert());
@@ -425,6 +443,19 @@ export function DetailModal(props: DetailModalProps) {
                 >
                   <ThumbsUpIcon size={20} />
                 </button>
+
+                <Show when={props.item.mediaType === "movie"}>
+                  <button
+                    type="button"
+                    class="dm-circle-btn nav-item focusable"
+                    aria-label="Baixar filme"
+                    title="Baixar filme"
+                    disabled={downloading()}
+                    onClick={() => void handleDownload()}
+                  >
+                    <DownloadIcon size={20} />
+                  </button>
+                </Show>
               </div>
 
               <Show when={props.extras?.trailerKey}>
@@ -508,6 +539,12 @@ export function DetailModal(props: DetailModalProps) {
               </p>
             </div>
           </section>
+
+          <Show when={downloadMsg()}>
+            <div class="inline-banner">
+              <p role="status">{downloadMsg()}</p>
+            </div>
+          </Show>
 
           <Show when={props.streamMessage}>
             <div class="inline-banner">

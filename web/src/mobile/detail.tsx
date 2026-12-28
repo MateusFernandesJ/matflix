@@ -21,6 +21,7 @@ export default function MobileDetail(props: {
   onVideoError: () => void;
   onClose: () => void;
   onWatch: () => void;
+  onDownload: () => Promise<string>;
   onToggleList: () => void;
   onToggleLike: () => void;
   onToggleMute: () => void;
@@ -40,6 +41,7 @@ export default function MobileDetail(props: {
   const [picking, setPicking] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
   const [shared, setShared] = createSignal("");
+  const [downloading, setDownloading] = createSignal(false);
   let root!: HTMLDivElement;
 
   const series = () => props.item.mediaType === "tv";
@@ -61,6 +63,18 @@ export default function MobileDetail(props: {
       }
     } catch {
       // Compartilhamento cancelado.
+    }
+  };
+  const download = async () => {
+    if (downloading()) return;
+    setDownloading(true);
+    setShared("");
+    try {
+      setShared(await props.onDownload());
+    } catch (error) {
+      setShared(error instanceof Error ? error.message : "Não foi possível iniciar o download.");
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -90,6 +104,11 @@ export default function MobileDetail(props: {
           <Show when={props.topRank}>{(rank) => <span class="m-rank"><span class="m-top10">TOP<b>10</b></span>#{rank()} hoje</span>}</Show>
         </p>
         <button type="button" class="m-btn m-btn--play" onClick={() => props.onWatch()}><Icon d={PLAY} />Assistir</button>
+        <Show when={!series()}>
+          <button type="button" class="m-btn m-btn--download" disabled={downloading()} onClick={() => void download()}>
+            <Icon d="M12 3v12M7 10l5 5 5-5M5 21h14" />{downloading() ? "Baixando" : "Baixar"}
+          </button>
+        </Show>
 
         <Show when={props.streamsLoading}><p class="m-note" role="status">Procurando fontes</p></Show>
         <Show when={props.streamMessage}><p class="m-note" role="status">{props.streamMessage}</p></Show>
