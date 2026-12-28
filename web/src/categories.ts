@@ -20,6 +20,28 @@ export type GenreCategory = {
   trending?: "movie" | "tv";
 };
 
+/** Item mínimo do catálogo usado para escolher a arte de cada categoria. */
+export type CategoryImageItem = {
+  backdropUrl?: string | null;
+  posterUrl?: string | null;
+  genres?: readonly string[];
+};
+
+/** Mapeia cada categoria para a arte do primeiro título que combina com o gênero. */
+export function categoryImageMap(items: readonly CategoryImageItem[]): Map<string, string> {
+  const images = new Map<string, string>();
+  const withImage = items.filter((item) => Boolean(item.backdropUrl || item.posterUrl));
+  const fallback = withImage.find((item) => item.backdropUrl) || withImage[0];
+  for (const category of GENRE_CATEGORIES) {
+    const match = withImage.find((item) =>
+      (item.genres || []).some((genre) => category.imageGenres.includes(genre)),
+    );
+    const picked = match || fallback;
+    images.set(category.slug, picked ? picked.backdropUrl || picked.posterUrl || "" : "");
+  }
+  return images;
+}
+
 export const GENRE_CATEGORIES: readonly GenreCategory[] = [
   {
     slug: "drama-crime",

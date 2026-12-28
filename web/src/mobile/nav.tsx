@@ -1,3 +1,5 @@
+import { Show } from "solid-js";
+import { activeNativeDownload } from "../download-store";
 import "./mobile.css";
 
 export function TabBar(props: { active: "home" | "search" | "mylist" | null; onHome: () => void; onSearch: () => void; onMine: () => void }) {
@@ -19,3 +21,27 @@ export function TabBar(props: { active: "home" | "search" | "mylist" | null; onH
 export const Top10 = () => (
   <span class="m-top10" aria-label="Top 10">TOP<b>10</b></span>
 );
+
+/** Anel de progresso do download em andamento no topo das telas mobile. */
+export function DownloadBubble(props: { onOpen: () => void }) {
+  return (
+    <Show when={activeNativeDownload()}>
+      {(item) => (
+        <button
+          type="button"
+          class="m-progress-bubble"
+          aria-label={`Download de ${item().title}: ${item().progress}%`}
+          title={`Baixando ${item().title}`}
+          onClick={() => props.onOpen()}
+        >
+          <span
+            class="m-progress-bubble__ring"
+            aria-hidden="true"
+            style={{ "--p": `${item().progress}` }}
+          />
+          <span class="m-progress-bubble__value" aria-hidden="true">{item().progress}</span>
+        </button>
+      )}
+    </Show>
+  );
+}

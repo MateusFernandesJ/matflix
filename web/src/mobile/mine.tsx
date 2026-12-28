@@ -1,6 +1,13 @@
 import { For, Show, createSignal, onMount, type JSX } from "solid-js";
 import type { UnifiedTitle } from "../catalog";
-import { TabBar } from "./nav";
+import {
+  isNativeApp,
+  openNativeDownload,
+  removeNativeDownload,
+  type NativeDownloadItem,
+} from "../download";
+import { nativeDownloads, refreshNativeDownloads } from "../download-store";
+import { DownloadBubble, TabBar } from "./nav";
 import { installApp, isInstalled } from "./pwa";
 
 type Vote = "no" | "like" | "love";
@@ -45,12 +52,39 @@ export default function MobileMine(props: {
   onAccount: () => void;
   onHistory: () => void;
   onAdmin: () => void;
+  onDownloads: () => void;
   onLogout: () => void;
 }) {
   const [menu, setMenu] = createSignal(false);
   const [picked, setPicked] = createSignal<UnifiedTitle | null>(null);
   const [all, setAll] = createSignal(false);
   const [help, setHelp] = createSignal("");
+  const [downloadsMessage, setDownloadsMessage] = createSignal("");
+  const downloads = nativeDownloads;
+
+  onMount(() => {
+    if (isNativeApp()) void refreshNativeDownloads();
+  });
+  const downloadStatusLabel = (item: NativeDownloadItem) => {
+    if (item.status === "successful") return "Concluído";
+    if (item.status === "failed") return "Falhou";
+    if (item.status === "paused") return `Pausado · ${item.progress}%`;
+    if (item.status === "pending") return "Aguardando…";
+    return `Baixando · ${item.progress}%`;
+  };
+  const sizeText = (bytes: number) =>
+    bytes >= 1073741824
+      ? `${(bytes / 1073741824).toFixed(2)} GB`
+      : `${Math.max(0, Math.round(bytes / 1048576))} MB`;
+  const openDownload = async (id: number) => {
+    setDownloadsMessage("");
+    if (!(await openNativeDownload(id))) setDownloadsMessage("Não foi possível abrir o arquivo.");
+  };
+  const removeDownload = async (id: number) => {
+    setDownloadsMessage("");
+    await removeNativeDownload(id);
+    await refreshNativeDownloads();
+  };
 
   // Avaliações ficam só neste aparelho: o backend ainda não as recebe.
   const storageKey = () => `msflix:votes:${props.userKey}`;
@@ -90,6 +124,7 @@ export default function MobileMine(props: {
     <main class="m-page">
       <header class="m-head">
         <h1>Minha MSFLIX</h1>
+        <DownloadBubble onOpen={() => props.onDownloads()} />
         <button type="button" class="m-icon" aria-label="Buscar" onClick={() => props.onSearch()}>
           <Icon d="M10.500 4a6.500 6.500 0 100 13 6.500 6.500 0 000-13zM15.500 15.500L21 21" />
         </button>
@@ -128,6 +163,45 @@ export default function MobileMine(props: {
               )}
             </For>
           </div>
+        </section>
+      </Show>
+
+      <Show when={isNativeApp()}>
+        <section class="m-row m-downloads-section" id="m-downloads">
+          <h2>Baixados</h2>
+          <Show when={downloads().length} fallback={<p class="m-note">Nenhum filme baixado neste aparelho.</p>}>
+            <ul class="m-downloads">
+              <For each={downloads()}>
+                {(item) => (
+                  <li class="m-download">
+                    <div class="m-download__info">
+                      <strong>{item.title}</strong>
+                      <small>
+                        {downloadStatusLabel(item)}
+                        {item.totalBytes > 0
+                          ? ` · ${sizeText(item.bytesDownloaded)} de ${sizeText(item.totalBytes)}`
+                          : ""}
+                      </small>
+                    </div>
+                    <Show when={item.status !== "successful" && item.status !== "failed"}>
+                      <progress class="m-download__bar" max="100" value={item.progress} aria-label={`Progresso de ${item.title}`} />
+                    </Show>
+                    <div class="m-download__actions">
+                      <Show when={item.status === "successful"}>
+                        <button type="button" class="m-chip" onClick={() => void openDownload(item.id)}>Assistir</button>
+                      </Show>
+                      <button type="button" class="m-chip" onClick={() => void removeDownload(item.id)}>
+                        {item.status === "successful" || item.status === "failed" ? "Remover" : "Cancelar"}
+                      </button>
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <Show when={downloadsMessage()}>
+            <p class="m-note" role="status">{downloadsMessage()}</p>
+          </Show>
         </section>
       </Show>
 

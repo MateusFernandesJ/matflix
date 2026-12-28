@@ -13,6 +13,56 @@ type LoginScreenProps = {
   onSuccess: (user: AuthUser) => void;
 };
 
+export type LoginOutcome = { ok: true; user: AuthUser } | { ok: false; error: string };
+
+/** Envia as credenciais ao worker e normaliza a resposta da sessão. */
+export async function requestLogin(username: string, password: string, remember: boolean): Promise<LoginOutcome> {
+  try {
+    const response = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password, remember }),
+    });
+
+    const payload = (await response.json().catch(() => null)) as
+      | (AuthUser & { error?: string })
+      | null;
+
+    if (!response.ok) {
+      if (response.status === 429) {
+        const retryAfter = response.headers.get("Retry-After");
+        return {
+          ok: false,
+          error:
+            payload?.error ||
+            (retryAfter
+              ? `Muitas tentativas. Aguarde ${Math.ceil(Number(retryAfter) / 60)} minutos.`
+              : "Muitas tentativas. Tente novamente mais tarde."),
+        };
+      }
+      return { ok: false, error: payload?.error || "Usuário ou senha inválidos." };
+    }
+
+    if (!payload || !payload.user) {
+      return { ok: false, error: "Resposta inválida do servidor." };
+    }
+
+    return {
+      ok: true,
+      user: {
+        user: payload.user,
+        name: payload.name || payload.user,
+        initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
+        role: payload.role === "admin" ? "admin" : "user",
+        isAdmin: payload.isAdmin === true || payload.role === "admin",
+      },
+    };
+  } catch {
+    return { ok: false, error: "Não foi possível conectar ao servidor. Tente novamente." };
+  }
+}
+
 export function LoginScreen(props: LoginScreenProps) {
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
@@ -35,50 +85,12 @@ export function LoginScreen(props: LoginScreenProps) {
     setError("");
 
     try {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: user,
-          password: pass,
-          remember: remember(),
-        }),
-      });
-
-      const payload = (await response.json().catch(() => null)) as
-        | (AuthUser & { error?: string })
-        | null;
-
-      if (!response.ok) {
-        if (response.status === 429) {
-          const retryAfter = response.headers.get("Retry-After");
-          setError(
-            payload?.error ||
-              (retryAfter
-                ? `Muitas tentativas. Aguarde ${Math.ceil(Number(retryAfter) / 60)} minutos.`
-                : "Muitas tentativas. Tente novamente mais tarde."),
-          );
-          return;
-        }
-        setError(payload?.error || "Usuário ou senha inválidos.");
+      const result = await requestLogin(user, pass, remember());
+      if (!result.ok) {
+        setError(result.error);
         return;
       }
-
-      if (!payload || !payload.user) {
-        setError("Resposta inválida do servidor.");
-        return;
-      }
-
-      props.onSuccess({
-        user: payload.user,
-        name: payload.name || payload.user,
-        initial: payload.initial || (payload.name || payload.user).slice(0, 1).toUpperCase(),
-        role: payload.role === "admin" ? "admin" : "user",
-        isAdmin: payload.isAdmin === true || payload.role === "admin",
-      });
-    } catch {
-      setError("Não foi possível conectar ao servidor. Tente novamente.");
+      props.onSuccess(result.user);
     } finally {
       setSubmitting(false);
     }

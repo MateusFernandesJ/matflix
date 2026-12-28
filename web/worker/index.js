@@ -741,7 +741,7 @@ async function proxyTvmaze(request, env, url) {
 
 function streamResponse(upstream, method) {
   const headers = new Headers();
-  for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified", "x-cache-status"]) {
+  for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified", "x-cache-status", "content-disposition"]) {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }

@@ -3,7 +3,7 @@ import { fetchTextlessPoster, type UnifiedTitle } from "../catalog";
 import type { CatalogRowSection } from "../catalog-home";
 import type { CatalogNavId } from "../catalog-nav";
 import { TitleLogo, sizedImage } from "../tv/parts";
-import { TabBar, Top10 } from "./nav";
+import { DownloadBubble, TabBar, Top10 } from "./nav";
 
 const CHIPS: [CatalogNavId, string][] = [["series", "Séries"], ["movies", "Filmes"], ["anime", "Animes"], ["news", "Novidades"], ["categories", "Categorias"]];
 
@@ -26,6 +26,7 @@ export default function MobileHome(props: {
   onOpenItem: (item: UnifiedTitle) => void;
   onNavigate: (id: CatalogNavId) => void;
   onSearch: () => void;
+  onDownloads: () => void;
 }) {
   // Pôster sem texto, para o logo não duplicar o nome impresso na arte.
   const [art, setArt] = createSignal<string | null>(null);
@@ -62,6 +63,7 @@ export default function MobileHome(props: {
       <header class="m-head">
         <img src="/favicon.svg" alt="MS" width="36" height="36" />
         <h1>{props.title}</h1>
+        <DownloadBubble onOpen={() => props.onDownloads()} />
         <button type="button" class="m-icon" aria-label="Buscar" onClick={() => props.onSearch()}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L21 21" /></svg>
         </button>
