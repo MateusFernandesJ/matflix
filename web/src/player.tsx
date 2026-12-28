@@ -13,9 +13,37 @@ import {
 import type { UnifiedEpisode, UnifiedSeason } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
 import { tvMode } from "./tv/mode";
+import { pushTvBack } from "./tv/remote";
 import "./styles/player-v2.css";
 import { startWatchLoading, stopWatchLoading, watchLoadingPhase } from "./watch-loader";
 import PlayerPanel from "./player-panels";
+import {
+  AUTO_HIDE_DELAY_MS,
+  BRIGHTNESS_DEFAULT,
+  BRIGHTNESS_MAX,
+  BRIGHTNESS_MIN,
+  PAUSE_OVERLAY_DELAY_MS,
+  PLAYBACK_SPEEDS,
+  SEEK_STEP_SECONDS,
+  UNLOCK_PROMPT_DELAY_MS,
+  VOLUME_STEP,
+  brightnessFromRatio,
+  brightnessPercent,
+  clampBrightness,
+  clampVolume,
+  classifyPointerGesture,
+  computeVerticalDragValue,
+  formatClock,
+  formatSpeedLabel,
+  isDoubleTapMatch,
+  isInsideEdgeGuard,
+  isPlayerBackKey,
+  resolveBackAction,
+  volumePercent,
+  zoneFromClientX,
+  type PointerGestureKind,
+  type TouchHudKind,
+} from "./player-controls";
 import {
   appendMediaFragmentStart,
   effectiveCacheLookupTimeoutMs,
@@ -43,27 +71,13 @@ import {
   type CacheContext,
 } from "./cache-client";
 import {
-  ArrowBackIcon,
-  AspectRatioIcon,
   CheckIcon,
-  EpisodesIcon,
-  Forward10Icon,
-  FullscreenExitIcon,
-  FullscreenIcon,
-  LayersIcon,
-  PauseIcon,
-  PlayIcon,
-  Replay10Icon,
+  ClockIcon,
   RetryIcon,
   SkipNextIcon,
-  SpeedIcon,
-  ClockIcon,
-  SubtitlesIcon,
-  VolumeOffIcon,
-  VolumeUpIcon,
 } from "./icons";
 
-type PopoverId = "volume" | "next" | "episodes" | "subtitles" | "speed" | "quality" | null;
+type PopoverId = "episodes" | "subtitles" | "speed" | "quality" | null;
 
 type Props = {
   settings: Settings;
@@ -72,6 +86,7 @@ type Props = {
   streams?: Stream[];
   isAnime?: boolean;
   title: string;
+  description?: string;
   subtitle?: string;
   posterUrl?: string | null;
   episodes?: UnifiedEpisode[];
@@ -101,7 +116,6 @@ type Props = {
   onGoHome?: () => void;
 };
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 const BRAND_INTRO_SRC = "/msflix-intro.mp4";
 const BRAND_INTRO_LOAD_TIMEOUT_MS = 3500;
 const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
@@ -166,15 +180,7 @@ const subtitleLanguageLabel = (raw: string) => {
   return raw.trim();
 };
 
-const formatTime = (seconds: number) => {
-  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
-  const total = Math.floor(seconds);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-};
+const formatTime = formatClock;
 
 type NativeTrack = { enabled?: boolean; mode?: TextTrackMode; language?: string; label?: string };
 
@@ -184,12 +190,16 @@ export function Player(props: Props) {
   let video!: HTMLVideoElement;
   let introVideo: HTMLVideoElement | undefined;
   let trackEl!: HTMLDivElement;
-  let volTrackEl!: HTMLDivElement;
-  let barPlayBtn!: HTMLButtonElement;
+  let brightTrackEl: HTMLDivElement | undefined;
+  let volTrackEl: HTMLDivElement | undefined;
+  let playPauseBtn: HTMLButtonElement | undefined;
   let hlsInstance: HlsType | null = null;
   let attachSeq = 0;
   let playbackSeq = 0;
   let hideTimer: number | undefined;
+  let pauseOverlayTimer: number | undefined;
+  let touchHudTimer: number | undefined;
+  let singleTapTimer: number | undefined;
   let endTransitionTimer: number | undefined;
   let retries = 0;
   let failedStreamKeys = new Set<string>();
@@ -199,12 +209,23 @@ export function Player(props: Props) {
   let loadedStreamRef: Stream | null = null;
   let isSourceResetting = false;
   let isScrubbing = false;
+  let isBrightDragging = false;
   let isVolDragging = false;
   let pinchStartDist = 0;
-  let touchStartX = 0;
-  let touchStartY = 0;
-  let touchStartTime = 0;
-  let touchMoved = false;
+  let lastNonZeroVolume = 1;
+  let lastFocusedBeforePanel: HTMLElement | null = null;
+  let panelBackHandler: (() => boolean) | null = null;
+  let feedbackSeq = 0;
+  let lastTap = { time: 0, x: 0 };
+  let lastTouchEndAt = 0;
+  let activeTouch: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startBrightness: number;
+    startVolume: number;
+    kind: PointerGestureKind;
+  } | null = null;
 
   const [playing, setPlaying] = createSignal(false);
   const [buffering, setBuffering] = createSignal(true);
@@ -216,20 +237,46 @@ export function Player(props: Props) {
   const [speed, setSpeed] = createSignal(1);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [controlsVisible, setControlsVisible] = createSignal(true);
-  const [coverMode, setCoverMode] = createSignal(!tvMode());
+  const [coverMode, setCoverMode] = createSignal(false);
   const [locked, setLocked] = createSignal(false);
-  const [brightness, setBrightness] = createSignal(1);
-  const touch = window.matchMedia("(pointer: coarse)").matches;
-  let lastTap = { time: 0, side: 0 };
+  const [brightness, setBrightness] = createSignal(BRIGHTNESS_DEFAULT);
+  const [pausedOverlayVisible, setPausedOverlayVisible] = createSignal(false);
+  const [touchHud, setTouchHud] = createSignal<{ kind: TouchHudKind; percent: number } | null>(null);
   const [unlockVisible, setUnlockVisible] = createSignal(false);
-  const [flash, setFlash] = createSignal<{ delta: number } | null>(null);
+  const [actionFeedback, setActionFeedback] = createSignal<{
+    kind: "rewind" | "forward" | "play" | "pause";
+    id: number;
+  } | null>(null);
   let unlockTimer: number | undefined;
   const peekUnlock = () => {
     window.clearTimeout(unlockTimer);
     setUnlockVisible(true);
-    unlockTimer = window.setTimeout(() => setUnlockVisible(false), 1500);
+    unlockTimer = window.setTimeout(() => setUnlockVisible(false), UNLOCK_PROMPT_DELAY_MS);
   };
-  onCleanup(() => window.clearTimeout(unlockTimer));
+  const showFeedback = (kind: "rewind" | "forward" | "play" | "pause") => {
+    setActionFeedback({ kind, id: ++feedbackSeq });
+  };
+  const flashTouchHud = (kind: TouchHudKind, percent: number, persist = false) => {
+    window.clearTimeout(touchHudTimer);
+    setTouchHud({ kind, percent });
+    if (!persist) {
+      touchHudTimer = window.setTimeout(() => setTouchHud(null), 650);
+    }
+  };
+  const clearPauseOverlayTimer = () => {
+    window.clearTimeout(pauseOverlayTimer);
+    pauseOverlayTimer = undefined;
+  };
+  const clearPauseOverlay = () => {
+    clearPauseOverlayTimer();
+    setPausedOverlayVisible(false);
+  };
+  onCleanup(() => {
+    window.clearTimeout(unlockTimer);
+    window.clearTimeout(touchHudTimer);
+    window.clearTimeout(singleTapTimer);
+    clearPauseOverlayTimer();
+  });
   const [openPopover, setOpenPopover] = createSignal<PopoverId>(null);
   const [errorMsg, setErrorMsg] = createSignal("");
   const [audioTracksList, setAudioTracksList] = createSignal<string[]>([]);
@@ -239,7 +286,6 @@ export function Player(props: Props) {
   const [skipOp, setSkipOp] = createSignal<{ startTime: number; endTime: number } | null>(null);
   const [wyzieSubs, setWyzieSubs] = createSignal<SubtitleTrack[]>([]);
   const [wyzieStatus, setWyzieStatus] = createSignal("");
-  const [subConfigOpen, setSubConfigOpen] = createSignal(false);
   const [subStyle, setSubStyle] = createSignal<SubtitleStyle>(loadSubStyle());
   const [cacheStatus, setCacheStatus] = createSignal<"off" | "checking" | "origin" | "partial" | "hit">("off");
   const [endingSoon, setEndingSoon] = createSignal(false);
@@ -598,15 +644,51 @@ export function Player(props: Props) {
   });
 
   const showChrome = createMemo(
-    () => controlsVisible() || !playing() || Boolean(errorMsg()) || openPopover() !== null,
+    () =>
+      !locked() &&
+      !pausedOverlayVisible() &&
+      !(openPopover() !== null && openPopover() !== "speed") &&
+      (controlsVisible() || !playing() || Boolean(errorMsg()) || openPopover() !== null),
   );
 
   const scheduleHide = () => {
     window.clearTimeout(hideTimer);
     setControlsVisible(true);
-    if (playing() && openPopover() === null && !errorMsg()) {
-      hideTimer = window.setTimeout(() => setControlsVisible(false), 3200);
+    if (playing() && openPopover() === null && !errorMsg() && !locked()) {
+      hideTimer = window.setTimeout(() => setControlsVisible(false), AUTO_HIDE_DELAY_MS);
     }
+  };
+
+  const schedulePauseOverlay = () => {
+    clearPauseOverlayTimer();
+    pauseOverlayTimer = window.setTimeout(() => {
+      pauseOverlayTimer = undefined;
+      if (
+        !isClosing &&
+        !isIntroActive() &&
+        !playing() &&
+        !locked() &&
+        !buffering() &&
+        !errorMsg() &&
+        openPopover() === null
+      ) {
+        setPausedOverlayVisible(true);
+      }
+    }, PAUSE_OVERLAY_DELAY_MS);
+  };
+
+  const closePanel = () => {
+    setOpenPopover(null);
+    const restore = lastFocusedBeforePanel;
+    lastFocusedBeforePanel = null;
+    queueMicrotask(() => {
+      if (restore && document.contains(restore)) {
+        restore.focus({ preventScroll: true });
+      } else {
+        playPauseBtn?.focus({ preventScroll: true });
+      }
+    });
+    scheduleHide();
   };
 
   const currentUnitIdentity = (): PlaybackUnitIdentity => ({
@@ -781,7 +863,32 @@ export function Player(props: Props) {
     playIntent += 1;
   };
 
-  // Abrir um painel pausa o filme; fechar retoma, se ele estava tocando.
+  const setBrightnessValue = (value: number, showHud = false) => {
+    const next = clampBrightness(value);
+    setBrightness(next);
+    if (showHud) flashTouchHud("brightness", brightnessPercent(next), true);
+  };
+
+  const setVolumeValue = (value: number, showHud = false) => {
+    if (!video) return;
+    const next = clampVolume(value);
+    video.volume = next;
+    video.muted = next === 0;
+    setVolume(next);
+    setMuted(next === 0);
+    if (next > 0) lastNonZeroVolume = next;
+    if (showHud) flashTouchHud("volume", volumePercent(next, next === 0), true);
+  };
+
+  const setBrightnessToClientY = (clientY: number) => {
+    if (!brightTrackEl) return;
+    const rect = brightTrackEl.getBoundingClientRect();
+    const ratio = (rect.bottom - clientY) / rect.height;
+    setBrightnessValue(brightnessFromRatio(ratio));
+    scheduleHide();
+  };
+
+  // Opening a panel pauses playback; closing resumes only if it was playing beforehand.
   const panelKind = createMemo(() => {
     const p = openPopover();
     return p === "episodes" || p === "subtitles" || p === "speed" || p === "quality" ? p : null;
@@ -791,27 +898,26 @@ export function Player(props: Props) {
     on(
       () => panelKind() !== null,
       (open) => {
-        if (tvMode() || !video) return;
+        if (!video) return;
         if (open) {
+          clearPauseOverlay();
           resumeAfterPanel = !video.paused;
           if (resumeAfterPanel) pauseVideo();
         } else if (resumeAfterPanel) {
           resumeAfterPanel = false;
           resetPlaybackIntent();
           playVideo();
+        } else if (!playing() && !locked() && !errorMsg()) {
+          schedulePauseOverlay();
         }
       },
       { defer: true },
     ),
   );
 
-  const dragBrightness = (e: PointerEvent & { currentTarget: HTMLElement }) => {
-    const box = e.currentTarget.querySelector("span")!.getBoundingClientRect();
-    setBrightness(0.3 + 0.7 * Math.min(1, Math.max(0, (box.bottom - e.clientY) / box.height)));
-    scheduleHide();
-  };
   createEffect(() => {
     if (errorMsg()) {
+      clearPauseOverlay();
       stopWatchLoading();
       if (isIntroActive()) finishIntro("abort");
       else if (introPhase() === "handoff") completeIntroHandoff();
@@ -825,18 +931,17 @@ export function Player(props: Props) {
 
   const togglePlay = () => {
     if (!video || isIntroActive()) return;
-    console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] play/pause clicked", {
-      paused: video.paused,
-      ended: video.ended,
-      currentTime: video.currentTime,
-    });
+    clearPauseOverlay();
     scheduleHide();
     if (video.paused || video.ended) {
       resetPlaybackIntent();
       setErrorMsg("");
+      showFeedback("play");
       playVideo();
     } else {
+      showFeedback("pause");
       pauseVideo();
+      schedulePauseOverlay();
     }
   };
 
@@ -860,9 +965,10 @@ export function Player(props: Props) {
 
   const seekBy = (delta: number) => {
     if (!video) return;
+    clearPauseOverlay();
     const base = Number.isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : current();
     seekTo(base + delta);
-    setFlash({ delta });
+    showFeedback(delta < 0 ? "rewind" : "forward");
   };
 
   const seekToClientX = (clientX: number) => {
@@ -877,21 +983,24 @@ export function Player(props: Props) {
   const setVolToClientY = (clientY: number) => {
     if (!volTrackEl || !video) return;
     const rect = volTrackEl.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
-    video.volume = ratio;
-    video.muted = ratio === 0;
-    setVolume(ratio);
-    setMuted(ratio === 0);
+    const ratio = (rect.bottom - clientY) / rect.height;
+    setVolumeValue(ratio);
+    scheduleHide();
   };
 
   const toggleMute = () => {
     if (!video) return;
-    const next = !muted();
-    video.muted = next;
-    setMuted(next);
-    if (!next && volume() === 0) {
-      video.volume = 0.8;
-      setVolume(0.8);
+    const shouldUnmute = muted() || volume() === 0;
+    if (shouldUnmute) {
+      const target = lastNonZeroVolume > 0 ? lastNonZeroVolume : 0.8;
+      video.volume = target;
+      video.muted = false;
+      setVolume(target);
+      setMuted(false);
+    } else {
+      if (volume() > 0) lastNonZeroVolume = volume();
+      video.muted = true;
+      setMuted(true);
     }
     scheduleHide();
   };
@@ -901,8 +1010,7 @@ export function Player(props: Props) {
     video.playbackRate = rate;
     video.defaultPlaybackRate = rate;
     setSpeed(rate);
-    setOpenPopover(null);
-    scheduleHide();
+    closePanel();
   };
 
   const selectAudio = (idx: number) => {
@@ -913,7 +1021,7 @@ export function Player(props: Props) {
       }
     }
     setAudioIndex(idx);
-    setOpenPopover(null);
+    closePanel();
   };
 
   const selectSubtitle = (idx: number) => {
@@ -924,7 +1032,7 @@ export function Player(props: Props) {
       }
     }
     setSubIndex(idx);
-    setOpenPopover(null);
+    closePanel();
   };
 
   const toggleFullscreen = async () => {
@@ -1187,7 +1295,13 @@ export function Player(props: Props) {
   };
 
   const togglePopover = (id: PopoverId) => {
-    setOpenPopover((prev) => (prev === id ? null : id));
+    if (openPopover() === id) {
+      closePanel();
+      return;
+    }
+    lastFocusedBeforePanel = document.activeElement as HTMLElement | null;
+    clearPauseOverlay();
+    setOpenPopover(id);
     scheduleHide();
   };
 
@@ -1347,7 +1461,43 @@ export function Player(props: Props) {
   );
 
   onMount(() => {
-    barPlayBtn?.focus();
+    playPauseBtn?.focus({ preventScroll: true });
+
+    const handleBackRequest = (): boolean => {
+      const action = resolveBackAction({
+        hasOpenPanel: openPopover() !== null,
+        pausedOverlayVisible: pausedOverlayVisible(),
+        locked: locked(),
+      });
+      if (action === "close-panel") {
+        if (panelBackHandler?.()) return true;
+        closePanel();
+        return true;
+      }
+      if (action === "peek-unlock") {
+        peekUnlock();
+        return true;
+      }
+      if (action === "dismiss-paused") {
+        clearPauseOverlay();
+        scheduleHide();
+        if (!playing()) schedulePauseOverlay();
+        return true;
+      }
+      return false;
+    };
+
+    const removeTvBack = pushTvBack(() => {
+      if (!handleBackRequest()) props.onClose();
+    });
+
+    const onHardwareBack = (e: Event) => {
+      if (handleBackRequest()) {
+        e.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("msflix:hardware-back", onHardwareBack, true);
+
     const touchDistance = (touches: TouchList) => {
       if (touches.length < 2) return 0;
       const dx = touches[0].clientX - touches[1].clientX;
@@ -1356,65 +1506,24 @@ export function Player(props: Props) {
     };
     const onTouchStart = (e: TouchEvent) => {
       if (locked()) return;
-      if (e.touches.length === 1) {
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        touchStartTime = Date.now();
-        touchMoved = false;
-      }
       if (e.touches.length === 2) {
+        activeTouch = null;
+        window.clearTimeout(singleTapTimer);
         pinchStartDist = touchDistance(e.touches);
-        touchMoved = true;
       }
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (locked()) return;
-      if (e.touches.length === 1) {
-        const dx = e.touches[0].clientX - touchStartX;
-        const dy = e.touches[0].clientY - touchStartY;
-        if (Math.hypot(dx, dy) > 10) touchMoved = true;
-      }
-      if (e.touches.length === 2 && pinchStartDist > 0) {
-        const d = touchDistance(e.touches);
-        const ratio = d / pinchStartDist;
-        if (ratio > 1.15) setCoverMode(true);
-        else if (ratio < 0.85) setCoverMode(false);
-        touchMoved = true;
-      }
+      if (locked() || e.touches.length !== 2 || pinchStartDist <= 0) return;
+      const ratio = touchDistance(e.touches) / pinchStartDist;
+      if (ratio > 1.15) setCoverMode(true);
+      else if (ratio < 0.85) setCoverMode(false);
     };
-    const onTouchEnd = (e: TouchEvent) => {
-      if (locked()) return;
-      const wasTap =
-        !touchMoved &&
-        Date.now() - touchStartTime < 300 &&
-        pinchStartDist === 0 &&
-        (e.changedTouches?.length ?? 0) <= 1;
-      if (wasTap) {
-        const target = e.target as HTMLElement | null;
-        if (!target?.closest("button, .pv-panel, .player-popover, .player-bar, .player-top, .player-error, .pv-bright")) {
-          const x = e.changedTouches[0].clientX;
-          const side = x < window.innerWidth / 3 ? -1 : x > (window.innerWidth * 2) / 3 ? 1 : 0;
-          const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
-          lastTap = { time: e.timeStamp, side };
-          if (openPopover() !== null) {
-            setOpenPopover(null);
-          } else if (double) {
-            seekBy(side * 10);
-          } else if (!controlsVisible()) {
-            setControlsVisible(true);
-            scheduleHide();
-          } else {
-            clearTimeout(hideTimer);
-            setControlsVisible(false);
-          }
-          try { e.preventDefault(); } catch { /* ignore */ }
-        }
-      }
+    const onTouchEnd = () => {
       pinchStartDist = 0;
     };
     rootEl.addEventListener("touchstart", onTouchStart, { passive: true });
     rootEl.addEventListener("touchmove", onTouchMove, { passive: true });
-    rootEl.addEventListener("touchend", onTouchEnd, { passive: false });
+    rootEl.addEventListener("touchend", onTouchEnd, { passive: true });
     rootEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
 
     const onFsChange = () => {
@@ -1425,26 +1534,53 @@ export function Player(props: Props) {
     document.addEventListener("webkitfullscreenchange", onFsChange);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (locked() && e.key !== "Escape") return;
-      scheduleHide();
-      if (e.key === "Escape") {
-        if (openPopover() !== null) {
-          e.preventDefault();
-          e.stopPropagation();
-          setOpenPopover(null);
+      if (e.defaultPrevented) return;
+      if (isPlayerBackKey(e.key, e.keyCode)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!handleBackRequest()) props.onClose();
+        return;
+      }
+
+      if (locked()) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest(".pv-lock__btn") && (e.key === "Enter" || e.key === " ")) {
           return;
         }
         e.preventDefault();
         e.stopPropagation();
-        props.onClose();
+        peekUnlock();
         return;
       }
 
       if (isIntroActive()) return;
 
+      const wasHidden = !showChrome();
+      scheduleHide();
+
+      if (pausedOverlayVisible() && openPopover() === null) {
+        if (e.key === " " || e.key === "k" || e.key === "K") {
+          e.preventDefault();
+          togglePlay();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          clearPauseOverlay();
+          scheduleHide();
+          return;
+        }
+      }
+
+      if (tvMode() && wasHidden && openPopover() === null && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        playPauseBtn?.focus({ preventScroll: true });
+        return;
+      }
+
       if (e.key === "f" || e.key === "F") {
         e.preventDefault();
-        toggleFullscreen();
+        void toggleFullscreen();
         return;
       }
       if (e.key === "m" || e.key === "M") {
@@ -1459,12 +1595,12 @@ export function Player(props: Props) {
       }
       if (e.key === "j" || e.key === "J") {
         e.preventDefault();
-        seekBy(-10);
+        seekBy(-SEEK_STEP_SECONDS);
         return;
       }
       if (e.key === "l" || e.key === "L") {
         e.preventDefault();
-        seekBy(10);
+        seekBy(SEEK_STEP_SECONDS);
         return;
       }
       if ((e.key === "s" || e.key === "S") && showSkipOp()) {
@@ -1473,14 +1609,32 @@ export function Player(props: Props) {
         return;
       }
 
-      if (document.activeElement === trackEl && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active === trackEl && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();
         e.stopPropagation();
-        seekBy(e.key === "ArrowRight" ? 10 : -10);
+        seekBy(e.key === "ArrowRight" ? SEEK_STEP_SECONDS : -SEEK_STEP_SECONDS);
         return;
       }
 
-      if (e.key === " " && document.activeElement?.tagName !== "BUTTON") {
+      if (!tvMode() && openPopover() === null) {
+        const onSlider = Boolean(active?.closest("[role='slider']"));
+        if (!onSlider && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          seekBy(e.key === "ArrowRight" ? SEEK_STEP_SECONDS : -SEEK_STEP_SECONDS);
+          return;
+        }
+        if (!onSlider && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          const base = muted() ? 0 : volume();
+          const next = base + (e.key === "ArrowUp" ? VOLUME_STEP : -VOLUME_STEP);
+          setVolumeValue(next);
+          flashTouchHud("volume", volumePercent(clampVolume(next), clampVolume(next) === 0));
+          return;
+        }
+      }
+
+      if (e.key === " " && active?.tagName !== "BUTTON" && openPopover() === null) {
         e.preventDefault();
         togglePlay();
       }
@@ -1488,15 +1642,18 @@ export function Player(props: Props) {
 
     const onPointerUp = () => {
       isScrubbing = false;
+      isBrightDragging = false;
       isVolDragging = false;
     };
     const onPointerMove = (e: PointerEvent) => {
       if (isScrubbing) seekToClientX(e.clientX);
+      if (isBrightDragging) setBrightnessToClientY(e.clientY);
       if (isVolDragging) setVolToClientY(e.clientY);
     };
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
     window.addEventListener("pointermove", onPointerMove);
 
     const onExitCache = () => {
@@ -1507,12 +1664,11 @@ export function Player(props: Props) {
 
     onCleanup(() => {
       isClosing = true;
+      removeTvBack();
+      window.removeEventListener("msflix:hardware-back", onHardwareBack, true);
       triggerExitSaveAndFill(true);
       releaseIntroVideo();
       subsController?.abort();
-      // Queue the final R2 fill before releasing the lookup state. The old
-      // order aborted the fill and cleared its availability first, so leaving
-      // the player never persisted the segment being watched.
       onExitCache();
       cacheLookupAbort?.abort();
       cacheLookupAbort = undefined;
@@ -1522,11 +1678,14 @@ export function Player(props: Props) {
         hlsInstance = null;
       }
       window.clearTimeout(hideTimer);
+      window.clearTimeout(singleTapTimer);
       window.clearTimeout(endTransitionTimer);
+      clearPauseOverlayTimer();
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("webkitfullscreenchange", onFsChange);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("beforeunload", onExitCache);
       window.removeEventListener("pagehide", onExitCache);
@@ -1545,38 +1704,215 @@ export function Player(props: Props) {
     });
   });
 
-  const episodeBadge = () => props.subtitle || props.stream.title;
-  const qualityBadge = () => props.stream.quality || "Original";
+  // In TV mode, focus Play/Pause as soon as the center controls finish mounting after buffering.
+  createEffect(() => {
+    if (!tvMode() || buffering() || errorMsg() || props.switchingEpisode || locked() || openPopover() !== null) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body || !rootEl?.contains(active)) {
+        playPauseBtn?.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  const isSeries = createMemo(() => (props.episodes?.length ?? 0) > 0 || (props.seasons?.length ?? 0) > 0);
+  const currentEpisode = createMemo(() =>
+    (props.episodes ?? []).find((e) => e.episodeNumber === props.currentEpisodeNumber) ?? null,
+  );
+  const headerTitle = createMemo(() => {
+    const ep = currentEpisode();
+    if (isSeries() && ep?.name) return `"${ep.name}"`;
+    return props.title;
+  });
+  const bufferingSubLabel = createMemo(() => {
+    const ep = currentEpisode();
+    if (isSeries() && ep) {
+      const s = props.seasonNumber ?? ep.seasonNumber ?? 1;
+      return `T${s}:E${ep.episodeNumber} "${ep.name}"`;
+    }
+    return props.subtitle || "Filme Completo";
+  });
+  const pausedSeasonLabel = createMemo(() => {
+    if (!isSeries()) return "";
+    return `Temporada ${props.seasonNumber ?? currentEpisode()?.seasonNumber ?? 1}`;
+  });
+  const pausedEpLabel = createMemo(() => {
+    const ep = currentEpisode();
+    if (isSeries() && ep) return `Episódio ${ep.episodeNumber}: ${ep.name}`;
+    return "Filme Completo";
+  });
+  const pausedDescription = createMemo(() => currentEpisode()?.overview || props.description || "");
+  const effectiveVolume = () => (muted() ? 0 : volume());
   const animeAudioStreams = createMemo(() =>
     (props.streams || []).filter((stream) => stream.kind === "dub" || stream.kind === "sub"),
   );
 
+  const onStagePointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (locked()) return;
+    if (e.pointerType !== "touch") return;
+    if (!e.isPrimary || pinchStartDist > 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (isInsideEdgeGuard(e.clientX, e.clientY, rect.left, rect.top, rect.width, rect.height)) return;
+    activeTouch = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startBrightness: brightness(),
+      startVolume: effectiveVolume(),
+      kind: "pending",
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const onStagePointerMove = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (!activeTouch || activeTouch.pointerId !== e.pointerId) return;
+    if (pinchStartDist > 0) {
+      activeTouch = null;
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = e.clientX - activeTouch.startX;
+    const dy = e.clientY - activeTouch.startY;
+    if (activeTouch.kind === "pending") {
+      const nextKind = classifyPointerGesture({
+        dx,
+        dy,
+        startX: activeTouch.startX,
+        rectLeft: rect.left,
+        rectWidth: rect.width,
+      });
+      if (nextKind === "pending") return;
+      if (nextKind === "ignore") {
+        activeTouch = null;
+        return;
+      }
+      activeTouch.kind = nextKind;
+      window.clearTimeout(singleTapTimer);
+    }
+    if (activeTouch.kind === "brightness") {
+      const next = computeVerticalDragValue({
+        startValue: activeTouch.startBrightness,
+        deltaY: dy,
+        height: rect.height,
+        min: BRIGHTNESS_MIN,
+        max: BRIGHTNESS_MAX,
+      });
+      setBrightnessValue(next, true);
+    } else if (activeTouch.kind === "volume") {
+      const next = computeVerticalDragValue({
+        startValue: activeTouch.startVolume,
+        deltaY: dy,
+        height: rect.height,
+        min: 0,
+        max: 1,
+      });
+      setVolumeValue(next, true);
+    }
+  };
+
+  const onStagePointerEnd = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (!activeTouch || activeTouch.pointerId !== e.pointerId) return;
+    lastTouchEndAt = Date.now();
+    const finished = activeTouch;
+    activeTouch = null;
+    if (finished.kind === "brightness" || finished.kind === "volume") {
+      window.clearTimeout(touchHudTimer);
+      touchHudTimer = window.setTimeout(() => setTouchHud(null), 480);
+      return;
+    }
+    if (finished.kind !== "pending" || pinchStartDist > 0) return;
+
+    const now = Date.now();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const zone = zoneFromClientX(e.clientX, rect.left, rect.width);
+    if (
+      zone !== "center" &&
+      isDoubleTapMatch({
+        now,
+        lastTime: lastTap.time,
+        x: e.clientX,
+        lastX: lastTap.x,
+      })
+    ) {
+      window.clearTimeout(singleTapTimer);
+      lastTap = { time: 0, x: 0 };
+      seekBy(zone === "left" ? -SEEK_STEP_SECONDS : SEEK_STEP_SECONDS);
+      return;
+    }
+
+    lastTap = { time: now, x: e.clientX };
+    window.clearTimeout(singleTapTimer);
+    singleTapTimer = window.setTimeout(() => {
+      if (openPopover() !== null) {
+        closePanel();
+        return;
+      }
+      if (!controlsVisible()) {
+        setControlsVisible(true);
+        scheduleHide();
+      } else if (playing()) {
+        window.clearTimeout(hideTimer);
+        setControlsVisible(false);
+      } else {
+        setControlsVisible(true);
+      }
+    }, 240);
+  };
+
+  const onStageClick = (e: MouseEvent) => {
+    if (locked()) {
+      peekUnlock();
+      return;
+    }
+    if (openPopover() !== null) {
+      closePanel();
+      return;
+    }
+    if ((e as PointerEvent).pointerType === "touch" || Date.now() - lastTouchEndAt < 500) return;
+    if (!controlsVisible()) {
+      setControlsVisible(true);
+      scheduleHide();
+      return;
+    }
+    window.clearTimeout(singleTapTimer);
+    singleTapTimer = window.setTimeout(() => {
+      togglePlay();
+    }, 220);
+  };
+
+  const onStageDoubleClick = (e: MouseEvent & { currentTarget: HTMLDivElement }) => {
+    if (locked() || openPopover() !== null) return;
+    window.clearTimeout(singleTapTimer);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const zone = zoneFromClientX(e.clientX, rect.left, rect.width);
+    if (zone === "left") seekBy(-SEEK_STEP_SECONDS);
+    else if (zone === "right") seekBy(SEEK_STEP_SECONDS);
+    else void toggleFullscreen();
+  };
+
   return (
     <div
       ref={rootEl}
-      class="cinema-player"
-      classList={{ "cinema-player--v2": !tvMode(), "cinema-player--locked": locked(), "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
+      class="cinema-player cinema-player--v2"
+      classList={{
+        "cinema-player--locked": locked(),
+        "cinema-player--idle": !showChrome() && !pausedOverlayVisible() && !locked() && openPopover() === null,
+        "cinema-player--finishing": endTransition() === "film",
+        "is-touch-hud-left": touchHud()?.kind === "brightness",
+        "is-touch-hud-right": touchHud()?.kind === "volume",
+      }}
       role="region"
       aria-label={`Player: ${props.title}`}
-      onMouseMove={scheduleHide}
+      onMouseMove={() => {
+        if (!locked() && !pausedOverlayVisible()) scheduleHide();
+      }}
       data-lenis-prevent
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
-      onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
-        if ((e.target as HTMLElement).closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) return;
-        if (openPopover() !== null) {
-          setOpenPopover(null);
-          return;
-        }
-        if (touch || locked()) return;
-        if (!controlsVisible()) {
-          setControlsVisible(true);
-          scheduleHide();
-          return;
-        }
-        togglePlay();
-      }}
     >
       <style ref={cueStyleEl} />
       {/* Full-bleed Video Surface */}
@@ -1613,6 +1949,7 @@ export function Player(props: Props) {
             setPlaying(false);
             return;
           }
+          clearPauseOverlay();
           setPlaying(true);
         }}
         onPlaying={() => {
@@ -1630,6 +1967,7 @@ export function Player(props: Props) {
             setPlaying(false);
             return;
           }
+          clearPauseOverlay();
           setPlaying(true);
           setBuffering(false);
           setErrorMsg("");
@@ -1642,10 +1980,14 @@ export function Player(props: Props) {
           }
           if (!isClosing) {
             scheduleHide();
+            if (!isSourceResetting && !locked() && openPopover() === null && !errorMsg()) {
+              schedulePauseOverlay();
+            }
           }
         }}
         onEnded={() => {
           if (isSourceResetting || isClosing) return;
+          clearPauseOverlay();
           setPlaying(false);
           const stream = loadedStreamRef ?? props.stream;
           const unit = loadedUnit ?? currentUnitIdentity();
@@ -1679,7 +2021,7 @@ export function Player(props: Props) {
             updateBuffer();
             const d = maxDuration();
             const remaining = d > 0 ? d - video.currentTime : Infinity;
-            setEndingSoon(remaining > 0.5 && remaining <= 10);
+            setEndingSoon(d > 20 && remaining > 0.5 && remaining <= 10);
             if (Date.now() - lastSaveAt > 5000) {
               saveLocalPosition();
             }
@@ -1734,7 +2076,7 @@ export function Player(props: Props) {
         </For>
       </video>
 
-      {/* Cinema Scrims */}
+      {/* Brand Intro */}
       <Show when={showIntroOverlay()}>
         <div class="player-intro" role="presentation" aria-label="Introdução MSFLIX">
           <Show when={isIntroActive()}>
@@ -1770,11 +2112,26 @@ export function Player(props: Props) {
         </div>
       </Show>
 
+      {/* Brightness Dim Overlay */}
       <div class="pv-dim" style={{ opacity: 1 - brightness() }} aria-hidden="true" />
+
+      {/* Gesture & Pointer Hit Surface */}
+      <div
+        class="pv-stage-hit"
+        onPointerDown={onStagePointerDown}
+        onPointerMove={onStagePointerMove}
+        onPointerUp={onStagePointerEnd}
+        onPointerCancel={onStagePointerEnd}
+        onClick={onStageClick}
+        onDblClick={onStageDoubleClick}
+      />
+
+      {/* Directional Top & Bottom Scrims */}
       <div class="cinema-player__scrim-top" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
       <div class="cinema-player__scrim-bottom" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
 
-      <Show when={endingSoon() && !endTransition()}>
+      {/* Ending Soon / Finish Transitions */}
+      <Show when={endingSoon() && !endTransition() && !locked() && !pausedOverlayVisible() && openPopover() === null && !errorMsg()}>
         <div class="playback-ending-soon" role="status" aria-live="polite">
           <span class="playback-ending-soon__dot" aria-hidden="true" />
           <span>{hasEpisodeFlow() ? "Próximo episódio em breve" : "O filme está terminando"}</span>
@@ -1804,58 +2161,174 @@ export function Player(props: Props) {
         </div>
       </Show>
 
-      {/* Top Bar */}
-      <header class="player-top" classList={{ "is-hidden": !showChrome() }}>
-        <div class="player-top__left">
-          <button
-            type="button"
-            class="btn btn--secondary btn--sm nav-item focusable"
-            onClick={(e) => {
-              e.stopPropagation();
-              console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] voltar clicked");
-              props.onClose();
+      {/* Action Feedback Pills (-10s / +10s / Play / Pause) */}
+      <Show when={actionFeedback()} keyed>
+        {(fb) => (
+          <div
+            class="pv-seek-feedback"
+            classList={{
+              "is-left": fb.kind === "rewind",
+              "is-right": fb.kind === "forward",
+              "is-center": fb.kind === "play" || fb.kind === "pause",
+            }}
+            aria-hidden="true"
+            onAnimationEnd={() => {
+              if (actionFeedback()?.id === fb.id) setActionFeedback(null);
             }}
           >
-            <ArrowBackIcon size={18} />
-            <span>VOLTAR</span>
-          </button>
+            <Show when={fb.kind === "rewind"}>
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8zm-1.1 11h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z" />
+              </svg>
+              <span>-10s</span>
+            </Show>
+            <Show when={fb.kind === "forward"}>
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2zm-7.1 3h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z" />
+              </svg>
+              <span>+10s</span>
+            </Show>
+            <Show when={fb.kind === "play"}>
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            </Show>
+            <Show when={fb.kind === "pause"}>
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+              </svg>
+            </Show>
+          </div>
+        )}
+      </Show>
 
-          <Show when={props.onGoHome}>
+      {/* Touch Vertical Drag HUD (Brightness / Volume) */}
+      <Show when={touchHud()}>
+        {(hud) => (
+          <div
+            class="pv-gesture-hud"
+            classList={{ "is-left": hud().kind === "brightness", "is-right": hud().kind === "volume" }}
+            role="status"
+            aria-live="polite"
+          >
+            <Show
+              when={hud().kind === "brightness"}
+              fallback={
+                <Show
+                  when={hud().percent > 0}
+                  fallback={
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z" />
+                    </svg>
+                  }
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                  </svg>
+                </Show>
+              }
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6.76 4.84 4.96 3.05 3.55 4.46l1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7 1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91 1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z" />
+              </svg>
+            </Show>
+            <div class="pv-gesture-hud__track">
+              <div class="pv-gesture-hud__fill" style={{ height: `${hud().percent}%` }} />
+            </div>
+            <span class="pv-gesture-hud__val">{hud().percent}%</span>
+          </div>
+        )}
+      </Show>
+
+      {/* Top Player Header */}
+      <header class="pv-top" classList={{ "is-hidden": !showChrome() }}>
+        <div class="pv-top__brand">
+          <Show
+            when={props.onGoHome}
+            fallback={<img src="/icon.svg" alt="SAMFLIX" class="pv-brand-logo" />}
+          >
             <button
               type="button"
-              class="brand-btn player-top__logo nav-item focusable"
+              class="pv-brand-btn"
               aria-label="Ir para início"
               onClick={() => props.onGoHome?.()}
             >
-              <img src="/logo.svg" alt="MSflix" class="brand-logo" width="500" height="199" />
+              <img src="/icon.svg" alt="SAMFLIX" class="pv-brand-logo" />
             </button>
           </Show>
+          <span class="pv-top__title">{headerTitle()}</span>
         </div>
 
-        <strong class="pv-title">{props.title}</strong>
-        <div class="player-top__badges">
-          <span class="player-badge">{episodeBadge()}</span>
-          <Show when={!props.isAnime}>
-            <span class="player-badge player-badge--mono">{qualityBadge()}</span>
-          </Show>
+        <div class="pv-top__actions">
           <Show when={!tvMode()}>
-            <button type="button" class="pv-icon" aria-label="Bloquear tela" onClick={() => { setOpenPopover(null); setLocked(true); peekUnlock(); }}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 018 0v4" /></svg>
-            </button>
-            <button type="button" class="pv-icon" aria-label="Tela cheia" onClick={() => void toggleFullscreen()}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>
-            </button>
-            <button type="button" class="pv-icon" aria-label="Fechar player" onClick={() => props.onClose()}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            <button
+              type="button"
+              class="pv-icon-btn"
+              aria-label={coverMode() ? "Ajustar vídeo à tela" : "Preencher tela"}
+              aria-pressed={coverMode()}
+              onClick={() => setCoverMode((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z" />
+              </svg>
             </button>
           </Show>
+
+          <button
+            type="button"
+            class="pv-icon-btn"
+            aria-label="Bloquear tela"
+            onClick={() => {
+              clearPauseOverlay();
+              setOpenPopover(null);
+              setLocked(true);
+              peekUnlock();
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z" />
+            </svg>
+          </button>
+
+          <Show when={!tvMode()}>
+            <button
+              type="button"
+              class="pv-icon-btn"
+              aria-label={fullscreen() ? "Sair da tela cheia" : "Tela cheia"}
+              onClick={() => void toggleFullscreen()}
+            >
+              <Show
+                when={fullscreen()}
+                fallback={
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" />
+                  </svg>
+                }
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
+                </svg>
+              </Show>
+            </button>
+          </Show>
+
+          <button
+            type="button"
+            class="pv-icon-btn"
+            aria-label="Fechar player"
+            onClick={() => props.onClose()}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+          </button>
         </div>
       </header>
 
-      {/* Center Stage: Minimal Spinner (no box/text) or Error or Play/Pause */}
-      <div class="cinema-player__center">
+      {/* Center Controls + Brightness & Volume Sliders */}
+      <main class="pv-center-row" classList={{ "is-hidden": !showChrome() }}>
         <Show when={errorMsg()}>
-          <div class="player-error" role="alert">
+          <div class="pv-error" role="alert">
             <p>{errorMsg()}</p>
             <button
               type="button"
@@ -1868,36 +2341,170 @@ export function Player(props: Props) {
           </div>
         </Show>
 
-        <Show when={!errorMsg() && (buffering() || props.switchingEpisode)}>
-          <SnowflakeLoader label={props.switchingEpisode ? "Carregando episódio" : "Carregando vídeo"} />
-        </Show>
-
         <Show when={!errorMsg() && !buffering() && !props.switchingEpisode}>
-          <div class="pv-center">
-            <Show when={!tvMode()}>
-              <button type="button" class="pv-skip" classList={{ "is-hidden": !showChrome() }} aria-label="Voltar 10 segundos" onClick={() => { seekBy(-10); scheduleHide(); }}><svg viewBox="0 0 24 24" aria-hidden="true"><g><path d="M12 4a9 9 0 11-8.5 6" /><path d="M13 1l-3 3 3 3" /></g><text x="12" y="16.3">10</text></svg></button>
-            </Show>
-          <button
-            type="button"
-            class="center-play nav-item focusable"
-            classList={{ "is-hidden": !showChrome() }}
-            aria-label={playing() ? "Pausar reprodução" : "Continuar reprodução"}
-            onClick={(e) => {
-              e.stopPropagation();
-              togglePlay();
-            }}
-          >
-            <Show when={playing()} fallback={<PlayIcon size={40} />}>
-              <PauseIcon size={40} />
-            </Show>
-          </button>
-            <Show when={!tvMode()}>
-              <button type="button" class="pv-skip" classList={{ "is-hidden": !showChrome() }} aria-label="Avançar 10 segundos" onClick={() => { seekBy(10); scheduleHide(); }}><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(-1 0 0 1 24 0)"><path d="M12 4a9 9 0 11-8.5 6" /><path d="M13 1l-3 3 3 3" /></g><text x="12" y="16.3">10</text></svg></button>
-            </Show>
+          {/* Vertical Brightness Slider */}
+          <div class="pv-side-slider">
+            <span class="pv-side-slider__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M6.76 4.84 4.96 3.05 3.55 4.46l1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7 1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91 1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z" />
+              </svg>
+            </span>
+            <div
+              ref={brightTrackEl}
+              role="slider"
+              tabindex={tvMode() ? -1 : 0}
+              class="pv-side-track"
+              aria-label="Brilho da tela"
+              aria-orientation="vertical"
+              aria-valuemin={Math.round(BRIGHTNESS_MIN * 100)}
+              aria-valuemax={Math.round(BRIGHTNESS_MAX * 100)}
+              aria-valuenow={Math.round(brightness() * 100)}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                isBrightDragging = true;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                setBrightnessToClientY(e.clientY);
+              }}
+              onKeyDown={(e) => {
+                let next = brightness();
+                if (e.key === "ArrowUp" || e.key === "ArrowRight") next += 0.08;
+                else if (e.key === "ArrowDown" || e.key === "ArrowLeft") next -= 0.08;
+                else if (e.key === "Home") next = BRIGHTNESS_MIN;
+                else if (e.key === "End") next = BRIGHTNESS_MAX;
+                else return;
+                e.preventDefault();
+                e.stopPropagation();
+                setBrightnessValue(next);
+              }}
+            >
+              <div class="pv-side-track__fill" style={{ height: `${brightnessPercent(brightness())}%` }} />
+            </div>
+          </div>
+
+          {/* Rewind 10s / Play-Pause / Forward 10s */}
+          <div class="pv-transport">
+            <button
+              type="button"
+              class="pv-skip-btn"
+              aria-label="Voltar 10 segundos"
+              onClick={() => seekBy(-SEEK_STEP_SECONDS)}
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8zm-1.1 11h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z" />
+              </svg>
+            </button>
+
+            <button
+              ref={playPauseBtn}
+              type="button"
+              class="pv-play-btn"
+              data-tv-autofocus
+              aria-label={playing() ? "Pausar" : "Reproduzir"}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlay();
+              }}
+            >
+              <Show
+                when={playing()}
+                fallback={
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                }
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+                </svg>
+              </Show>
+            </button>
+
+            <button
+              type="button"
+              class="pv-skip-btn"
+              aria-label="Avançar 10 segundos"
+              onClick={() => seekBy(SEEK_STEP_SECONDS)}
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2zm-7.1 3h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Vertical Volume Slider */}
+          <div class="pv-side-slider">
+            <button
+              type="button"
+              class="pv-side-slider__icon"
+              aria-label={muted() || volume() === 0 ? "Restaurar áudio" : "Silenciar áudio"}
+              aria-pressed={muted() || volume() === 0}
+              onClick={toggleMute}
+            >
+              <Show
+                when={!muted() && volume() > 0}
+                fallback={
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z" />
+                  </svg>
+                }
+              >
+                <Show
+                  when={volume() >= 0.5}
+                  fallback={
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M18.5 12A4.5 4.5 0 0 0 16 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z" />
+                    </svg>
+                  }
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                  </svg>
+                </Show>
+              </Show>
+            </button>
+            <div
+              ref={volTrackEl}
+              role="slider"
+              tabindex={tvMode() ? -1 : 0}
+              class="pv-side-track"
+              aria-label="Volume do áudio"
+              aria-orientation="vertical"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={volumePercent(volume(), muted())}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                isVolDragging = true;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                setVolToClientY(e.clientY);
+              }}
+              onKeyDown={(e) => {
+                let next = effectiveVolume();
+                if (e.key === "ArrowUp" || e.key === "ArrowRight") next += VOLUME_STEP;
+                else if (e.key === "ArrowDown" || e.key === "ArrowLeft") next -= VOLUME_STEP;
+                else if (e.key === "Home") next = 0;
+                else if (e.key === "End") next = 1;
+                else return;
+                e.preventDefault();
+                e.stopPropagation();
+                setVolumeValue(next);
+              }}
+            >
+              <div class="pv-side-track__fill" style={{ height: `${volumePercent(volume(), muted())}%` }} />
+            </div>
           </div>
         </Show>
-      </div>
+      </main>
 
+      {/* Skip Opening (Anime) */}
       <Show when={showSkipOp()}>
         <button
           type="button"
@@ -1912,80 +2519,15 @@ export function Player(props: Props) {
         </button>
       </Show>
 
-      <Show when={!tvMode() && showChrome()}>
-        <div class="pv-bright" role="slider" tabindex="0" aria-label="Brilho do vídeo" aria-orientation="vertical"
-          aria-valuemin="30" aria-valuemax="100" aria-valuenow={Math.round(brightness() * 100)}
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); dragBrightness(e); }}
-          onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dragBrightness(e); }}
-          onKeyDown={(e) => {
-            const step = e.key === "ArrowUp" ? 0.1 : e.key === "ArrowDown" ? -0.1 : 0;
-            if (!step) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setBrightness(Math.min(1, Math.max(0.3, brightness() + step)));
-          }}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" /></svg>
-          <span><i style={{ height: `${((brightness() - 0.3) / 0.7) * 100}%` }} /></span>
-        </div>
-      </Show>
-      <Show when={locked()}>
-        <div class="pv-lock" onClick={(e) => { e.stopPropagation(); peekUnlock(); }}>
-          <Show when={unlockVisible()}>
-            <button type="button" onClick={(e) => { e.stopPropagation(); setLocked(false); scheduleHide(); }}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 017.5-2" /></svg>
-              Destravar
-            </button>
-          </Show>
-        </div>
-      </Show>
-      <Show when={flash()} keyed>
-        {(f) => (
-          <div class="pv-flash" classList={{ "is-right": f.delta > 0 }} aria-hidden="true" onAnimationEnd={() => setFlash(null)}>
-            {f.delta > 0 ? "+" : "−"}{Math.abs(f.delta)}s
-          </div>
-        )}
-      </Show>
-      <Show when={!tvMode() && panelKind()} keyed>
-        {(kind) => (
-          <PlayerPanel
-            kind={kind}
-            onClose={() => setOpenPopover(null)}
-            seasons={props.seasons ?? []}
-            season={props.seasonNumber ?? 1}
-            episode={props.currentEpisodeNumber}
-            episodes={props.episodes ?? []}
-            loadEpisodes={props.loadEpisodes}
-            onEpisode={(ep) => { setOpenPopover(null); requestEpisodeSwitch(ep); }}
-            poster={props.posterUrl}
-            subs={[
-              { label: "Desativadas", active: subIndex() === -1, pick: () => selectSubtitle(-1) },
-              ...subtitleItems().map((item, i) => ({ label: item.label, active: subIndex() === i, pick: () => selectSubtitle(i) })),
-            ]}
-            subsNote={wyzieStatus() || "Nenhuma legenda disponível"}
-            audios={animeAudioStreams().length
-              ? animeAudioStreams().map((st) => ({ label: st.kind === "dub" ? "Dublado PT-BR" : "Legendado Original", active: st.file_name === props.stream.file_name, pick: () => { setOpenPopover(null); props.onSelectStream?.(st); } }))
-              : audioTracksList().map((name, i) => ({ label: name, active: audioIndex() === i, pick: () => selectAudio(i) }))}
-            speeds={SPEEDS.map((rate) => ({ label: rate === 1 ? "1x Normal" : `${rate}x`, active: speed() === rate, pick: () => applySpeed(rate) }))}
-            sources={(props.streams ?? []).map((st) => ({ label: st.quality || "Original", hint: st.file_name, active: st.file_name === props.stream.file_name, pick: () => { setOpenPopover(null); props.onSelectStream?.(st); } }))}
-            look={subStyle()}
-            colors={SUB_COLORS}
-            onLook={(look) => setSubStyle({ ...subStyle(), ...look } as SubtitleStyle)}
-            onResetLook={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
-          />
-        )}
-      </Show>
-
-      {/* Bottom Controls Dock */}
-      <footer class="player-bar" classList={{ "is-hidden": !showChrome() }}>
-        {/* Scrubber Row */}
-        <div class="player-scrubber-row">
-          <span class="player-time">{formatTime(current())}</span>
+      {/* Bottom Progress Scrubber & Action Bar */}
+      <footer class="pv-bottom" classList={{ "is-hidden": !showChrome() }}>
+        <div class="pv-scrubber-row">
+          <span class="pv-time">{formatTime(current())}</span>
           <div
             ref={trackEl}
             role="slider"
             tabindex="0"
-            class="player-track nav-item focusable"
+            class="player-track"
             aria-label="Progresso da reprodução"
             aria-valuemin={0}
             aria-valuemax={100}
@@ -1993,467 +2535,264 @@ export function Player(props: Props) {
             onPointerDown={(e) => {
               e.stopPropagation();
               isScrubbing = true;
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
               seekToClientX(e.clientX);
             }}
           >
             <div class="player-track__bg">
-              <div
-                class="player-track__buffer"
-                style={{ transform: `scaleX(${buffered()})` }}
-              />
-              <div
-                class="player-track__fill"
-                style={{ transform: `scaleX(${progressRatio()})` }}
-              />
+              <div class="player-track__buffer" style={{ transform: `scaleX(${buffered()})` }} />
+              <div class="player-track__fill" style={{ transform: `scaleX(${progressRatio()})` }} />
             </div>
             <span
               class="player-track__thumb"
-              style={{ transform: `translate(-50%, -50%)`, left: `${progressRatio() * 100}%` }}
+              style={{ left: `${progressRatio() * 100}%` }}
               aria-hidden="true"
             />
           </div>
-          <span class="player-time player-time--end">{formatTime(duration())}</span>
+          <span class="pv-time pv-time--end">{formatTime(duration())}</span>
         </div>
 
-        {/* Controls Row */}
-        <div class="player-controls-row">
-          {/* Left */}
-          <div class="player-controls-group">
-            <button
-              ref={barPlayBtn}
-              type="button"
-              class="player-ctrl player-ctrl--primary nav-item focusable"
-              aria-label={playing() ? "Pausar" : "Reproduzir"}
-              onClick={(e) => {
-                e.stopPropagation();
-                togglePlay();
-              }}
-            >
-              <Show when={playing()} fallback={<PlayIcon size={22} />}>
-                <PauseIcon size={22} />
-              </Show>
-            </button>
+        <div class="pv-bottom-actions" data-tv-row>
+          <button
+            type="button"
+            class="pv-action-btn"
+            aria-label={`Velocidade de reprodução (${speed()}x)`}
+            aria-expanded={openPopover() === "speed"}
+            onClick={() => togglePopover("speed")}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="m20.38 8.57-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z" />
+            </svg>
+            <span>Velocidade ({speed()}x)</span>
+          </button>
 
+          <Show when={(props.episodes || []).length > 0}>
             <button
               type="button"
-              class="player-ctrl nav-item focusable"
-              aria-label="Voltar 10 segundos"
-              onClick={() => seekBy(-10)}
+              class="pv-action-btn"
+              aria-expanded={openPopover() === "episodes"}
+              onClick={() => togglePopover("episodes")}
             >
-              <Replay10Icon size={24} />
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z" />
+              </svg>
+              <span>Episódios</span>
             </button>
+          </Show>
 
+          <button
+            type="button"
+            class="pv-action-btn"
+            aria-expanded={openPopover() === "subtitles"}
+            onClick={() => {
+              syncTracks();
+              togglePopover("subtitles");
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z" />
+            </svg>
+            <span>Áudio e legendas</span>
+          </button>
+
+          <Show when={!props.isAnime && (props.streams || []).length > 1}>
             <button
               type="button"
-              class="player-ctrl nav-item focusable"
-              aria-label="Avançar 10 segundos"
-              onClick={() => seekBy(10)}
+              class="pv-action-btn"
+              aria-expanded={openPopover() === "quality"}
+              onClick={() => togglePopover("quality")}
             >
-              <Forward10Icon size={24} />
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M11.99 18.54 4.62 12.81 3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z" />
+              </svg>
+              <span>Fontes</span>
             </button>
+          </Show>
 
-            <div class="player-popover-wrap">
+          <Show when={nextEpisode()}>
+            {(next) => (
               <button
                 type="button"
-                class="player-ctrl nav-item focusable"
-                aria-label="Volume"
-                aria-expanded={openPopover() === "volume"}
-                onClick={() => togglePopover("volume")}
-              >
-                <Show when={!muted() && volume() > 0} fallback={<VolumeOffIcon size={22} />}>
-                  <VolumeUpIcon size={22} />
-                </Show>
-              </button>
-
-              <Show when={openPopover() === "volume"}>
-                <div class="player-popover player-popover--volume" role="dialog" aria-label="Volume">
-                  <div
-                    ref={volTrackEl}
-                    class="volume-track"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      isVolDragging = true;
-                      setVolToClientY(e.clientY);
-                    }}
-                  >
-                    <div
-                      class="volume-track__fill"
-                      style={{ transform: `scaleY(${muted() ? 0 : volume()})` }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    class="player-ctrl player-ctrl--sm nav-item focusable"
-                    aria-label={muted() ? "Ativar áudio" : "Silenciar"}
-                    onClick={toggleMute}
-                  >
-                    <Show when={muted()} fallback={<VolumeUpIcon size={18} />}>
-                      <VolumeOffIcon size={18} />
-                    </Show>
-                  </button>
-                </div>
-              </Show>
-            </div>
-          </div>
-
-          {/* Center Title */}
-          <div class="player-now-playing">
-            <span class="player-now-playing__title">{props.title}</span>
-          </div>
-
-          {/* Right */}
-          <div class="player-controls-group">
-            <Show when={nextEpisode()}>
-              {(next) => (
-                <div class="player-popover-wrap">
-                  <button
-                    type="button"
-                    class="player-ctrl nav-item focusable"
-                    data-label="Próximo ep."
-                    aria-label="Próximo episódio"
-                    aria-expanded={openPopover() === "next"}
-                    onClick={() => { setOpenPopover(null); requestEpisodeSwitch(next()); }}
-                  >
-                    <SkipNextIcon size={24} />
-                  </button>
-
-                  
-                </div>
-              )}
-            </Show>
-
-            <Show when={(props.episodes || []).length > 0}>
-              <div class="player-popover-wrap">
-                <button
-                  type="button"
-                  class="player-ctrl nav-item focusable"
-                  data-label="Episódios"
-                  aria-label="Lista de episódios"
-                  aria-expanded={openPopover() === "episodes"}
-                  onClick={() => togglePopover("episodes")}
-                >
-                  <EpisodesIcon size={22} />
-                </button>
-
-                <Show when={openPopover() === "episodes"}>
-                  <div class="player-popover player-popover--wide" role="dialog" aria-label="Lista de episódios">
-                    <span class="player-popover__title">{props.title}</span>
-                    <div class="player-popover__list">
-                      <For each={props.episodes}>
-                        {(ep) => (
-                          <button
-                            type="button"
-                            class="popover-item nav-item focusable"
-                            classList={{ "is-active": ep.episodeNumber === props.currentEpisodeNumber }}
-                            onClick={() => {
-                              setOpenPopover(null);
-                              requestEpisodeSwitch(ep);
-                            }}
-                          >
-                            <span>{ep.episodeNumber} - {ep.name}</span>
-                            <Show when={ep.runtimeMinutes}>
-                              <span class="mono-badge">{ep.runtimeMinutes}m</span>
-                            </Show>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-
-            <Show when={!props.isAnime && (props.streams || []).length > 1}>
-              <div class="player-popover-wrap">
-                <button
-                  type="button"
-                  class="player-ctrl nav-item focusable"
-                  data-label="Fontes"
-                  aria-label="Selecionar fonte do arquivo"
-                  aria-expanded={openPopover() === "quality"}
-                  onClick={() => togglePopover("quality")}
-                >
-                  <LayersIcon size={21} />
-                </button>
-
-                <Show when={openPopover() === "quality"}>
-                  <div class="player-popover player-popover--wide" role="dialog" aria-label="Fontes disponíveis">
-                    <span class="player-popover__title">Qualidade / Fonte</span>
-                    <div class="player-popover__list">
-                      <For each={props.streams}>
-                        {(s) => (
-                          <button
-                            type="button"
-                            class="popover-item nav-item focusable"
-                            classList={{ "is-active": s.file_name === props.stream.file_name }}
-                            onClick={() => {
-                              setOpenPopover(null);
-                              props.onSelectStream?.(s);
-                            }}
-                          >
-                            <span>{s.quality || "Original"}</span>
-                            <span class="mono-badge">{bytes(s.size_bytes)}</span>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-
-            <div class="player-popover-wrap">
-              <button
-                type="button"
-                class="player-ctrl nav-item focusable"
-                data-label="Áudio e legendas"
-                aria-label="Áudio e legendas"
-                aria-expanded={openPopover() === "subtitles"}
+                class="pv-action-btn"
                 onClick={() => {
-                  syncTracks();
-                  togglePopover("subtitles");
+                  setOpenPopover(null);
+                  requestEpisodeSwitch(next());
                 }}
               >
-                <SubtitlesIcon size={22} />
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z" />
+                </svg>
+                <span>Próximo ep.</span>
               </button>
-
-              <Show when={openPopover() === "subtitles"}>
-                <div class="player-popover player-popover--two-col player-popover--subs" role="dialog" aria-label="Áudio e legendas">
-                  <div class="player-popover__col">
-                    <span class="player-popover__title">Áudio</span>
-                    <Show
-                      when={animeAudioStreams().length > 0}
-                      fallback={
-                        <Show
-                          when={audioTracksList().length > 0}
-                          fallback={<span class="popover-note">Faixa original do arquivo</span>}
-                        >
-                          <For each={audioTracksList()}>
-                            {(name, idx) => (
-                              <button
-                                type="button"
-                                class="popover-item nav-item focusable"
-                                classList={{ "is-active": audioIndex() === idx() }}
-                                onClick={() => selectAudio(idx())}
-                              >
-                                <span>{name}</span>
-                              </button>
-                            )}
-                          </For>
-                        </Show>
-                      }
-                    >
-                      <For each={animeAudioStreams()}>
-                        {(stream) => (
-                          <button
-                            type="button"
-                            class="popover-item nav-item focusable"
-                            classList={{ "is-active": stream.file_name === props.stream.file_name }}
-                            onClick={() => {
-                              setOpenPopover(null);
-                              props.onSelectStream?.(stream);
-                            }}
-                          >
-                            <span>{stream.kind === "dub" ? "Dublado PT-BR" : "Legendado Original"}</span>
-                          </button>
-                        )}
-                      </For>
-                    </Show>
-                  </div>
-                  <div class="player-popover__col">
-                    <span class="player-popover__title">Legendas</span>
-                    <Show
-                      when={subtitleItems().length > 0}
-                      fallback={<span class="popover-note">{wyzieStatus() || "Nenhuma legenda disponível"}</span>}
-                    >
-                      <div class="player-popover__list player-popover__list--subs">
-                        <For each={subtitleItems()}>
-                          {(item, idx) => (
-                            <button
-                              type="button"
-                              class="popover-item nav-item focusable"
-                              classList={{ "is-active": subIndex() === idx() }}
-                              onClick={() => selectSubtitle(idx())}
-                            >
-                              <span>{item.label}</span>
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                      <button
-                        type="button"
-                        class="popover-item nav-item focusable"
-                        classList={{ "is-active": subIndex() === -1 }}
-                        onClick={() => selectSubtitle(-1)}
-                      >
-                        <span>Desativadas</span>
-                      </button>
-                    </Show>
-                  </div>
-                  <button
-                    type="button"
-                    class="popover-item subtitle-config__toggle nav-item focusable"
-                    aria-expanded={subConfigOpen()}
-                    onClick={() => setSubConfigOpen((v) => !v)}
-                  >
-                    <span>Configurar legendas</span>
-                    <span>{subConfigOpen() ? "▲" : "▼"}</span>
-                  </button>
-                  <Show when={subConfigOpen()}>
-                    <div class="subtitle-config">
-                      <div class="subtitle-config__row">
-                        <span class="subtitle-config__label">Tamanho</span>
-                        <div class="subtitle-config__options">
-                          <For each={[{ value: 85, label: "Pequena" }, { value: 100, label: "Média" }, { value: 130, label: "Grande" }]}>
-                            {(opt) => (
-                              <button
-                                type="button"
-                                class="subtitle-config__btn nav-item focusable"
-                                classList={{ "is-active": subStyle().size === opt.value }}
-                                onClick={() => setSubStyle({ ...subStyle(), size: opt.value })}
-                              >
-                                {opt.label}
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                      <div class="subtitle-config__row">
-                        <span class="subtitle-config__label">Altura</span>
-                        <div class="subtitle-config__slider-wrap">
-                          <input
-                            type="range"
-                            class="subtitle-config__slider"
-                            min="0"
-                            max="120"
-                            step="4"
-                            value={subStyle().height}
-                            aria-label="Altura das legendas"
-                            onInput={(e) => setSubStyle({ ...subStyle(), height: Number(e.currentTarget.value) })}
-                          />
-                          <span class="subtitle-config__value">{subStyle().height}px</span>
-                        </div>
-                      </div>
-                      <div class="subtitle-config__row">
-                        <span class="subtitle-config__label">Cor</span>
-                        <div class="subtitle-config__options">
-                          <For each={SUB_COLORS}>
-                            {(c) => (
-                              <button
-                                type="button"
-                                class="subtitle-config__btn subtitle-config__color nav-item focusable"
-                                classList={{ "is-active": subStyle().color.toLowerCase() === c.value }}
-                                title={c.name}
-                                aria-label={c.name}
-                                onClick={() => setSubStyle({ ...subStyle(), color: c.value })}
-                              >
-                                <span class="subtitle-config__swatch" style={{ background: c.value }} />
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                      <div class="subtitle-config__row">
-                        <span class="subtitle-config__label">Fundo</span>
-                        <div class="subtitle-config__options">
-                          <For
-                            each={[
-                              { value: "transparent" as const, label: "Sem fundo" },
-                              { value: "rgba(0, 0, 0, 0.55)" as const, label: "Escuro" },
-                              { value: "rgba(0, 0, 0, 0.9)" as const, label: "Preto" },
-                            ]}
-                          >
-                            {(opt) => (
-                              <button
-                                type="button"
-                                class="subtitle-config__btn nav-item focusable"
-                                classList={{ "is-active": subStyle().background === opt.value }}
-                                onClick={() => setSubStyle({ ...subStyle(), background: opt.value })}
-                              >
-                                {opt.label}
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                      <div class="subtitle-config__row">
-                        <span class="subtitle-config__label">Contorno</span>
-                        <div class="subtitle-config__options">
-                          <button
-                            type="button"
-                            class="subtitle-config__btn nav-item focusable"
-                            classList={{ "is-active": subStyle().shadow }}
-                            onClick={() => setSubStyle({ ...subStyle(), shadow: !subStyle().shadow })}
-                          >
-                            {subStyle().shadow ? "Ativado" : "Desativado"}
-                          </button>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        class="subtitle-config__reset"
-                        onClick={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
-                      >
-                        Restaurar padrão
-                      </button>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-
-            <div class="player-popover-wrap">
-              <button
-                type="button"
-                class="player-ctrl nav-item focusable"
-                data-label="Velocidade"
-                aria-label="Velocidade de reprodução"
-                aria-expanded={openPopover() === "speed"}
-                onClick={() => togglePopover("speed")}
-              >
-                <SpeedIcon size={22} />
-              </button>
-
-              <Show when={openPopover() === "speed"}>
-                <div class="player-popover pv-speed" role="dialog" aria-label="Velocidade de reprodução">
-                  <span class="player-popover__title">Velocidade</span>
-                  <div class="pv-stops">
-                    <For each={SPEEDS}>
-                      {(rate) => (
-                        <button type="button" class="nav-item focusable" aria-pressed={speed() === rate} onClick={() => applySpeed(rate)}>
-                          <i />
-                          {rate === 1 ? "1x Normal" : `${rate}x`}
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-            </div>
-
-            <button
-              type="button"
-              class="player-ctrl nav-item focusable"
-              aria-label={coverMode() ? "Ajustar vídeo à tela" : "Cortar vídeo para tela cheia"}
-              aria-pressed={coverMode()}
-              onClick={() => setCoverMode((v) => !v)}
-            >
-              <AspectRatioIcon size={22} />
-            </button>
-
-            <button
-              type="button"
-              class="player-ctrl nav-item focusable"
-              aria-label={fullscreen() ? "Sair da tela cheia" : "Tela cheia"}
-              onClick={toggleFullscreen}
-            >
-              <Show when={fullscreen()} fallback={<FullscreenIcon size={22} />}>
-                <FullscreenExitIcon size={22} />
-              </Show>
-            </button>
-          </div>
+            )}
+          </Show>
         </div>
       </footer>
+
+      {/* Buffering / Loading Overlay */}
+      <Show when={!errorMsg() && (buffering() || props.switchingEpisode) && !showIntroOverlay()}>
+        <div class="pv-buffering" role="status" aria-live="polite" aria-label="Carregando reprodução">
+          <div class="pv-buffering__meta">
+            <span class="pv-buffering__series">{props.title}</span>
+            <span class="pv-buffering__title">{bufferingSubLabel()}</span>
+          </div>
+          <div class="pv-buffering__spinner-wrap">
+            <svg class="pv-spinner" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <circle cx="24" cy="24" r="20" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="90 150" />
+            </svg>
+          </div>
+          <div aria-hidden="true" />
+        </div>
+      </Show>
+
+      {/* Paused Idle Overlay (5s after pause) */}
+      <Show when={pausedOverlayVisible() && !locked() && openPopover() === null && !errorMsg()}>
+        <div
+          class="pv-paused"
+          role="dialog"
+          aria-label="Reprodução pausada"
+          onClick={() => {
+            clearPauseOverlay();
+            scheduleHide();
+            if (!playing()) schedulePauseOverlay();
+          }}
+        >
+          <div class="pv-paused__meta">
+            <span>Você está assistindo</span>
+            <span>Pausado</span>
+          </div>
+          <h2 class="pv-paused__title">{props.title}</h2>
+          <Show when={pausedSeasonLabel()}>
+            <span class="pv-paused__season">{pausedSeasonLabel()}</span>
+          </Show>
+          <div class="pv-paused__ep-block">
+            <span class="pv-paused__ep-title">{pausedEpLabel()}</span>
+            <Show when={pausedDescription()}>
+              <p class="pv-paused__desc">{pausedDescription()}</p>
+            </Show>
+            <span class="pv-paused__resume-hint">
+              {tvMode() ? "Pressione OK ou Play para continuar" : "Toque ou clique para continuar"}
+            </span>
+          </div>
+        </div>
+      </Show>
+
+      {/* Screen Locked Overlay */}
+      <Show when={locked()}>
+        <div
+          class="pv-lock"
+          role="dialog"
+          aria-label="Tela bloqueada"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (unlockVisible()) {
+              window.clearTimeout(unlockTimer);
+              setUnlockVisible(false);
+            } else {
+              peekUnlock();
+            }
+          }}
+        >
+          <Show when={unlockVisible()}>
+            <div class="pv-lock__prompt">
+              <button
+                type="button"
+                class="pv-lock__btn"
+                data-tv-autofocus
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.clearTimeout(unlockTimer);
+                  setLocked(false);
+                  setUnlockVisible(false);
+                  scheduleHide();
+                  if (!playing()) schedulePauseOverlay();
+                  queueMicrotask(() => playPauseBtn?.focus({ preventScroll: true }));
+                }}
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z" />
+                </svg>
+                <span>Desbloquear tela?</span>
+              </button>
+              <span class="pv-lock__title">Tela bloqueada</span>
+              <span class="pv-lock__hint">Toque para desbloquear</span>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      {/* Unified Overlays (Episodes / Audio & Subtitles / Speed / Sources) */}
+      <Show when={panelKind()} keyed>
+        {(kind) => (
+          <PlayerPanel
+            kind={kind}
+            onClose={closePanel}
+            seasons={props.seasons ?? []}
+            season={props.seasonNumber ?? 1}
+            episode={props.currentEpisodeNumber}
+            currentProgress={progressRatio()}
+            episodes={props.episodes ?? []}
+            loadEpisodes={props.loadEpisodes}
+            onEpisode={(ep) => {
+              closePanel();
+              requestEpisodeSwitch(ep);
+            }}
+            poster={props.posterUrl}
+            subs={[
+              { label: "Desativadas", active: subIndex() === -1, pick: () => selectSubtitle(-1) },
+              ...subtitleItems().map((item, i) => ({
+                label: item.label,
+                active: subIndex() === i,
+                pick: () => selectSubtitle(i),
+              })),
+            ]}
+            subsNote={wyzieStatus() || "Nenhuma legenda disponível"}
+            audios={
+              animeAudioStreams().length
+                ? animeAudioStreams().map((st) => ({
+                    label: st.kind === "dub" ? "Dublado PT-BR" : "Legendado Original",
+                    active: st.file_name === props.stream.file_name,
+                    pick: () => {
+                      closePanel();
+                      props.onSelectStream?.(st);
+                    },
+                  }))
+                : audioTracksList().map((name, i) => ({
+                    label: name,
+                    active: audioIndex() === i,
+                    pick: () => selectAudio(i),
+                  }))
+            }
+            speeds={PLAYBACK_SPEEDS.map((rate) => ({
+              label: formatSpeedLabel(rate),
+              value: rate,
+              active: speed() === rate,
+              pick: () => applySpeed(rate),
+            }))}
+            activeSpeed={speed()}
+            sources={(props.streams ?? []).map((st) => ({
+              label: st.quality || "Original",
+              hint: bytes(st.size_bytes),
+              active: st.file_name === props.stream.file_name,
+              pick: () => {
+                closePanel();
+                props.onSelectStream?.(st);
+              },
+            }))}
+            look={subStyle()}
+            colors={SUB_COLORS}
+            onLook={(look) => setSubStyle({ ...subStyle(), ...look } as SubtitleStyle)}
+            onResetLook={() => setSubStyle({ ...DEFAULT_SUB_STYLE })}
+            onRegisterBack={(handler) => {
+              panelBackHandler = handler;
+            }}
+          />
+        )}
+      </Show>
     </div>
   );
 }

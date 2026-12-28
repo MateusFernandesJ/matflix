@@ -3093,6 +3093,7 @@ export function App() {
           streams={streams()}
           isAnime={currentPlayerItem()!.isAnime}
           title={currentPlayerItem()!.title}
+          description={currentPlayerItem()!.overview}
           subtitle={
             currentPlayerItem()!.mediaType === "tv" && selectedEpisode()
               ? `T${selectedSeason()}:E${selectedEpisode()!.episodeNumber} · ${selectedEpisode()!.name}`
