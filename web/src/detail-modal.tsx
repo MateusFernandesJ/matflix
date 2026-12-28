@@ -230,7 +230,6 @@ export type DetailModalProps = {
   onToggleMute: () => void;
   onOpenSettings: () => void;
   onOpenStream: (stream: Stream) => void;
-  onDownloadStream?: (stream: Stream) => void;
   onSelectSeason: (seasonNumber: number) => void;
   onSelectEpisode: (episode: UnifiedEpisode) => void;
   onOpenSimilar: (item: UnifiedTitle) => void;
@@ -532,29 +531,17 @@ export function DetailModal(props: DetailModalProps) {
               <div class="dm-streams__list">
                 <For each={props.streams}>
                   {(stream) => (
-                    <div class="dm-stream-row-wrap" style={{ display: "flex", gap: "8px", "align-items": "center" }}>
-                      <button
-                        type="button"
-                        class="dm-stream-row nav-item focusable"
-                        onClick={() => props.onOpenStream(stream)}
-                        style={{ flex: 1 }}
-                      >
-                        <span class="dm-stream-row__quality">{stream.quality || "Original"}</span>
-                        <span class="dm-stream-row__name">{stream.file_name}</span>
-                        <span class="dm-stream-row__meta">
-                          {bytes(stream.size_bytes)} · {stream.mime_type}
-                        </span>
-                      </button>
-                      <Show when={props.onDownloadStream}>
-                        <button
-                          type="button"
-                          class="btn btn--secondary btn--sm nav-item focusable"
-                          onClick={() => props.onDownloadStream?.(stream)}
-                        >
-                          Baixar
-                        </button>
-                      </Show>
-                    </div>
+                    <button
+                      type="button"
+                      class="dm-stream-row nav-item focusable"
+                      onClick={() => props.onOpenStream(stream)}
+                    >
+                      <span class="dm-stream-row__quality">{stream.quality || "Original"}</span>
+                      <span class="dm-stream-row__name">{stream.file_name}</span>
+                      <span class="dm-stream-row__meta">
+                        {bytes(stream.size_bytes)} · {stream.mime_type}
+                      </span>
+                    </button>
                   )}
                 </For>
               </div>
