@@ -12,6 +12,9 @@ import {
 } from "./api";
 import type { UnifiedEpisode } from "./catalog";
 import { SnowflakeLoader } from "./snowflake-loader";
+import { tvMode } from "./tv/mode";
+import "./styles/player-v2.css";
+import { stopWatchLoading } from "./watch-loader";
 import {
   planStreamTransition,
   sanitizeResumeSeconds,
@@ -188,7 +191,11 @@ export function Player(props: Props) {
   const [speed, setSpeed] = createSignal(1);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [controlsVisible, setControlsVisible] = createSignal(true);
-  const [coverMode, setCoverMode] = createSignal(false);
+  const [coverMode, setCoverMode] = createSignal(!tvMode());
+  const [locked, setLocked] = createSignal(false);
+  const [brightness, setBrightness] = createSignal(1);
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  let lastTap = { time: 0, side: 0 };
   const [openPopover, setOpenPopover] = createSignal<PopoverId>(null);
   const [errorMsg, setErrorMsg] = createSignal("");
   const [audioTracksList, setAudioTracksList] = createSignal<string[]>([]);
@@ -532,6 +539,19 @@ export function Player(props: Props) {
     playIntent += 1;
   };
 
+  const dragBrightness = (e: PointerEvent & { currentTarget: HTMLElement }) => {
+    const box = e.currentTarget.querySelector("span")!.getBoundingClientRect();
+    setBrightness(0.3 + 0.7 * Math.min(1, Math.max(0, (box.bottom - e.clientY) / box.height)));
+    scheduleHide();
+  };
+  createEffect(() => {
+    if (errorMsg()) stopWatchLoading();
+  });
+  onCleanup(() => {
+    stopWatchLoading();
+    if (document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => undefined);
+  });
+
   const togglePlay = () => {
     if (!video) return;
     console.warn("[SAMFLIX][PLAYER-DIAGNOSTIC] play/pause clicked", {
@@ -652,7 +672,6 @@ export function Player(props: Props) {
       } catch {
         // Not supported or not allowed; ignore.
       }
-      setCoverMode(true);
     } else {
       try {
         await (document.exitFullscreen || doc.webkitExitFullscreen)?.call(document);
@@ -1189,15 +1208,27 @@ export function Player(props: Props) {
     <div
       ref={rootEl}
       class="cinema-player"
-      classList={{ "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
+      classList={{ "cinema-player--v2": !tvMode(), "cinema-player--idle": !showChrome(), "cinema-player--finishing": endTransition() === "film" }}
       role="region"
       aria-label={`Player: ${props.title}`}
       onMouseMove={scheduleHide}
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("button")) return;
         if ((e.target as HTMLElement).closest(".player-popover, .player-bar, .player-top, .center-play, .player-error")) return;
         if (openPopover() !== null) {
           setOpenPopover(null);
+          return;
+        }
+        if (touch) {
+          // Como nos players nativos: um toque mostra/esconde, dois toques nas laterais pulam 10s.
+          const side = e.clientX < window.innerWidth / 3 ? -1 : e.clientX > (window.innerWidth * 2) / 3 ? 1 : 0;
+          const double = side !== 0 && side === lastTap.side && e.timeStamp - lastTap.time < 300;
+          lastTap = { time: e.timeStamp, side };
+          if (double) seekBy(side * 10);
+          setControlsVisible(double || !controlsVisible());
+          scheduleHide();
           return;
         }
         if (!controlsVisible()) {
@@ -1235,6 +1266,7 @@ export function Player(props: Props) {
           setPlaying(true);
         }}
         onPlaying={() => {
+          stopWatchLoading();
           if (userPaused) {
             video.pause();
             setPlaying(false);
@@ -1345,6 +1377,7 @@ export function Player(props: Props) {
       </video>
 
       {/* Cinema Scrims */}
+      <div class="pv-dim" style={{ opacity: 1 - brightness() }} aria-hidden="true" />
       <div class="cinema-player__scrim-top" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
       <div class="cinema-player__scrim-bottom" classList={{ "is-hidden": !showChrome() }} aria-hidden="true" />
 
@@ -1406,10 +1439,22 @@ export function Player(props: Props) {
           </Show>
         </div>
 
+        <strong class="pv-title">{props.title}</strong>
         <div class="player-top__badges">
           <span class="player-badge">{episodeBadge()}</span>
           <Show when={!props.isAnime}>
             <span class="player-badge player-badge--mono">{qualityBadge()}</span>
+          </Show>
+          <Show when={!tvMode()}>
+            <button type="button" class="pv-icon" aria-label="Bloquear tela" onClick={() => setLocked(true)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 018 0v4" /></svg>
+            </button>
+            <button type="button" class="pv-icon" aria-label="Tela cheia" onClick={() => void toggleFullscreen()}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>
+            </button>
+            <button type="button" class="pv-icon" aria-label="Fechar player" onClick={() => props.onClose()}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
           </Show>
         </div>
       </header>
@@ -1435,6 +1480,10 @@ export function Player(props: Props) {
         </Show>
 
         <Show when={!errorMsg() && !buffering() && !props.switchingEpisode}>
+          <div class="pv-center">
+            <Show when={!tvMode()}>
+              <button type="button" class="pv-skip" classList={{ "is-hidden": !showChrome() }} aria-label="Voltar 10 segundos" onClick={() => { seekBy(-10); scheduleHide(); }}><svg viewBox="0 0 24 24" aria-hidden="true"><g><path d="M12 4a9 9 0 11-8.5 6" /><path d="M13 1l-3 3 3 3" /></g><text x="12" y="16.3">10</text></svg></button>
+            </Show>
           <button
             type="button"
             class="center-play nav-item focusable"
@@ -1449,6 +1498,10 @@ export function Player(props: Props) {
               <PauseIcon size={40} />
             </Show>
           </button>
+            <Show when={!tvMode()}>
+              <button type="button" class="pv-skip" classList={{ "is-hidden": !showChrome() }} aria-label="Avançar 10 segundos" onClick={() => { seekBy(10); scheduleHide(); }}><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(-1 0 0 1 24 0)"><path d="M12 4a9 9 0 11-8.5 6" /><path d="M13 1l-3 3 3 3" /></g><text x="12" y="16.3">10</text></svg></button>
+            </Show>
+          </div>
         </Show>
       </div>
 
@@ -1464,6 +1517,29 @@ export function Player(props: Props) {
           <span>Pular abertura</span>
           <SkipNextIcon size={18} />
         </button>
+      </Show>
+
+      <Show when={!tvMode() && showChrome()}>
+        <div class="pv-bright" role="slider" tabindex="0" aria-label="Brilho do vídeo" aria-orientation="vertical"
+          aria-valuemin="30" aria-valuemax="100" aria-valuenow={Math.round(brightness() * 100)}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); dragBrightness(e); }}
+          onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) dragBrightness(e); }}
+          onKeyDown={(e) => {
+            const step = e.key === "ArrowUp" ? 0.1 : e.key === "ArrowDown" ? -0.1 : 0;
+            if (!step) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setBrightness(Math.min(1, Math.max(0.3, brightness() + step)));
+          }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" /></svg>
+          <span><i style={{ height: `${((brightness() - 0.3) / 0.7) * 100}%` }} /></span>
+        </div>
+      </Show>
+      <Show when={locked()}>
+        <div class="pv-lock" onClick={(e) => e.stopPropagation()}>
+          <button type="button" onClick={() => setLocked(false)}>Desbloquear tela</button>
+        </div>
       </Show>
 
       {/* Bottom Controls Dock */}
@@ -1599,6 +1675,7 @@ export function Player(props: Props) {
                   <button
                     type="button"
                     class="player-ctrl nav-item focusable"
+                    data-label="Próximo ep."
                     aria-label="Próximo episódio"
                     aria-expanded={openPopover() === "next"}
                     onClick={() => togglePopover("next")}
@@ -1641,6 +1718,7 @@ export function Player(props: Props) {
                 <button
                   type="button"
                   class="player-ctrl nav-item focusable"
+                  data-label="Episódios"
                   aria-label="Lista de episódios"
                   aria-expanded={openPopover() === "episodes"}
                   onClick={() => togglePopover("episodes")}
@@ -1718,6 +1796,7 @@ export function Player(props: Props) {
               <button
                 type="button"
                 class="player-ctrl nav-item focusable"
+                data-label="Áudio e legendas"
                 aria-label="Áudio e legendas"
                 aria-expanded={openPopover() === "subtitles"}
                 onClick={() => {
@@ -1917,6 +1996,7 @@ export function Player(props: Props) {
               <button
                 type="button"
                 class="player-ctrl nav-item focusable"
+                data-label="Velocidade"
                 aria-label="Velocidade de reprodução"
                 aria-expanded={openPopover() === "speed"}
                 onClick={() => togglePopover("speed")}

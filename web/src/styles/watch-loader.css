@@ -1,0 +1,4 @@
+.watch-loader{position:fixed;inset:0;z-index:100000;display:grid;place-items:center;background:#000;animation:watch-in .25s ease-out both}
+.watch-loader.is-leaving{opacity:0;pointer-events:none;transition:opacity .35s ease-in}
+@keyframes watch-in{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.watch-loader{animation:none}.watch-loader.is-leaving{transition:none}}

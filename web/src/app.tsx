@@ -37,6 +37,7 @@ import { SearchPage } from "./search-page";
 import { setTvMode, tvMode } from "./tv/mode";
 import { mobileMode } from "./mobile/mode";
 import "./mobile/pwa";
+import { WatchLoader, startWatchLoading, stopWatchLoading } from "./watch-loader";
 import { startTvRemote } from "./tv/remote";
 import { TvBrowse, TvMyMsflix, TvNavbar, type TvNavId, type TvRow } from "./tv/screens";
 import { TvDetail } from "./tv/detail";
@@ -983,6 +984,7 @@ export function App() {
   };
 
   const closeDetailStateOnly = () => {
+    stopWatchLoading();
     window.clearTimeout(modalScrollTimer);
     stopModalVideo();
     setDetailModal(null);
@@ -1046,6 +1048,7 @@ export function App() {
     autoWatch = false,
     opts?: { skipPush?: boolean; fromCatalog?: boolean; preferredUnit?: PlaybackUnit },
   ) => {
+    if (autoWatch) startWatchLoading();
     const requestId = ++detailRequestId;
     episodeSwitchSeq += 1;
     setEpisodeSwitching(false);
@@ -1261,6 +1264,7 @@ export function App() {
   ) => {
     const item = target || detail();
     if (!item) return;
+    startWatchLoading();
     stopModalVideo();
     if (item.isAnime && !animeMalId()) {
       const animeQuery = playbackLookupTitle(item).trim();
@@ -1309,6 +1313,7 @@ export function App() {
           fromDetail: opts?.fromDetail ?? true,
         });
       } else {
+        stopWatchLoading();
         setStreamMessage(
           unit.mode === "episodic"
             ? `Nenhum arquivo retornado para T${unit.season}:E${unit.episode}.`
@@ -1316,6 +1321,7 @@ export function App() {
         );
       }
     } catch (error) {
+      stopWatchLoading();
       setStreamMessage(error instanceof Error ? error.message : "Não foi possível consultar streams.");
     } finally {
       setStreamsLoading(false);
@@ -2549,6 +2555,7 @@ export function App() {
       }
     >
     <div class="app-shell" classList={{ "is-tv": tvMode() }}>
+      <WatchLoader />
       {/* =======================
           VIEW -1: 404 NOT FOUND
           ======================= */}
