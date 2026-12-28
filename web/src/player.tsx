@@ -37,6 +37,8 @@ import {
   isHlsStream,
   requestCacheFill,
   selectPlaybackSource,
+  selectPreferredStream,
+  loadPreferredSource,
   streamKeyFor,
   type CacheContext,
 } from "./cache-client";
@@ -82,6 +84,7 @@ type Props = {
   resumePositionSeconds?: number | null;
   switchingEpisode?: boolean;
   onSelectStream?: (stream: Stream) => void;
+  onAutoFallbackStream?: (stream: Stream) => void;
   onSelectEpisode?: (episode: UnifiedEpisode) => void;
   onProgress?: (ratio: number) => void;
   onExitSave?: (info: {
@@ -188,6 +191,7 @@ export function Player(props: Props) {
   let hideTimer: number | undefined;
   let endTransitionTimer: number | undefined;
   let retries = 0;
+  let failedStreamKeys = new Set<string>();
   let pendingResume: number | null = null;
   let loadedStreamIdentity = "";
   let loadedUnit: PlaybackUnitIdentity | null = null;
@@ -1035,6 +1039,24 @@ export function Player(props: Props) {
     }
   };
 
+  const tryFallbackToAlternativeStream = (): boolean => {
+    if (!props.onAutoFallbackStream || !props.streams?.length) return false;
+    failedStreamKeys.add(streamKeyFor(props.stream));
+    const remaining = props.streams.filter((s) => !failedStreamKeys.has(streamKeyFor(s)));
+    if (!remaining.length) return false;
+    const next = selectPreferredStream(remaining, loadPreferredSource(props.user));
+    if (!next) return false;
+    const cur = video && Number.isFinite(video.currentTime) && video.currentTime > 1
+      ? video.currentTime
+      : current();
+    if (cur > 1 && !isSourceResetting) pendingResume = cur;
+    retries = 0;
+    setErrorMsg("");
+    setBuffering(true);
+    props.onAutoFallbackStream(next);
+    return true;
+  };
+
   const attachVideoSource = async (source: string, seqOverride?: number) => {
     const seq = ++attachSeq;
     const expectedPlayback = seqOverride ?? playbackSeq;
@@ -1081,7 +1103,7 @@ export function Player(props: Props) {
             if (seq !== attachSeq || expectedPlayback !== playbackSeq || isClosing) return;
             if (data.fatal) {
               if (retries < 3) retryPlayback(false);
-              else {
+              else if (!tryFallbackToAlternativeStream()) {
                 setBuffering(false);
                 setPlaying(false);
                 setErrorMsg("Falha ao reproduzir stream HLS. Tente outra fonte.");
@@ -1278,6 +1300,7 @@ export function Player(props: Props) {
           savedPositionSeconds,
         });
 
+        if (!sameUnit) failedStreamKeys = new Set<string>();
         loadedUnit = nextUnit;
         loadedStreamIdentity = streamIdentity;
         loadedStreamRef = props.stream;
@@ -1685,7 +1708,7 @@ export function Player(props: Props) {
           }
           if (retries < 3) {
             retryPlayback(false);
-          } else {
+          } else if (!tryFallbackToAlternativeStream()) {
             setBuffering(false);
             setPlaying(false);
             setErrorMsg("Falha ao carregar o vídeo. Verifique a conexão com o servidor.");

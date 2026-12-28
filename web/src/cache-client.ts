@@ -99,6 +99,140 @@ export function myListStorageKey(user?: string | null): string {
   return `samflix:mylist:u:${encodeURIComponent(normalizeUserPart(user))}`;
 }
 
+export type PreferredSource = {
+  streamId: string;
+  provider: string;
+  quality: string;
+  kind: string;
+  audio: "dub" | "sub" | "";
+  updatedAt: number;
+};
+
+export function preferredSourceStorageKey(user?: string | null): string {
+  return `samflix:source:u:${encodeURIComponent(normalizeUserPart(user))}`;
+}
+
+export function inferStreamAudio(
+  stream: Pick<Stream, "kind" | "title" | "file_name"> | null | undefined,
+): "dub" | "sub" | "" {
+  if (!stream) return "";
+  const kind = (stream.kind || "").trim().toLowerCase();
+  if (kind === "dub") return "dub";
+  if (kind === "sub") return "sub";
+  const text = `${stream.title || ""} ${stream.file_name || ""}`;
+  if (/\bdub/i.test(text) || /dublado/i.test(text)) return "dub";
+  if (/\bsub\b|\bleg/i.test(text) || /legendado/i.test(text)) return "sub";
+  return "";
+}
+
+export function toPreferredSource(
+  stream: Pick<Stream, "file_name" | "quality" | "title" | "provider" | "kind">,
+): PreferredSource {
+  return {
+    streamId: streamKeyFor(stream),
+    provider: (stream.provider || "").trim().toLowerCase(),
+    quality: (stream.quality || "").trim().toLowerCase(),
+    kind: (stream.kind || "").trim().toLowerCase(),
+    audio: inferStreamAudio(stream),
+    updatedAt: Date.now(),
+  };
+}
+
+export function loadPreferredSource(user?: string | null): PreferredSource | null {
+  try {
+    const raw = localStorage.getItem(preferredSourceStorageKey(user));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PreferredSource>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const streamId = typeof parsed.streamId === "string" ? parsed.streamId.trim() : "";
+    const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
+    const quality = typeof parsed.quality === "string" ? parsed.quality.trim().toLowerCase() : "";
+    const kind = typeof parsed.kind === "string" ? parsed.kind.trim().toLowerCase() : "";
+    const audio = parsed.audio === "dub" || parsed.audio === "sub" ? parsed.audio : "";
+    if (!streamId && !provider && !quality && !audio) return null;
+    return {
+      streamId,
+      provider,
+      quality,
+      kind,
+      audio,
+      updatedAt:
+        typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+          ? parsed.updatedAt
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePreferredSource(
+  user: string | null | undefined,
+  stream: Pick<Stream, "file_name" | "quality" | "title" | "provider" | "kind">,
+): PreferredSource {
+  const pref = toPreferredSource(stream);
+  try {
+    localStorage.setItem(preferredSourceStorageKey(user), JSON.stringify(pref));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return pref;
+}
+
+/**
+ * Selects the best matching stream for the user's saved source preference:
+ * exact stream key (same movie/episode) -> matching provider+quality+audio
+ * (across episodes/titles) -> partial attribute matches -> fallback streamId ->
+ * dubbed default -> first available stream.
+ */
+export function selectPreferredStream(
+  streams: Stream[],
+  preferred?: PreferredSource | null,
+  fallbackStreamId?: string,
+): Stream {
+  if (!streams.length) return streams[0];
+  if (preferred) {
+    let best: Stream | null = null;
+    let bestScore = 0;
+    let bestIsDub = false;
+
+    for (const candidate of streams) {
+      const idMatch = Boolean(preferred.streamId && streamKeyFor(candidate) === preferred.streamId);
+      const candProvider = (candidate.provider || "").trim().toLowerCase();
+      const candQuality = (candidate.quality || "").trim().toLowerCase();
+      const candAudio = inferStreamAudio(candidate);
+      const providerMatch = Boolean(preferred.provider && candProvider === preferred.provider);
+      const qualityMatch = Boolean(preferred.quality && candQuality === preferred.quality);
+      const audioMatch = Boolean(preferred.audio && candAudio === preferred.audio);
+
+      let score = 0;
+      if (idMatch) score = 100;
+      else if (providerMatch && qualityMatch && audioMatch) score = 80;
+      else if (providerMatch && qualityMatch) score = 70;
+      else if (qualityMatch && audioMatch) score = 60;
+      else if (providerMatch && audioMatch) score = 55;
+      else if (qualityMatch) score = 40;
+      else if (providerMatch) score = 30;
+      else if (audioMatch) score = 20;
+
+      const isDub = candAudio === "dub";
+      if (score > bestScore || (score > 0 && score === bestScore && isDub && !bestIsDub)) {
+        best = candidate;
+        bestScore = score;
+        bestIsDub = isDub;
+      }
+    }
+
+    if (best) return best;
+  }
+  if (fallbackStreamId) {
+    const matched = streams.find((s) => streamKeyFor(s) === fallbackStreamId);
+    if (matched) return matched;
+  }
+  const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
+  return dubbed || streams[0];
+}
+
 export function streamKeyFor(
   stream: Pick<Stream, "file_name" | "quality" | "title" | "provider"> | null | undefined,
 ): string {

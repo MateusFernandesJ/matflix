@@ -61,7 +61,14 @@ import {
   VolumeUpIcon,
 } from "./icons";
 import { AdminDashboard } from "./admin";
-import { continueStorageKey, myListStorageKey, streamKeyFor } from "./cache-client";
+import {
+  continueStorageKey,
+  loadPreferredSource,
+  myListStorageKey,
+  savePreferredSource,
+  selectPreferredStream,
+  streamKeyFor,
+} from "./cache-client";
 import { pickDownloadStream, startMovieDownload } from "./download";
 import { refreshNativeDownloads, startDownloadWatcher } from "./download-store";
 import { LoginScreen, type AuthUser } from "./login";
@@ -125,15 +132,11 @@ const sameTitle = (a: { id: number; mediaType: string }, b: { id: number; mediaT
 const isCompletedMovie = (entry: Pick<WatchEntry, "mediaType" | "progress">) =>
   entry.mediaType === "movie" && (entry.progress ?? 0) >= 0.95;
 
-const pickPreferredStream = (streams: Stream[], preferredStreamId?: string) => {
-  if (!streams.length) return streams[0];
-  if (preferredStreamId) {
-    const matched = streams.find((s) => streamKeyFor(s) === preferredStreamId);
-    if (matched) return matched;
-  }
-  const dubbed = streams.find((s) => /dub/i.test(s.title) || /dub/i.test(s.file_name));
-  return dubbed || streams[0];
-};
+const pickPreferredStream = (
+  streams: Stream[],
+  user?: string | null,
+  fallbackStreamId?: string,
+) => selectPreferredStream(streams, loadPreferredSource(user), fallbackStreamId);
 
 // Carregadas só no celular: o desktop e a TV não baixam esse código.
 const MobileHome = lazy(() => import("./mobile/home"));
@@ -1330,7 +1333,7 @@ export function App() {
       if (found.length) {
         setPlaybackStartMode(shouldResume ? "resume" : "beginning");
         setResumePositionHint(hintSeconds);
-        openPlayer(pickPreferredStream(found, savedWatch?.streamId), {
+        openPlayer(pickPreferredStream(found, authUser()?.user, savedWatch?.streamId), {
           skipPush: opts?.skipPush,
           unit,
           fromDetail: opts?.fromDetail ?? true,
@@ -1370,7 +1373,7 @@ export function App() {
       const otherSeason = ep.seasonNumber && ep.seasonNumber !== selectedSeason() ? await getSeasonEpisodes(item, ep.seasonNumber, apiKeys()) : null;
       if (reqId !== episodeSwitchSeq || !activePlayer() || detail()?.id !== item.id) return;
       if (found.length) {
-        const chosenStream = pickPreferredStream(found);
+        const chosenStream = pickPreferredStream(found, authUser()?.user);
         batch(() => {
           if (otherSeason) {
             setSelectedSeason(ep.seasonNumber);
@@ -1533,7 +1536,7 @@ export function App() {
           selectedEpisode()?.episodeNumber === route.unit.episode);
       if (sameLoaded && sameUnit && opts?.fromPopState && streams().length > 0) {
         setDetailModal(existing);
-        setActivePlayer(pickPreferredStream(streams()));
+        setActivePlayer(pickPreferredStream(streams(), authUser()?.user));
         return;
       }
       const placeholder: UnifiedTitle = {
@@ -1722,7 +1725,7 @@ export function App() {
         const unit = unitFromHistoryState(kind, st);
         if (unit.mode === "episodic" && unit.episode === selectedEpisode()?.episodeNumber && streams().length) {
           setDetailModal(detail());
-          setActivePlayer(pickPreferredStream(streams()));
+          setActivePlayer(pickPreferredStream(streams(), authUser()?.user));
           return;
         }
       }
@@ -2920,7 +2923,10 @@ export function App() {
                 streamsLoading={streamsLoading()}
                 streamMessage={streamMessage()}
                 streams={streams()}
-                onOpenStream={(stream) => openPlayer(stream)}
+                onOpenStream={(stream) => {
+                  savePreferredSource(authUser()?.user, stream);
+                  openPlayer(stream);
+                }}
                 selectedSeason={selectedSeason()}
                 episodes={seasonEpisodes()}
                 episodesLoading={episodesLoading()}
@@ -2978,7 +2984,10 @@ export function App() {
               onToggleLike={() => setLikedTitle(!likedTitle())}
               onToggleMute={toggleModalMute}
               onOpenSettings={() => setSettingsOpen(true)}
-              onOpenStream={(stream) => openPlayer(stream)}
+              onOpenStream={(stream) => {
+                  savePreferredSource(authUser()?.user, stream);
+                  openPlayer(stream);
+                }}
               onSelectSeason={(seasonNumber) => {
                 setDetailEpisodePicked(true);
                 void loadSeason(item(), seasonNumber);
@@ -3105,7 +3114,11 @@ export function App() {
           startMode={playbackStartMode()}
           resumePositionSeconds={resumePositionHint()}
           switchingEpisode={episodeSwitching()}
-          onSelectStream={(nextStream) => setActivePlayer(nextStream)}
+          onSelectStream={(nextStream) => {
+            savePreferredSource(authUser()?.user, nextStream);
+            setActivePlayer(nextStream);
+          }}
+          onAutoFallbackStream={(nextStream) => setActivePlayer(nextStream)}
           onSelectEpisode={playEpisodeFromPlayer}
           onExitSave={(info) => {
             const episode = selectedEpisode();
