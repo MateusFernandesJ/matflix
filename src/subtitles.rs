@@ -413,7 +413,8 @@ struct RankedCandidate {
     hearing_impaired: bool,
     ai_translated: bool,
     machine_translated: bool,
-    score: i64,
+    match_score: Option<i64>,
+    rank_score: i64,
     download_count: u64,
 }
 
@@ -436,12 +437,18 @@ fn select_and_rank_candidates(items: Vec<WyzieItem>) -> Vec<RankedCandidate> {
         } else {
             String::new()
         };
-        let score = item
+        let match_score = item
             .match_info
             .as_ref()
             .and_then(|m| m.score)
-            .or_else(|| item.rank.as_ref().and_then(|r| r.score))
-            .map(|s| (s * 100.0) as i64)
+            .filter(|s| s.is_finite())
+            .map(|s| (s * 100.0).round() as i64);
+        let rank_score = item
+            .rank
+            .as_ref()
+            .and_then(|r| r.score)
+            .filter(|s| s.is_finite())
+            .map(|s| (s * 100.0).round() as i64)
             .unwrap_or(0);
         candidates.push(RankedCandidate {
             wyzie_id: item.id,
@@ -457,7 +464,8 @@ fn select_and_rank_candidates(items: Vec<WyzieItem>) -> Vec<RankedCandidate> {
             hearing_impaired: item.is_hearing_impaired,
             ai_translated: item.ai,
             machine_translated: item.machine,
-            score,
+            match_score,
+            rank_score,
             download_count: item.download_count,
         });
     }
@@ -466,12 +474,15 @@ fn select_and_rank_candidates(items: Vec<WyzieItem>) -> Vec<RankedCandidate> {
         a.lang
             .priority
             .cmp(&b.lang.priority)
+            // Release match score directly reflects cut/FPS/timing sync with the playing file.
+            // It must outrank SDH/format/download heuristics so an out-of-sync track never wins.
+            .then_with(|| b.match_score.unwrap_or(-1).cmp(&a.match_score.unwrap_or(-1)))
             .then_with(|| {
                 (a.ai_translated || a.machine_translated)
                     .cmp(&(b.ai_translated || b.machine_translated))
             })
             .then_with(|| a.hearing_impaired.cmp(&b.hearing_impaired))
-            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| b.rank_score.cmp(&a.rank_score))
             .then_with(|| format_priority(&a.format).cmp(&format_priority(&b.format)))
             .then_with(|| b.download_count.cmp(&a.download_count))
     });
@@ -517,7 +528,9 @@ fn format_track_display(c: &RankedCandidate) -> String {
     parts.join(" · ")
 }
 
-/// Normalize subtitle payload into valid WebVTT, converting SRT cues if needed.
+/// Normalize subtitle payload into valid WebVTT, converting SRT cues and fixing
+/// non-conforming timestamps. Strips `X-TIMESTAMP-MAP` header lines so standalone
+/// `<track>` elements always align to the video's `00:00:00.000` timeline.
 pub fn normalize_to_webvtt(raw: &str) -> Option<String> {
     let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let normalized_newlines = stripped.replace("\r\n", "\n").replace('\r', "\n");
@@ -526,56 +539,133 @@ pub fn normalize_to_webvtt(raw: &str) -> Option<String> {
         return None;
     }
 
-    if trimmed.starts_with("WEBVTT") {
-        let mut out = trimmed.to_string();
-        out.push('\n');
-        return Some(out);
-    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let has_webvtt_header = lines
+        .first()
+        .is_some_and(|first| first.trim_start().starts_with("WEBVTT"));
 
     let mut out = String::with_capacity(trimmed.len() + 16);
-    out.push_str("WEBVTT\n\n");
-    let lines: Vec<&str> = trimmed.lines().collect();
-    for (idx, line) in lines.iter().enumerate() {
+    if has_webvtt_header {
+        let header = lines[0].trim_end();
+        out.push_str(header);
+        out.push('\n');
+    } else {
+        out.push_str("WEBVTT\n\n");
+    }
+
+    let start_idx = usize::from(has_webvtt_header);
+    let mut in_header_block = has_webvtt_header;
+
+    for idx in start_idx..lines.len() {
+        let line = lines[idx];
         let line_trimmed = line.trim();
-        let next_is_timing = lines.get(idx + 1).is_some_and(|next| next.contains("-->"));
+
+        if in_header_block {
+            if line_trimmed.is_empty() {
+                in_header_block = false;
+                out.push('\n');
+                continue;
+            }
+            // HLS VTT files carry X-TIMESTAMP-MAP for raw MPEG-TS PTS alignment;
+            // on standalone HTML5 <track> elements it shifts cues off the video timeline.
+            if line_trimmed
+                .to_ascii_uppercase()
+                .starts_with("X-TIMESTAMP-MAP")
+            {
+                continue;
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+            continue;
+        }
+
+        let next_is_timing = lines
+            .get(idx + 1)
+            .is_some_and(|next| normalize_cue_timing_line(next).is_some());
         if !line_trimmed.is_empty()
             && line_trimmed.bytes().all(|b| b.is_ascii_digit())
             && next_is_timing
         {
             continue;
         }
-        if line.contains("-->") {
-            out.push_str(&convert_srt_timing_line(line));
+
+        if let Some(fixed) = normalize_cue_timing_line(line) {
+            out.push_str(&fixed);
         } else {
-            out.push_str(line);
+            out.push_str(line.trim_end());
         }
         out.push('\n');
     }
+
     Some(out)
 }
 
-fn convert_srt_timing_line(line: &str) -> String {
-    let Some((left, right)) = line.split_once("-->") else {
-        return line.to_string();
-    };
-    let left_fixed = replace_timestamp_comma(left.trim());
-    let right_fixed = replace_timestamp_comma(right.trim());
-    format!("{left_fixed} --> {right_fixed}")
+fn normalize_cue_timing_line(line: &str) -> Option<String> {
+    let (left, right) = line.split_once("-->")?;
+    let start_ts = normalize_webvtt_timestamp(left.trim())?;
+    let mut right_parts = right.trim().split_whitespace();
+    let end_raw = right_parts.next()?;
+    let end_ts = normalize_webvtt_timestamp(end_raw)?;
+
+    // Preserve valid WebVTT cue settings while dropping invalid legacy SRT coords (X1/X2/Y1/Y2).
+    let settings: Vec<&str> = right_parts
+        .filter(|tok| {
+            let lower = tok.to_ascii_lowercase();
+            lower.starts_with("vertical:")
+                || lower.starts_with("line:")
+                || lower.starts_with("position:")
+                || lower.starts_with("size:")
+                || lower.starts_with("align:")
+                || lower.starts_with("region:")
+        })
+        .collect();
+
+    if settings.is_empty() {
+        Some(format!("{start_ts} --> {end_ts}"))
+    } else {
+        Some(format!("{start_ts} --> {end_ts} {}", settings.join(" ")))
+    }
 }
 
-fn replace_timestamp_comma(part: &str) -> String {
-    let mut chars: Vec<char> = part.chars().collect();
-    for i in 0..chars.len() {
-        if chars[i] == ',' {
-            let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
-            let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
-            if prev_digit && next_digit {
-                chars[i] = '.';
-                break;
-            }
-        }
+fn normalize_webvtt_timestamp(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return None;
     }
-    chars.into_iter().collect()
+    let (hms_part, frac_part) = match clean.rsplit_once(['.', ',']) {
+        Some((main, frac)) => (main, frac),
+        None => (clean, "000"),
+    };
+    if frac_part.is_empty()
+        || frac_part.len() > 3
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let parts: Vec<&str> = hms_part.split(':').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return None;
+    }
+    if !parts
+        .iter()
+        .all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (hours, mins, secs): (u32, u32, u32) = if parts.len() == 3 {
+        (
+            parts[0].parse().ok()?,
+            parts[1].parse().ok()?,
+            parts[2].parse().ok()?,
+        )
+    } else {
+        (0, parts[0].parse().ok()?, parts[1].parse().ok()?)
+    };
+    if mins >= 60 || secs >= 60 {
+        return None;
+    }
+    let millis_str = format!("{frac_part:0<3}");
+    Some(format!("{hours:02}:{mins:02}:{secs:02}.{millis_str}"))
 }
 
 fn build_search_cache_key(target: &MediaTarget) -> String {
@@ -944,6 +1034,60 @@ mod tests {
         assert!(converted.contains("00:00:04.000 --> 00:00:05.100"));
         assert!(!converted.contains("\n1\n"));
         assert!(normalize_to_webvtt("   \r\n ").is_none());
+
+        // Single-digit hours, short ms, missing spaces around -->, and legacy SRT coords.
+        let tricky_srt = "1\n0:1:2,5-->0:1:4,25 X1:10 X2:200 Y1:5 Y2:50\nLinha com --> seta\n";
+        let fixed_srt = normalize_to_webvtt(tricky_srt).unwrap();
+        assert!(fixed_srt.contains("00:01:02.500 --> 00:01:04.250"));
+        assert!(!fixed_srt.contains("X1:10"));
+        assert!(fixed_srt.contains("Linha com --> seta"));
+
+        // Strip HLS X-TIMESTAMP-MAP offsets and fix commas inside WEBVTT files.
+        let offset_vtt = "\u{FEFF}WEBVTT\r\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\r\n\r\n0:00:01,000 --> 00:00:03,000 align:center\r\nOlá\r\n";
+        let fixed_vtt = normalize_to_webvtt(offset_vtt).unwrap();
+        assert!(fixed_vtt.starts_with("WEBVTT\n\n"));
+        assert!(!fixed_vtt.contains("X-TIMESTAMP-MAP"));
+        assert!(fixed_vtt.contains("00:00:01.000 --> 00:00:03.000 align:center"));
+    }
+
+    #[test]
+    fn ranking_prioritizes_release_match_score_over_sdh_and_generic_rank() {
+        let items = vec![
+            WyzieItem {
+                id: "wrong-release".into(),
+                url: "https://sub.wyzie.io/c/wrong?tok=a".into(),
+                format: "vtt".into(),
+                language: "pt-BR".into(),
+                source: "charlie".into(),
+                release: "Movie.WEBRip".into(),
+                file_name: "".into(),
+                is_hearing_impaired: false,
+                ai: false,
+                machine: false,
+                download_count: 900,
+                rank: Some(WyzieScore { score: Some(95.0) }),
+                match_info: None,
+            },
+            WyzieItem {
+                id: "exact-release-sdh".into(),
+                url: "https://sub.wyzie.io/c/exact?tok=b".into(),
+                format: "srt".into(),
+                language: "pt-BR".into(),
+                source: "oscar".into(),
+                release: "Movie.BluRay.24fps".into(),
+                file_name: "".into(),
+                is_hearing_impaired: true,
+                ai: false,
+                machine: false,
+                download_count: 50,
+                rank: Some(WyzieScore { score: Some(60.0) }),
+                match_info: Some(WyzieScore { score: Some(90.0) }),
+            },
+        ];
+
+        let ranked = select_and_rank_candidates(items);
+        assert_eq!(ranked[0].wyzie_id, "exact-release-sdh");
+        assert_eq!(ranked[1].wyzie_id, "wrong-release");
     }
 
     #[test]

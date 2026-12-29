@@ -1547,7 +1547,7 @@ body.is-scroll-locked {
 }
 
 .playback-ending-soon strong {
-  color: var(--brand-red);
+  color: #ff4d57;
   font-variant-numeric: tabular-nums;
 }
 

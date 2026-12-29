@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  appendMediaFragmentStart,
+  effectiveCacheLookupTimeoutMs,
   planStreamTransition,
+  playbackUnitKey,
   samePlaybackUnit,
   sanitizeResumeSeconds,
+  shouldPlayBrandIntro,
   type PlaybackUnitIdentity,
 } from "../src/playback-state.ts";
 
@@ -108,4 +112,57 @@ test("explicit new-episode selection from detail starts at 00:00", () => {
   assert.equal(plan.kind, "initial");
   assert.equal(plan.pendingResumeSeconds, null);
   assert.equal(plan.resetTimeToZero, true);
+});
+
+test("shouldPlayBrandIntro plays once per unit and skips quality or audio switches", () => {
+  assert.equal(
+    shouldPlayBrandIntro({ planKind: "initial", unit: ep1, lastIntroUnitKey: "" }),
+    true,
+  );
+  assert.equal(
+    shouldPlayBrandIntro({
+      planKind: "initial",
+      unit: ep1,
+      lastIntroUnitKey: playbackUnitKey(ep1),
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPlayBrandIntro({
+      planKind: "quality_switch",
+      unit: ep1,
+      lastIntroUnitKey: "",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPlayBrandIntro({
+      planKind: "episode_change",
+      unit: ep2,
+      lastIntroUnitKey: playbackUnitKey(ep1),
+    }),
+    true,
+  );
+  assert.equal(
+    shouldPlayBrandIntro({
+      planKind: "episode_change",
+      unit: ep2,
+      lastIntroUnitKey: playbackUnitKey(ep2),
+    }),
+    false,
+  );
+});
+
+test("effectiveCacheLookupTimeoutMs caps slow cache checks during active intro", () => {
+  assert.equal(effectiveCacheLookupTimeoutMs(1500, true), 600);
+  assert.equal(effectiveCacheLookupTimeoutMs(400, true), 400);
+  assert.equal(effectiveCacheLookupTimeoutMs(1500, false), 1500);
+});
+
+test("appendMediaFragmentStart targets progressive resume offsets safely", () => {
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", 125.7), "/api/fenix/stream/tok1#t=125");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", 3), "/api/fenix/stream/tok1");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1", null), "/api/fenix/stream/tok1");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/tok1#t=10", 120), "/api/fenix/stream/tok1#t=10");
+  assert.equal(appendMediaFragmentStart("/api/fenix/stream/hls/tok1/master.m3u8", 120), "/api/fenix/stream/hls/tok1/master.m3u8");
 });

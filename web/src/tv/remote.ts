@@ -28,6 +28,9 @@ export function pushTvBack(handler: () => void): () => void {
 
 function scope(): HTMLElement {
   return (
+    document.querySelector<HTMLElement>(".pv-panel") ??
+    document.querySelector<HTMLElement>(".pv-lock") ??
+    document.querySelector<HTMLElement>(".pv-paused") ??
     document.querySelector<HTMLElement>(".modal-card") ??
     document.querySelector<HTMLElement>(".cinema-player") ??
     document.querySelector<HTMLElement>(".tvd-trailer") ??
@@ -73,7 +76,9 @@ export function focusElement(el: HTMLElement | undefined | null): void {
 function focusDefault(): void {
   const root = scope();
   const items = focusables(root);
-  const preferred = items.find((el) => el.matches("[data-tv-autofocus], .player-ctrl--primary"));
+  const preferred = items.find((el) =>
+    el.matches("[data-tv-autofocus], .pv-play-btn, .player-ctrl--primary, [aria-current='true'], [aria-pressed='true']"),
+  );
   focusElement(preferred ?? items.find((el) => !el.closest(".tvn")) ?? items[0]);
 }
 
@@ -125,7 +130,10 @@ function move(key: Direction): void {
     return;
   }
   if (key === "ArrowDown" && current.classList.contains("player-track")) {
-    focusElement(items.find((el) => el.classList.contains("player-ctrl--primary")));
+    focusElement(
+      items.find((el) => el.matches(".pv-play-btn, .player-ctrl--primary")) ??
+        items.find((el) => Boolean(el.closest(".pv-bottom-actions"))),
+    );
     return;
   }
   const row = current.closest<HTMLElement>("[data-tv-row]");
@@ -179,8 +187,15 @@ export function startTvRemote(handlers: { onBack: () => void; onSearch: () => vo
 
   const back = () => {
     const top = backStack[backStack.length - 1];
-    if (top && !document.querySelector(".cinema-player, .modal-card")) top();
-    else handlers.onBack();
+    if (
+      top &&
+      (document.querySelector(".pv-panel, .pv-paused, .pv-lock") ||
+        !document.querySelector(".cinema-player, .modal-card"))
+    ) {
+      top();
+    } else {
+      handlers.onBack();
+    }
   };
 
   const recent = (map: Map<string, number>, key: string) => performance.now() - (map.get(key) ?? -1e9) < DUPLICATE_MS;

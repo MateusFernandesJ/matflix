@@ -4,6 +4,7 @@ import { mobileMode } from "./mobile/mode";
 import "./styles/watch-loader.css";
 
 const [phase, setPhase] = createSignal<"off" | "on" | "leaving">("off");
+export const watchLoadingPhase = phase;
 let shownAt = 0;
 let timer: number | undefined;
 

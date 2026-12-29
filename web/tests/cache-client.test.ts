@@ -5,9 +5,13 @@ import {
   buildResumeStorageKey,
   computeExitClipPlan,
   continueStorageKey,
+  loadPreferredSource,
   myListStorageKey,
+  preferredSourceStorageKey,
   requestCacheFill,
+  savePreferredSource,
   selectPlaybackSource,
+  selectPreferredStream,
   streamKeyFor,
 } from "../src/cache-client.ts";
 import type { Settings, Stream } from "../src/api.ts";
@@ -185,5 +189,59 @@ test("requestCacheFill sends exit position and duration payload", async () => {
     });
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("preferred source persists per user and reuses across episodes and titles with safe fallback", () => {
+  const store = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => { store.clear(); },
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    get length() { return store.size; },
+  } as Storage;
+
+  try {
+    const s1 = makeStream({ token: "1", provider: "Alpha", quality: "720p", kind: "dub", title: "DUB 720p", file_name: "ep1-alpha-720.mkv" });
+    const s2 = makeStream({ token: "2", provider: "Beta", quality: "1080p", kind: "sub", title: "SUB 1080p", file_name: "ep1-beta-1080.mkv" });
+    const s3 = makeStream({ token: "3", provider: "Alpha", quality: "1080p", kind: "dub", title: "DUB 1080p", file_name: "ep1-alpha-1080.mkv" });
+
+    assert.equal(preferredSourceStorageKey("Alice"), "samflix:source:u:alice");
+    assert.equal(loadPreferredSource("Alice"), null);
+
+    // Selecting Beta 1080p SUB saves and persists across reloads.
+    savePreferredSource("Alice", s2);
+    const saved = loadPreferredSource("Alice");
+    assert.ok(saved);
+    assert.equal(saved.provider, "beta");
+    assert.equal(saved.quality, "1080p");
+    assert.equal(saved.audio, "sub");
+
+    // Reopening the same episode picks exact s2.
+    assert.equal(selectPreferredStream([s1, s2, s3], saved, streamKeyFor(s1)).token, "2");
+
+    // Next episode (different file_name) reuses Beta 1080p SUB.
+    const ep2Dub = makeStream({ token: "e2-1", provider: "Alpha", quality: "1080p", kind: "dub", title: "DUB 1080p", file_name: "ep2-alpha-1080.mkv" });
+    const ep2Sub = makeStream({ token: "e2-2", provider: "Beta", quality: "1080p", kind: "sub", title: "SUB 1080p", file_name: "ep2-beta-1080.mkv" });
+    assert.equal(selectPreferredStream([ep2Dub, ep2Sub], saved).token, "e2-2");
+
+    // Another movie without Beta still falls back to 1080p/SUB or available alternative cleanly.
+    const otherMovie720 = makeStream({ token: "m-1", provider: "Gamma", quality: "720p", kind: "dub", title: "DUB 720p", file_name: "movie-720.mkv" });
+    const otherMovie1080 = makeStream({ token: "m-2", provider: "Gamma", quality: "1080p", kind: "dub", title: "DUB 1080p", file_name: "movie-1080.mkv" });
+    assert.equal(selectPreferredStream([otherMovie720, otherMovie1080], saved).token, "m-2");
+    assert.equal(selectPreferredStream([otherMovie720], saved).token, "m-1");
+
+    // Updating the preference immediately overrides the previous choice.
+    savePreferredSource("Alice", s1);
+    assert.equal(selectPreferredStream([s1, s2, s3], loadPreferredSource("Alice")).token, "1");
+
+    // Users remain isolated.
+    assert.equal(loadPreferredSource("Bob"), null);
+    assert.equal(selectPreferredStream([s2, s1], loadPreferredSource("Bob")).token, "1");
+  } finally {
+    (globalThis as { localStorage?: Storage }).localStorage = origLocalStorage;
   }
 });

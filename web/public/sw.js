@@ -44,6 +44,8 @@ self.addEventListener("fetch", (event) => {
   // Cross-origin (imagens TMDB/Fanart, fontes do sistema) e API ficam com a rede.
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
+  // Nunca intercepta vídeos MP4 nem requisições Range (206 Partial Content quebra no Safari/iOS).
+  if (request.headers.has("range") || url.pathname.endsWith(".mp4")) return;
 
   // Navegações: rede primeiro; offline cai para o shell em cache.
   if (request.mode === "navigate") {

@@ -31,6 +31,57 @@ export function samePlaybackUnit(
   );
 }
 
+export function playbackUnitKey(unit: PlaybackUnitIdentity): string {
+  return `${unit.mediaType}:${unit.id}:${unit.season}:${unit.episode}`;
+}
+
+export function shouldPlayBrandIntro(params: {
+  planKind: StreamTransitionKind;
+  unit: PlaybackUnitIdentity;
+  lastIntroUnitKey: string;
+}): boolean {
+  if (params.planKind === "quality_switch") return false;
+  return playbackUnitKey(params.unit) !== params.lastIntroUnitKey;
+}
+
+/**
+ * Limits the cache availability lookup timeout while the brand intro is active
+ * so a slow metadata lookup cannot steal too much of the 4s pre-buffer window.
+ */
+export function effectiveCacheLookupTimeoutMs(
+  configuredMs: number,
+  introActive: boolean,
+): number {
+  if (!introActive) return configuredMs;
+  return Math.min(configuredMs, 600);
+}
+
+/**
+ * Adds a W3C media fragment (`#t=<seconds>`) for progressive resume playback so
+ * the browser fetches bytes near the resume point during the intro instead of
+ * downloading from 00:00 and discarding them after `loadedmetadata`.
+ * RFC 3986 ensures fragments are never transmitted over HTTP.
+ */
+export function appendMediaFragmentStart(
+  url: string,
+  startSeconds: number | null | undefined,
+): string {
+  if (
+    !url ||
+    url.includes("#") ||
+    typeof startSeconds !== "number" ||
+    !Number.isFinite(startSeconds) ||
+    startSeconds <= 5
+  ) {
+    return url;
+  }
+  const lower = url.toLowerCase();
+  if (lower.includes("/stream/hls/") || lower.includes(".m3u8")) {
+    return url;
+  }
+  return `${url}#t=${Math.floor(startSeconds)}`;
+}
+
 export function sanitizeResumeSeconds(
   savedSeconds: number | null | undefined,
   durationSeconds?: number | null,
