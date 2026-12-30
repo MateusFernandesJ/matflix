@@ -100,6 +100,7 @@ function Hero(props: {
     const touch = () => (lastInput = Date.now());
     window.addEventListener("keydown", touch, true);
     const timer = window.setInterval(() => {
+      if (document.hidden || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       if (Date.now() - lastInput >= HERO_ROTATION_MS && window.scrollY < 40) setIndex((i) => (i + 1) % Math.max(1, props.items.length));
     }, HERO_ROTATION_MS);
     onCleanup(() => {

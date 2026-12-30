@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { trapDialogFocus } from "./dialog-focus";
 import { bytes, type Stream } from "./api";
 import { MSLoader } from "../../msflix-motion/src/kit/MSLoader";
 import type { TitleExtras, UnifiedEpisode, UnifiedSeason, UnifiedTitle } from "./catalog";
@@ -354,6 +355,7 @@ export function DetailModal(props: DetailModalProps) {
     >
       <main
         class="detail-page dm-shell"
+        ref={(el) => trapDialogFocus(el)}
         role="dialog"
         aria-modal="true"
         aria-labelledby="dm-hero-title"

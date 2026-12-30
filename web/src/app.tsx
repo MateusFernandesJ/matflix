@@ -1,4 +1,4 @@
-import { For, Show, batch, createEffect, createMemo, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { For, Show, Suspense, batch, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack } from "solid-js";
 import Lenis from "lenis";
 import { api, bytes, type Episode as ApiEpisode, type Season as ApiSeason, type Settings, type Stream } from "./api";
 import {
@@ -39,8 +39,7 @@ import { mobileMode } from "./mobile/mode";
 import "./mobile/pwa";
 import { WatchLoader, startWatchLoading, stopWatchLoading } from "./watch-loader";
 import { startTvRemote } from "./tv/remote";
-import { TvBrowse, TvMyMsflix, TvNavbar, type TvNavId, type TvRow } from "./tv/screens";
-import { TvDetail } from "./tv/detail";
+import type { TvNavId, TvRow } from "./tv/screens";
 import { TitleLogo } from "./tv/parts";
 import { CategoriesPage, HistoryPage, MyListPage } from "./subpages";
 import { NetflixCard, ageColor, ageTextColor } from "./cards";
@@ -60,7 +59,6 @@ import {
   VolumeOffIcon,
   VolumeUpIcon,
 } from "./icons";
-import { AdminDashboard } from "./admin";
 import {
   continueStorageKey,
   loadPreferredSource,
@@ -73,7 +71,7 @@ import { pickDownloadStream, startMovieDownload } from "./download";
 import { refreshNativeDownloads, startDownloadWatcher } from "./download-store";
 import { LoginScreen, type AuthUser } from "./login";
 import { NotFoundPage } from "./not-found";
-import { Player } from "./player";
+import { trapDialogFocus } from "./dialog-focus";
 import type { PlaybackStartMode } from "./playback-state";
 import { contentKindFromMedia, getContentSpec, type ContentKind, type PlaybackUnit } from "./content";
 import {
@@ -147,6 +145,16 @@ const MobileHistory = lazy(() => import("./mobile/history"));
 const MobileCategories = lazy(() => import("./mobile/categories"));
 const MobileLogin = lazy(() => import("./mobile/login"));
 
+// Player, TV e admin ficam fora do bundle inicial: cada um é baixado só quando necessário.
+const Player = lazy(() => import("./player").then((m) => ({ default: m.Player })));
+const AdminDashboard = lazy(() => import("./admin").then((m) => ({ default: m.AdminDashboard })));
+const TvNavbar = lazy(() => import("./tv/screens").then((m) => ({ default: m.TvNavbar })));
+const TvBrowse = lazy(() => import("./tv/screens").then((m) => ({ default: m.TvBrowse })));
+const TvMyMsflix = lazy(() => import("./tv/screens").then((m) => ({ default: m.TvMyMsflix })));
+const TvDetail = lazy(() => import("./tv/detail").then((m) => ({ default: m.TvDetail })));
+
+const lazyFallback = <div class="lazy-fallback" role="status">Carregando…</div>;
+
 export function App() {
   // Baixa os detalhes antes do primeiro toque, para o vídeo de prévia já ter onde tocar.
   createEffect(() => {
@@ -168,6 +176,25 @@ export function App() {
   const [navStack, setNavStack] = createSignal<View[]>(["home"]);
   const [navFilter, setNavFilter] = createSignal<NavFilter>("all");
   const [profileOpen, setProfileOpen] = createSignal(false);
+
+  // Pré-carrega em ociosidade para o primeiro "Assistir" não esperar a rede (e o service worker guardar os chunks).
+  createEffect(() => {
+    if (authStatus() !== "authenticated") return;
+    const tv = tvMode();
+    const preload = () => {
+      const jobs: Promise<unknown>[] = [Player.preload()];
+      if (tv) jobs.push(TvBrowse.preload(), TvDetail.preload());
+      // Falha aqui não é fatal: o carregamento é refeito no uso.
+      void Promise.all(jobs).catch(() => undefined);
+    };
+    if (tv || typeof window.requestIdleCallback !== "function") {
+      const timer = window.setTimeout(preload, tv ? 0 : 1500);
+      onCleanup(() => window.clearTimeout(timer));
+    } else {
+      const handle = window.requestIdleCallback(preload, { timeout: 4000 });
+      onCleanup(() => window.cancelIdleCallback(handle));
+    }
+  });
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [lenisInstance, setLenisInstance] = createSignal<Lenis | null>(null);
   const [reducedMotion, setReducedMotion] = createSignal(
@@ -1851,7 +1878,8 @@ export function App() {
     };
 
     const startLenis = () => {
-      if (activeLenis || motionQuery?.matches) return;
+      // TV e celular usam rolagem nativa: sem loop de rAF permanente.
+      if (activeLenis || motionQuery?.matches || tvMode() || mobileMode()) return;
       const instance = new Lenis({
         autoRaf: false,
         lerp: 0.1,
@@ -1870,7 +1898,10 @@ export function App() {
       }
     };
 
-    startLenis();
+    createEffect(() => {
+      const native = tvMode() || mobileMode();
+      untrack(() => (native ? stopLenis() : startLenis()));
+    });
 
     const onMotionChange = (event: MediaQueryListEvent) => {
       setReducedMotion(event.matches);
@@ -2699,11 +2730,13 @@ export function App() {
           VIEW 0: ADMIN DASHBOARD
           ======================= */}
       <Show when={view() === "admin" && authUser()?.isAdmin}>
+        <Suspense fallback={lazyFallback}>
         <AdminDashboard
           currentUser={authUser()!}
           onBack={goHome}
           onUnauthorized={() => clearSessionState()}
         />
+        </Suspense>
       </Show>
 
       {/* =======================
@@ -3026,6 +3059,7 @@ export function App() {
         </Show>
         <Show when={tvSection() === "browse" && tvActiveNav()} keyed>
           {(_section) => (
+            <Suspense fallback={lazyFallback}>
             <TvBrowse
               heroItems={tvHeroItems()}
               originals={tvOriginals()}
@@ -3038,10 +3072,12 @@ export function App() {
               onWatch={(item) => void openDetail(item, true)}
               onOpen={(item) => void openDetail(item)}
             />
+            </Suspense>
           )}
         </Show>
       </Show>
       <Show when={tvMode() && detailModal() && detail()}>
+        <Suspense fallback={lazyFallback}>
         <TvDetail
           item={detail()!}
           extras={detailExtras()}
@@ -3082,10 +3118,12 @@ export function App() {
           }}
           onOpenSimilar={(item) => void openDetail(item)}
         />
+        </Suspense>
       </Show>
 
       {/* Player Modal */}
       <Show when={activePlayer() && detail()}>
+        <Suspense fallback={lazyFallback}>
         <Player
           settings={settings()}
           user={authUser()?.user || ""}
@@ -3143,6 +3181,7 @@ export function App() {
           onClose={closePlayer}
           onGoHome={goHome}
         />
+        </Suspense>
       </Show>
 
       {/* Settings Modal */}
@@ -3198,7 +3237,7 @@ function SettingsModal(props: { user: AuthUser | null; onLogout: () => void; onC
 
   return (
     <div class="modal-backdrop" data-lenis-prevent onClick={props.onClose}>
-      <div class="modal-card" role="dialog" aria-label="Conta e configurações" onClick={(e) => e.stopPropagation()}>
+      <div class="modal-card" ref={(el) => trapDialogFocus(el, !tvMode())} role="dialog" aria-modal="true" aria-label="Conta e configurações" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <h2>Conta e cache</h2>
           <button type="button" class="icon-btn nav-item focusable" aria-label="Fechar" onClick={props.onClose}>

@@ -1,6 +1,7 @@
 // Service worker do SAMFLIX: shell offline e cache de assets estáticos.
 // Nunca armazena /api/* (sessão, catálogo privado e streams) nem requisições não-GET.
-const VERSION = "v1";
+const VERSION = "v2";
+const MAX_ASSETS = 80;
 const SHELL_CACHE = `samflix-shell-${VERSION}`;
 const ASSET_CACHE = `samflix-assets-${VERSION}`;
 const SHELL_ASSETS = [
@@ -72,9 +73,17 @@ self.addEventListener("fetch", (event) => {
         (hit) =>
           hit ||
           fetch(request).then((response) => {
-            if (response.ok) {
+            // O fallback SPA responde 200 com HTML para arquivos ausentes: nunca cachear como asset.
+            const isHtml = (response.headers.get("content-type") || "").includes("text/html");
+            if (response.ok && !isHtml) {
               const copy = response.clone();
-              caches.open(ASSET_CACHE).then((cache) => cache.put(request, copy));
+              event.waitUntil(
+                caches.open(ASSET_CACHE).then(async (cache) => {
+                  await cache.put(request, copy);
+                  const keys = await cache.keys();
+                  await Promise.all(keys.slice(0, -MAX_ASSETS).map((key) => cache.delete(key)));
+                }),
+              );
             }
             return response;
           }),

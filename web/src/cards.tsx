@@ -238,6 +238,7 @@ export function NetflixCard(props: NetflixCardProps) {
   };
 
   const playTrailer = () => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const key = extras()?.trailerKey;
     if (!key || !video) return;
     if (video.dataset.key !== key) {
@@ -273,14 +274,24 @@ export function NetflixCard(props: NetflixCardProps) {
 
   const stopPreview = () => {
     setPlaying(false);
-    if (video) video.pause();
+    if (!video) return;
+    video.pause();
+    // Libera o buffer do trailer em vez de esperar o coletor de lixo.
+    video.removeAttribute("src");
+    video.load();
   };
+
+  onCleanup(() => {
+    hoverVersion += 1;
+    clearHoverTimer();
+    stopPreview();
+  });
 
   const handleLeave = () => {
     hoverVersion += 1;
     clearHoverTimer();
-    setExpanded(false);
     stopPreview();
+    setExpanded(false);
   };
 
   return (
@@ -318,7 +329,7 @@ export function NetflixCard(props: NetflixCardProps) {
                 src={src()}
                 srcset={cardSrcSet()}
                 sizes={props.imgSizes ?? "(max-width: 600px) 45vw, 175px"}
-                alt={props.item.title}
+                alt=""
                 width="342"
                 height="192"
                 loading="lazy"
