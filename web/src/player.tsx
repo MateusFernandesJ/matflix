@@ -117,11 +117,12 @@ type Props = {
 };
 
 const BRAND_INTRO_SRC = "/msflix-intro.mp4";
+const BRAND_INTRO_DELAY_MS = 200;
 const BRAND_INTRO_LOAD_TIMEOUT_MS = 3500;
 const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
 const BRAND_INTRO_HANDOFF_TIMEOUT_MS = 150;
 
-type BrandIntroPhase = "idle" | "loading" | "playing" | "handoff" | "done";
+type BrandIntroPhase = "idle" | "delay" | "loading" | "playing" | "handoff" | "done";
 
 const SUB_STYLE_KEY = "samflix:subtitle-style";
 type SubtitleBackground = "rgba(0, 0, 0, 0.3)" | "transparent" | "rgba(0, 0, 0, 0.55)" | "rgba(0, 0, 0, 0.9)";
@@ -301,19 +302,23 @@ export function Player(props: Props) {
   let isClosing = false;
   let introPlayedForUnit = "";
   let introRunSeq = 0;
+  let introDelayTimer: number | undefined;
   let introLoadTimer: number | undefined;
   let introSafetyTimer: number | undefined;
   let introHandoffTimer: number | undefined;
   let introPlayStarted = false;
   let introReady = false;
   const [introPhase, setIntroPhase] = createSignal<BrandIntroPhase>("idle");
+  const isIntroBlocking = () => introPhase() === "delay" || introPhase() === "loading" || introPhase() === "playing";
   const isIntroActive = () => introPhase() === "loading" || introPhase() === "playing";
-  const showIntroOverlay = () => isIntroActive() || introPhase() === "handoff";
+  const showIntroOverlay = () => isIntroBlocking() || introPhase() === "handoff";
 
   const clearIntroTimers = () => {
+    window.clearTimeout(introDelayTimer);
     window.clearTimeout(introLoadTimer);
     window.clearTimeout(introSafetyTimer);
     window.clearTimeout(introHandoffTimer);
+    introDelayTimer = undefined;
     introLoadTimer = undefined;
     introSafetyTimer = undefined;
     introHandoffTimer = undefined;
@@ -341,7 +346,7 @@ export function Player(props: Props) {
   };
 
   const finishIntro = (reason: "ended" | "error" | "timeout" | "abort") => {
-    if (!isIntroActive()) return;
+    if (!isIntroBlocking()) return;
     introRunSeq += 1;
     introPlayStarted = false;
     introReady = false;
@@ -420,14 +425,20 @@ export function Player(props: Props) {
     introPlayStarted = false;
     introReady = false;
     clearIntroTimers();
-    setIntroPhase("loading");
-    // A intro é a cobertura visual enquanto o vídeo principal já busca o primeiro byte.
-    // Ela não espera cache, metadata ou decodificação do conteúdo.
-    introLoadTimer = window.setTimeout(() => {
-      if (runSeq === introRunSeq && introPhase() === "loading" && !isClosing) {
-        finishIntro("timeout");
-      }
-    }, BRAND_INTRO_LOAD_TIMEOUT_MS);
+    // Reserva a tela imediatamente, mas segura a intro por 200 ms para o clique
+    // terminar de pintar. Durante essa janela o loading nunca é exibido.
+    setIntroPhase("delay");
+    introDelayTimer = window.setTimeout(() => {
+      if (runSeq !== introRunSeq || isClosing) return;
+      setIntroPhase("loading");
+      // A intro é a cobertura visual enquanto o vídeo principal já busca o primeiro byte.
+      // Ela não espera cache, metadata ou decodificação do conteúdo.
+      introLoadTimer = window.setTimeout(() => {
+        if (runSeq === introRunSeq && introPhase() === "loading" && !isClosing) {
+          finishIntro("timeout");
+        }
+      }, BRAND_INTRO_LOAD_TIMEOUT_MS);
+    }, BRAND_INTRO_DELAY_MS);
   };
 
   createEffect(() => {
@@ -524,7 +535,7 @@ export function Player(props: Props) {
 
   const skipTimesFetchKey = createMemo(() => {
     const phase = introPhase();
-    if (phase === "idle" || phase === "loading") return "";
+    if (phase === "idle" || phase === "delay" || phase === "loading") return "";
     const malId = props.malId;
     const epNum = props.currentEpisodeNumber;
     return malId && epNum && malId > 0 && epNum > 0 ? `${malId}:${epNum}` : "";
@@ -604,7 +615,7 @@ export function Player(props: Props) {
       pauseOverlayTimer = undefined;
       if (
         !isClosing &&
-        !isIntroActive() &&
+        !isIntroBlocking() &&
         !playing() &&
         !locked() &&
         !buffering() &&
@@ -648,7 +659,7 @@ export function Player(props: Props) {
     });
 
   const saveLocalPosition = () => {
-    if (!video || !Number.isFinite(video.currentTime) || isSourceResetting || video.ended || isIntroActive()) return;
+    if (!video || !Number.isFinite(video.currentTime) || isSourceResetting || video.ended || isIntroBlocking()) return;
     const stream = loadedStreamRef ?? props.stream;
     const unit = loadedUnit ?? currentUnitIdentity();
     const t = video.currentTime;
@@ -669,7 +680,7 @@ export function Player(props: Props) {
   };
 
   const triggerExitSaveAndFill = (sendCacheFill: boolean) => {
-    if (isIntroActive()) return;
+    if (isIntroBlocking()) return;
     const stream = loadedStreamRef ?? props.stream;
     const unit = loadedUnit ?? currentUnitIdentity();
     const pos = isSourceResetting
@@ -780,7 +791,7 @@ export function Player(props: Props) {
   };
 
   const playVideo = () => {
-    if (!video || userPaused || isIntroActive()) return;
+    if (!video || userPaused || isIntroBlocking()) return;
     const intent = ++playIntent;
     video.play().catch(() => {
       if (intent !== playIntent || userPaused) return;
@@ -858,7 +869,7 @@ export function Player(props: Props) {
     if (errorMsg()) {
       clearPauseOverlay();
       stopWatchLoading();
-      if (isIntroActive()) finishIntro("abort");
+      if (isIntroBlocking()) finishIntro("abort");
       else if (introPhase() === "handoff") completeIntroHandoff();
     }
   });
@@ -869,7 +880,7 @@ export function Player(props: Props) {
   });
 
   const togglePlay = () => {
-    if (!video || isIntroActive()) return;
+    if (!video || isIntroBlocking()) return;
     clearPauseOverlay();
     scheduleHide();
     if (video.paused || video.ended) {
@@ -885,7 +896,7 @@ export function Player(props: Props) {
   };
 
   const seekTo = (targetSec: number) => {
-    if (!video || isIntroActive()) return;
+    if (!video || isIntroBlocking()) return;
     const d = maxDuration();
     if (!d || !Number.isFinite(d)) return;
     const clamped = Math.max(0, Math.min(d, targetSec));
@@ -1249,7 +1260,7 @@ export function Player(props: Props) {
   // so it does not compete with intro fetch and initial video metadata/manifest requests.
   const subsFetchKey = createMemo(() => {
     const phase = introPhase();
-    if (phase === "idle" || phase === "loading") return "";
+    if (phase === "idle" || phase === "delay" || phase === "loading") return "";
     const url = props.stream.subtitles_url || "";
     return url ? `${props.stream.token}\n${url}` : "";
   });
@@ -1493,7 +1504,7 @@ export function Player(props: Props) {
         return;
       }
 
-      if (isIntroActive()) return;
+      if (isIntroBlocking()) return;
 
       const wasHidden = !showChrome();
       scheduleHide();
@@ -1887,7 +1898,7 @@ export function Player(props: Props) {
           setPlaying(true);
         }}
         onPlaying={() => {
-          if (isIntroActive()) {
+          if (isIntroBlocking()) {
             video.pause();
             setPlaying(false);
             return;
@@ -1949,7 +1960,7 @@ export function Player(props: Props) {
           }
         }}
         onTimeUpdate={() => {
-          if (isClosing || isSourceResetting || isIntroActive()) return;
+          if (isClosing || isSourceResetting || isIntroBlocking()) return;
           if (!isScrubbing && video) {
             setCurrent(video.currentTime);
             updateBuffer();
@@ -2579,7 +2590,7 @@ export function Player(props: Props) {
       </footer>
 
       {/* Buffering / Loading Overlay */}
-      <Show when={!errorMsg() && (buffering() || props.switchingEpisode) && !showIntroOverlay()}>
+      <Show when={!errorMsg() && (buffering() || props.switchingEpisode) && !showIntroOverlay() && loadedUnit !== null}>
         <div class="pv-buffering" role="status" aria-live="polite" aria-label="Carregando reprodução">
           <div class="pv-buffering__meta">
             <span class="pv-buffering__series">{props.title}</span>
