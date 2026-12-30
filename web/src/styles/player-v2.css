@@ -793,11 +793,12 @@
 .player-intro {
   position: fixed;
   inset: 0;
-  z-index: 99999;
+  z-index: 100;
   width: 100%;
   height: 100%;
   overflow: hidden;
   background: var(--cinema-black);
+  isolation: isolate;
   pointer-events: auto;
   touch-action: none;
 }
@@ -805,12 +806,17 @@
 .player-intro__video {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
   object-position: center center;
   background: var(--cinema-black);
+  opacity: 1;
+  visibility: visible;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   pointer-events: none;
 }
 
